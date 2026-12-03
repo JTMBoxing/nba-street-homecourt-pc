@@ -253,12 +253,20 @@ namespace
             }
             int rate = kIdToSampleRate[std::min(rateId, 3)];
             int ch = stereo ? 2 : 1;
+#if LIBAVCODEC_VERSION_MAJOR >= 60          // new channel layout API; Xenia's FFmpeg fork (4.4, the one with the xmaframes decoder) has the old one
             if (!av || av->sample_rate != rate || av->ch_layout.nb_channels != ch)
+#else
+            if (!av || av->sample_rate != rate || av->channels != ch)
+#endif
             {
                 if (av) avcodec_free_context(&av);
                 av = avcodec_alloc_context3(codec);
                 av->sample_rate = rate;
+#if LIBAVCODEC_VERSION_MAJOR >= 60
                 av_channel_layout_default(&av->ch_layout, ch);
+#else
+                av->channels = ch; av->channel_layout = av_get_default_channel_layout(ch);
+#endif
                 av->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
                 if (avcodec_open2(av, codec, nullptr) < 0) { avcodec_free_context(&av); return false; }
             }
