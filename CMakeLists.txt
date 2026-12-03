@@ -47,7 +47,7 @@ add_executable(nbash
     runtime/drivecam.cpp
     runtime/shotswap.cpp runtime/dribseq.cpp runtime/pinwatch.cpp
     runtime/statscreen.cpp runtime/gfxsettings.cpp runtime/optionsmenu.cpp runtime/shoes.cpp runtime/selecthover.cpp
-    runtime/content.cpp
+    runtime/content.cpp runtime/venues.cpp
     runtime/window.cpp
     runtime/stubs.cpp)
 target_include_directories(nbash PRIVATE runtime "${XENONRECOMP_DIR}/XenonUtils")
