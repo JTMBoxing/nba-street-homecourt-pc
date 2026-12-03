@@ -20,6 +20,19 @@ static void OnCrashInfo(int sig, siginfo_t* info, void*)
     uintptr_t a = (uintptr_t)info->si_addr, b = (uintptr_t)g_base;
     Log("\n[CRASH] signal %d at host address %p", sig, info->si_addr);
     if (a >= b && a < b + 0x100000000ull) Log(" = guest address %08llX", (unsigned long long)(a - b));
+    {   // 3 Dec 2026: which module the address is in, and the host call chain (addresses relative to this program: look them up in the unstripped exe)
+        HMODULE self = GetModuleHandleA(nullptr), mod = nullptr; char name[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)e->ExceptionRecord->ExceptionAddress, &mod) && mod)
+            GetModuleFileNameA(mod, name, MAX_PATH);
+        Log("\n[CRASH] program base %p; the address is in %s (base %p, offset %llX); host thread %lu; call chain:", (void*)self, name, (void*)mod,
+            (unsigned long long)((uintptr_t)e->ExceptionRecord->ExceptionAddress - (uintptr_t)mod), GetCurrentThreadId());
+        void* fr[24]; USHORT n = CaptureStackBackTrace(0, 24, fr, nullptr);
+        for (USHORT i = 0; i < n; ++i)
+        {
+            HMODULE m2 = nullptr; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)fr[i], &m2);
+            Log(" %s+%llX", m2 == self ? "exe" : "dll", (unsigned long long)((uintptr_t)fr[i] - (uintptr_t)m2));
+        }
+    }
     else if (a >= b) Log(" = guest base + %llX (past the 4 GB guest space)", (unsigned long long)(a - b));
     OnCrashTail();
 }
@@ -31,6 +44,19 @@ static LONG WINAPI OnCrashWin(EXCEPTION_POINTERS* e)
     Log("\n[CRASH] exception %08lX at %p, data address %p", e->ExceptionRecord->ExceptionCode,
         e->ExceptionRecord->ExceptionAddress, (void*)a);
     if (a >= b && a < b + 0x100000000ull) Log(" = guest address %08llX", (unsigned long long)(a - b));
+    {   // 3 Dec 2026: which module the address is in, and the host call chain (addresses relative to this program: look them up in the unstripped exe)
+        HMODULE self = GetModuleHandleA(nullptr), mod = nullptr; char name[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)e->ExceptionRecord->ExceptionAddress, &mod) && mod)
+            GetModuleFileNameA(mod, name, MAX_PATH);
+        Log("\n[CRASH] program base %p; the address is in %s (base %p, offset %llX); host thread %lu; call chain:", (void*)self, name, (void*)mod,
+            (unsigned long long)((uintptr_t)e->ExceptionRecord->ExceptionAddress - (uintptr_t)mod), GetCurrentThreadId());
+        void* fr[24]; USHORT n = CaptureStackBackTrace(0, 24, fr, nullptr);
+        for (USHORT i = 0; i < n; ++i)
+        {
+            HMODULE m2 = nullptr; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)fr[i], &m2);
+            Log(" %s+%llX", m2 == self ? "exe" : "dll", (unsigned long long)((uintptr_t)fr[i] - (uintptr_t)m2));
+        }
+    }
     MessageBoxA(nullptr, "The game stopped with an error.\nPlease send nbash_log.txt (next to the program) to Claude.",
         "NBA Street Homecourt", MB_ICONERROR);
     OnCrashTail();
