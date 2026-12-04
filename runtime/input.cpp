@@ -69,6 +69,20 @@ namespace
 {
     bool ReadKeyboard(Pad& p)
     {
+        // Test aid (3 Dec 2026): NBASH_AUTONAV="20 4 S S D A D A ..." = from second 20, one press every 4 s, without needing the window in front.
+        // S Start, A, B, U D L R = d-pad, . = nothing.
+        if (const char* nav = getenv("NBASH_AUTONAV"))
+        {
+            static const ULONGLONG t0 = GetTickCount64(); int first = 20, step = 4, used = 0; sscanf(nav, "%d %d%n", &first, &step, &used);
+            long long ms = (long long)(GetTickCount64() - t0) - first * 1000LL; if (step < 1) step = 1;
+            if (ms >= 0 && ms % (step * 1000) < 150)
+            {
+                long long k = ms / (step * 1000); const char* q = nav + used; char c = 0;
+                for (long long i = 0; *q; ++q) { if (*q == ' ') continue; if (i++ == k) { c = *q; break; } }
+                uint16_t b = c == 'S' ? 0x0010 : c == 'A' ? 0x1000 : c == 'B' ? 0x2000 : c == 'U' ? 0x0001 : c == 'D' ? 0x0002 : c == 'L' ? 0x0004 : c == 'R' ? 0x0008 : 0;
+                if (b) { p.buttons |= b; return true; }
+            }
+        }
         HWND w = NbashWindow();
         if (!w || GetForegroundWindow() != w) return false;     // only while our window is focused
         struct { int vk; uint16_t bit; } map[] = {
