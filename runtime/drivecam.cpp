@@ -1029,3 +1029,6 @@ PPC_FUNC(sub_820EDBE8)
     }
     __imp__sub_820EDBE8(ctx, base);
 }
+
+// 4 Dec 2026, The Block: lets input.cpp know when the practice court is up
+bool NbashPracticeOn() { return g_practice.load(); }

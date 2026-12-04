@@ -2212,6 +2212,19 @@ void Present(uint32_t frontBuffer)
     }
     // 4 Dec 2026: remote peek. Remote screenshots cannot see the game window, so a file "nbash_peek" in the game folder
     // (checked twice a second) makes the game save the current picture at half size to capture\peek.bmp and delete the file.
+    // Remote restart / quit for testing: "nbash_restart" runs "Play The Block test.bat" (which closes this program and starts
+    // the newest build), "nbash_quit" just closes the program.
+    if (g_frame % 30 == 15)
+    {
+        if (GetFileAttributesA("nbash_quit") != INVALID_FILE_ATTRIBUTES) { DeleteFileA("nbash_quit"); Logf("[render] remote quit\n"); ExitProcess(0); }
+        if (GetFileAttributesA("nbash_restart") != INVALID_FILE_ATTRIBUTES)
+        {
+            DeleteFileA("nbash_restart"); Logf("[render] remote restart\n");
+            STARTUPINFOA si{}; si.cb = sizeof si; si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE; PROCESS_INFORMATION pi{};
+            char cmd[] = "cmd.exe /c \"Play The Block test.bat\"";
+            if (CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+        }
+    }
     if (g_frame % 30 == 0 && GetFileAttributesA("nbash_peek") != INVALID_FILE_ATTRIBUTES)
     {
         DeleteFileA("nbash_peek");

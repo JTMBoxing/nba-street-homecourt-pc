@@ -9,6 +9,7 @@
 #include <map>
 #include <thread>
 uint64_t GpuFrameCount();
+bool NbashBlockMode(); bool NbashPracticeOn(); extern std::atomic<bool> g_blockLaunched; extern std::atomic<unsigned long long> g_venueListAt;   // blockmode.cpp, drivecam.cpp, venues.cpp
 uint32_t VblankCount();
 #include <cstdlib>
 #include <cstring>
@@ -71,6 +72,54 @@ namespace
     {
         // Test aid (3 Dec 2026): NBASH_AUTONAV="20 4 S S D A D A ..." = from second 20, one press every 4 s, without needing the window in front.
         // S Start, A, B, U D L R = d-pad, . = nothing.
+        // 4 Dec 2026, remote test input: a file "nbash_hold" in the game folder with "<keys> <ms>" (keys: W A S D stick,
+        // T turbo, J A-button, X B-button, U V L R d-pad up/down/left/right, G start) holds them for that long, then the file is deleted.
+        {
+            static ULONGLONG until = 0, lastCheck = 0; static char keys[32] = {};
+            ULONGLONG now = GetTickCount64();
+            if (now - lastCheck > 250)
+            {
+                lastCheck = now;
+                if (FILE* f = fopen("nbash_hold", "r"))
+                {
+                    char k[32] = {}; int ms = 0; int n = fscanf(f, "%31s %d", k, &ms); fclose(f); DeleteFileA("nbash_hold");
+                    if (n == 2 && ms > 0) { memcpy(keys, k, sizeof keys); until = now + (ULONGLONG)ms; Log("[input] remote hold %s for %d ms\n", keys, ms); }
+                }
+            }
+            if (now < until)
+            {
+                for (const char* c = keys; *c; ++c)
+                    switch (*c)
+                    {
+                        case 'W': p.ly = 32767; break;  case 'S': p.ly = -32768; break;
+                        case 'A': p.lx = -32768; break; case 'D': p.lx = 32767; break;
+                        case 'T': p.rt = 255; break;    case 'J': p.buttons |= 0x1000; break; case 'X': p.buttons |= 0x2000; break;
+                        case 'U': p.buttons |= 0x0001; break; case 'V': p.buttons |= 0x0002; break;
+                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break;
+                    }
+                return true;
+            }
+        }
+        // 4 Dec 2026, The Block: NBASH_BLOCK=1 walks the menus by itself (A, A, Start, ... every 2.5 s from second 12) until the
+        // pick-up game launches as practice (blockmode.cpp sets g_blockLaunched), so the court comes up with no menu work.
+        {
+            if (NbashBlockMode() && !g_blockLaunched.load())
+            {
+                // NBASH_BLOCK_COURT=N: on the Select Playground screen, N presses of Right before picking the court.
+                static const int rights = getenv("NBASH_BLOCK_COURT") ? atoi(getenv("NBASH_BLOCK_COURT")) : 0;
+                static const ULONGLONG t0 = GetTickCount64(); const ULONGLONG now = GetTickCount64();
+                const ULONGLONG tv = g_venueListAt.load();
+                if (tv && rights > 0 && now >= tv && now < tv + 2000 + rights * 700ULL + 1200)
+                {
+                    long long v = (long long)(now - tv) - 2000;
+                    if (v >= 0 && v < rights * 700LL && v % 700 < 200) { p.buttons |= 0x0008; return true; }
+                    if (v >= rights * 700LL + 800 && v < rights * 700LL + 1000) { p.buttons |= 0x1000; return true; }
+                    return false;
+                }
+                long long ms = (long long)(now - t0) - 12000;
+                if (ms >= 0 && ms % 2500 < 200) { long long k = ms / 2500; p.buttons |= (k % 3 == 2) ? 0x0010 : 0x1000; return true; }
+            }
+        }
         if (const char* nav = getenv("NBASH_AUTONAV"))
         {
             static const ULONGLONG t0 = GetTickCount64(); int first = 20, step = 4, used = 0; sscanf(nav, "%d %d%n", &first, &step, &used);
@@ -521,7 +570,13 @@ IMPORT(XamInputGetState)
     {
         static const bool walkOn = !NbashOriginalLayout() && getenv("NBASH_WALK") && getenv("NBASH_WALK")[0] == '1';   // 16 Nov: off unless NBASH_WALK=1 (user: take the walk off the left stick)
         static const int walkPct = getenv("NBASH_WALK_PCT") ? atoi(getenv("NBASH_WALK_PCT")) : 70;
-        if (walkOn && p.rt <= 100)   // turbo always runs
+        // The Block: on the practice court the left stick always walks; turbo (RT / Shift) runs.
+        if (NbashBlockMode() && NbashPracticeOn() && p.rt <= 100)
+        {
+            int64_t m2 = int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly;
+            if (m2 > int64_t(9000) * 9000) p.lt = 255;
+        }
+        else if (walkOn && p.rt <= 100)   // turbo always runs
         {
             int64_t m2 = int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly;
             int64_t lo = 9000, hi = int64_t(32767) * walkPct / 100;

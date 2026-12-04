@@ -4,11 +4,15 @@
 // locked name (+44, 16), description key (+60, 32) ...) and hands every record to the script.  This file logs what the table holds.
 #include "guest.h"
 #include <cstring>
+#include <atomic>
+#include <windows.h>
+std::atomic<unsigned long long> g_venueListAt{0};   // 4 Dec 2026: tick when the Select Playground screen asked for its list (The Block autopilot)
 void Log(const char* fmt, ...);
 extern "C" PPC_FUNC(__imp__sub_8215EB48);
 extern "C" PPC_FUNC(__imp__sub_821B1750);
 PPC_FUNC(sub_821B1750)
 {
+    g_venueListAt = GetTickCount64();
     uint32_t mgr = R32(0x82721844), table = mgr ? R32(mgr + 240) : 0, n = table ? R32(table + 16) : 0;
     Log("[venues] GetVenueList: table %08X, %u records (table words: %08X %08X %08X %08X %08X %08X)\n", table, n,
         table ? R32(table) : 0, table ? R32(table + 4) : 0, table ? R32(table + 8) : 0, table ? R32(table + 12) : 0, table ? R32(table + 16) : 0, table ? R32(table + 20) : 0);
