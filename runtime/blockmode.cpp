@@ -21,6 +21,49 @@ PPC_FUNC(sub_821EFF40)
     static const bool practice = NbashBlockMode() || [] { const char* v = getenv("NBASH_PRACTICE"); return v && *v == '1'; }();
     const bool swap = practice && settings && mode == 2;
     Log("[block] launch mode %u (manager %08X settings %08X lr %08X)%s\n", mode, ctx.r3.u32, settings, (uint32_t)ctx.lr, swap ? " -> practice (4)" : "");
-    if (swap) { W32(settings + 4, 4); g_blockLaunched = true; }
+    if (swap)
+    {
+        W32(settings + 4, 4); g_blockLaunched = true;
+        // (4 Dec: the option "on-screen help", byte +32 of *(*(0x82721898)+4), was tried - it does NOT draw the practice prompt panel.)
+    }
     __imp__sub_821EFF40(ctx, base);
+}
+
+// sub_822DFB10(r3 = path of a Flash (Scaleform) function such as "_level0._root.gblShowHud", r4..r6 = arguments) calls into the
+// menu / HUD movies. The Block: once the pick-up game has turned into practice, "show the HUD" becomes "hide the HUD", so the
+// score bar, gamebreaker meter and practice prompts stay off the walk-around court. Every distinct path is logged once.
+// Called from the sub_822DFB10 hook in actiontrace.cpp.
+void BlockFlashCall(PPCContext& ctx, uint8_t* base)
+{
+    static const uint32_t kShowHud = 0x82088394, kHideHud = 0x820883B0;
+    const uint32_t path = ctx.r3.u32;
+    if (!NbashBlockMode()) return;
+    {
+        static uint32_t seen[256]; static int nSeen = 0; bool known = false;
+        for (int i = 0; i < nSeen; ++i) if (seen[i] == path) { known = true; break; }
+        if (!known && nSeen < 256)
+        {
+            seen[nSeen++] = path; char s[96] = {};
+            if (path >= 0x82000000 && path < 0x83000000) for (int i = 0; i < 95 && base[path + i]; ++i) s[i] = (char)base[path + i];
+            Log("[block] flash call %08X '%s' (args %08X %08X %08X)\n", path, s, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);
+        }
+    }
+    if (NbashBlockMode() && g_blockLaunched.load() && path == kShowHud) { Log("[block] HUD show -> hide\n"); ctx.r3.u64 = kHideHud; }
+}
+
+// Research (NBASH_BLOCK only): the menu / HUD commands are registered as sub_822DC0E8(registry, name, command) where command =
+// sub_822C0A38(function). Log every name with its function, to find the on-screen help (practice prompt panel) command.
+static uint32_t s_lastCmdFunc = 0;
+extern "C" PPC_FUNC(__imp__sub_822C0A38);
+PPC_FUNC(sub_822C0A38) { s_lastCmdFunc = ctx.r3.u32; __imp__sub_822C0A38(ctx, base); }
+extern "C" PPC_FUNC(__imp__sub_822DC0E8);
+PPC_FUNC(sub_822DC0E8)
+{
+    if (NbashBlockMode())
+    {
+        char s[64] = {}; uint32_t n = ctx.r4.u32;
+        if (n >= 0x82000000 && n < 0x83000000) for (int i = 0; i < 63 && base[n + i]; ++i) s[i] = (char)base[n + i];
+        Log("[block] command '%s' cmd %08X made from %08X (lr %08X)\n", s, ctx.r5.u32, s_lastCmdFunc, (uint32_t)ctx.lr);
+    }
+    __imp__sub_822DC0E8(ctx, base);
 }

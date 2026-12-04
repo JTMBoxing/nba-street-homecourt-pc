@@ -561,6 +561,7 @@ PPC_FUNC(sub_82269250)
 extern "C" PPC_FUNC(__imp__sub_822DFB10);
 PPC_FUNC(sub_822DFB10)
 {
+    void BlockFlashCall(PPCContext&, uint8_t*); BlockFlashCall(ctx, base);   // The Block (blockmode.cpp)
     bool MusicIsOurTitle(const std::string&);
     if (ctx.r3.u32 == 0x82088910 && MusicReplacesGameMusic() && !MusicIsOurTitle(std::string(reinterpret_cast<const char*>(G2H(ctx.r7.u32))).substr(0, 63)))
     {
