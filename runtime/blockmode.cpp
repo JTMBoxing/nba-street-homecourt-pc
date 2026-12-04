@@ -13,6 +13,7 @@ void Log(const char* fmt, ...);
 
 bool NbashBlockMode() { static const bool on = [] { const char* v = getenv("NBASH_BLOCK"); return v && *v == '1'; }(); return on; }
 std::atomic<bool> g_blockLaunched{false};
+bool NbashBlockLaunched() { return g_blockLaunched.load(); }
 
 extern "C" PPC_FUNC(__imp__sub_821EFF40);
 PPC_FUNC(sub_821EFF40)

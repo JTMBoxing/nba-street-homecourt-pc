@@ -1,4 +1,5 @@
 #include <algorithm>
+bool NbashBlockLaunched();   // blockmode.cpp
 #include <cmath>
 #include <chrono>
 // Direct3D 11 renderer for Xenos draws.
@@ -663,6 +664,7 @@ namespace
     // NBASH_DUMPTEX=1: every small texture (up to 256x256) the game loads is saved once as
     // texdump\<hash>_<w>x<h>_f<format>.bmp, to find images such as the button icons.
     void WriteBmpFile(const char* name, const std::vector<uint32_t>& px, uint32_t w, uint32_t h);
+    bool BlockLaunchedForDump() { return ::NbashBlockLaunched(); }
     void DecodeBlockBC(const uint8_t* b, int fmt, uint32_t out[16])   // fmt 1 = BC1, 2 = BC2, 3 = BC3
     {
         const uint8_t* c = fmt == 1 ? b : b + 8;
@@ -695,7 +697,11 @@ namespace
     void DumpTexture(uint64_t hash, uint32_t w, uint32_t h, const FormatInfo& fi, const uint8_t* data, uint32_t rowPitch)
     {
         static const bool on = getenv("NBASH_DUMPTEX") != nullptr;
-        if (!on || w > 256 || h > 256 || w < 8 || h < 8) return;
+        // NBASH_DUMPTEX=block (4 Dec 2026): only textures first loaded after The Block's court launch, up to 1024x1024
+        static const bool afterBlock = on && !strcmp(getenv("NBASH_DUMPTEX"), "block");
+        const uint32_t lim = afterBlock ? 1024 : 256;
+        if (!on || w > lim || h > lim || w < 8 || h < 8) return;
+        if (afterBlock && !BlockLaunchedForDump()) return;
         static std::set<uint64_t> done;
         if (!done.insert(hash).second || done.size() > 4000) return;
         std::vector<uint32_t> px(size_t(w) * h, 0);
