@@ -2210,6 +2210,21 @@ void Present(uint32_t frontBuffer)
             }
         }
     }
+    // 4 Dec 2026: remote peek. Remote screenshots cannot see the game window, so a file "nbash_peek" in the game folder
+    // (checked twice a second) makes the game save the current picture at half size to capture\peek.bmp and delete the file.
+    if (g_frame % 30 == 0 && GetFileAttributesA("nbash_peek") != INVALID_FILE_ATTRIBUTES)
+    {
+        DeleteFileA("nbash_peek");
+        std::vector<uint32_t> px; uint32_t w = 0, h = 0;
+        if (ReadBack(px, w, h, false) && w >= 2 && h >= 2)
+        {
+            uint32_t hw = w / 2, hh = h / 2; std::vector<uint32_t> half(size_t(hw) * hh);
+            for (uint32_t y = 0; y < hh; y++) for (uint32_t x = 0; x < hw; x++) half[size_t(y) * hw + x] = px[size_t(y * 2) * w + x * 2];
+            CreateDirectoryA("capture", nullptr);
+            WriteBmp("capture\\peek.bmp", half, hw, hh);
+            Logf("[render] peek saved (frame %llu, %ux%u)\n", (unsigned long long)g_frame, hw, hh);
+        }
+    }
     static LARGE_INTEGER lastReport{};
     LARGE_INTEGER now; QueryPerformanceCounter(&now);
     static uint64_t framesAtReport = 0;
