@@ -256,7 +256,7 @@ IMPORT(XamInputGetState)
     uint32_t user = ARG(3).u32 & 0xFF, out = ARG(5).u32;
     // 5 Dec 2026: the game polls the pad every frame on its own thread, menus included - the native script-call test (nbash_prompttest:
     // "<flash path>|args") runs from here too, so it works in the front end (e.g. the Playground hub's ChallengeAccepted)
-    if (user == 0) { extern bool NbashBlockMode(); if (NbashBlockMode()) { NbashBlockPromptTest(ctx, base); void NbashFreeRoamLaunch(PPCContext&, uint8_t*); NbashFreeRoamLaunch(ctx, base); void NbashRoamPump(PPCContext&, uint8_t*); NbashRoamPump(ctx, base); void NbashStoryDump(PPCContext&, uint8_t*); NbashStoryDump(ctx, base); void NbashMemGrep(uint8_t*); NbashMemGrep(base); } }
+    if (user == 0) { extern bool NbashBlockMode(); if (NbashBlockMode()) { NbashBlockPromptTest(ctx, base); void NbashFreeRoamLaunch(PPCContext&, uint8_t*); NbashFreeRoamLaunch(ctx, base); void NbashRoamPump(PPCContext&, uint8_t*); NbashRoamPump(ctx, base); void NbashStoryDump(PPCContext&, uint8_t*); NbashStoryDump(ctx, base); void NbashMemGrep(uint8_t*); NbashMemGrep(base); void NbashRecListDump(PPCContext&, uint8_t*); NbashRecListDump(ctx, base); } }
     static const bool trace = getenv("NBASH_INPUTTRACE") != nullptr;
     if (trace)
     {

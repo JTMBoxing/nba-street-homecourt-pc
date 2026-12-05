@@ -248,6 +248,7 @@ void NbashFreeRoamLaunch(PPCContext& ctx, uint8_t* base)
 //   the regular match  ->  after it the story's results, the hub again  ->  roam again.
 // NBASH_BLOCK_STORYROAM=1 turns it on (with NBASH_BLOCK=1).
 std::atomic<bool> g_storySession{false};
+std::atomic<int> g_roamWorld{0};   // counts free-roam worlds (drivecam.cpp places people once per world)
 static std::atomic<bool> s_roamOn{false}, s_roamPending{false}, s_wantMatch{false}, s_inMatch{false};
 static std::atomic<uint64_t> s_hubCallAt{0};
 static std::string s_roamQueued; static std::mutex s_roamMx;
@@ -284,7 +285,8 @@ static void StandInsOff()
     Log("[recruit] stand-ins taken off the team (slots %u %u)\n", R32(c + 2004), R32(c + 2008));
 }
 bool NbashRecruitRoam() { return s_recruitRoam.load(); }
-std::vector<uint32_t> NbashRecruitCandidates() { std::lock_guard lk(s_recMx); return s_recruitList; }
+static std::vector<uint32_t> s_candidates;   // the recruit list as it was when the recruit court was asked for
+std::vector<uint32_t> NbashRecruitCandidates() { std::lock_guard lk(s_recMx); return s_candidates; }
 extern "C" PPC_FUNC(__imp__sub_8215EC10);
 PPC_FUNC(sub_8215EC10)
 {
@@ -303,10 +305,10 @@ PPC_FUNC(sub_821AB8B0)
     std::string l; for (uint32_t id : list) l += " " + std::to_string(id);
     Log("[recruit] hub recruit list (%zu):%s | phase %d\n", list.size(), l.c_str(), s_recPhase.load());
     static uint64_t lastAt = 0; uint64_t now = NbashMs(); if (now - lastAt < 2000) return; lastAt = now;
-    static const bool recruitRoam = getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '1';   // off until you no longer start holding the inbound ball
+    static const bool recruitRoam = !(getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '0');   // walk-up recruiting (0 = the game's menu)
     if (recruitRoam && s_recPhase.load() == 0 && !list.empty())
     {   // the story wants recruits: the court comes up with them on it
-        s_recPhase = 1; s_recruitRoam = true; s_roamPending = true;
+        s_recPhase = 1; s_recruitRoam = true; s_roamPending = true; { std::lock_guard lk(s_recMx); s_candidates = list; }
         Log("[recruit] loading the court - walk up to the recruits\n");
         // the story's "Pick two recruits" note is up over the hub: it is closed first (A), or the court loads behind it and stays black
         NbashScriptPress("J", 200, 600);
@@ -320,27 +322,59 @@ PPC_FUNC(sub_821AB8B0)
         std::vector<int> order; std::vector<uint32_t> cur = list;
         for (uint32_t id : picks) { auto it = std::find(cur.begin(), cur.end(), id); if (it == cur.end()) { Log("[recruit] %u is not on the list any more\n", id); continue; } order.push_back(int(it - cur.begin())); cur.erase(it); }
         for (int idx : order) { for (int k = 0; k < idx; k++) NbashScriptPress("V", 150, 450); NbashScriptPress("J", 200, 2500); Log("[recruit] recruiting list place %d\n", idx); }
-        NbashScriptPress("J", 200, 1500);      // Team Details: accept
+        // (Team Details is accepted when the hub lists its challenges behind it - see GetChallengeList)
         { std::lock_guard lk(s_recMx); s_picks.clear(); }
         s_recPhase = 3;
     }
 }
 // theblock.cpp: you picked this baller on the court
+extern "C" PPC_FUNC(__imp__sub_821E6B90);
+// 5 Dec 2026: the people standing around the recruit court are the playground's own ballers, but the game's recruit candidates are
+// not loaded into that world. A baller you pick on the court is put on the career's playground list in the place of a candidate he is
+// not (node: +0 his character object (+0x68 = player id), +20 his key = the playground's recruit-challenge id, i.e. the list's base key +
+// (id - 1000); that key's availability record +24 = 1), so the game's own Recruit screen lists him and signs him.
+static std::atomic<bool> s_swapPending{false};
+static void SwapPicksIn(PPCContext& ctx, uint8_t* base)
+{
+    uint32_t g = R32(0x82721850), g2 = R32(0x82721844); if (!g || !g2) return;
+    uint32_t c = R32(R32(g + 28) + 28), db = R32(g2 + 228);
+    auto avail = [&](uint32_t key) -> uint32_t { PPCContext cc = ctx; cc.r3.u64 = db; cc.r4.u64 = key; cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u; __imp__sub_821E6B90(cc, base); return cc.r3.u32; };
+    std::vector<uint32_t> nodes; int keyBase = -1;
+    for (uint32_t node = R32(c + 24); node && nodes.size() < 40; node = R32(node + 44)) { nodes.push_back(node); uint32_t o = R32(node); if (o && keyBase < 0) keyBase = (int)R32(node + 20) - ((int)R32(o + 0x68) - 1000); }
+    std::vector<uint32_t> picks; { std::lock_guard lk(s_recMx); picks = s_picks; }
+    std::vector<uint32_t> keep;     // nodes already used (a pick that is already a candidate keeps his own)
+    for (uint32_t id : picks) for (uint32_t node : nodes) { uint32_t o = R32(node); if (o && R32(o + 0x68) == id) { uint32_t r = avail(R32(node + 20)); if (r) W32(r + 24, 1); keep.push_back(node); } }
+    for (uint32_t id : picks)
+    {
+        bool have = false; for (uint32_t node : keep) if (R32(R32(node) + 0x68) == id) have = true;
+        if (have) continue;
+        uint32_t NbashCharOfId(uint32_t); uint32_t ch = NbashCharOfId(id);
+        if (!ch || keyBase < 0) { Log("[recruit] no character for %u - cannot sign him\n", id); continue; }
+        for (uint32_t node : nodes)
+        {
+            if (std::find(keep.begin(), keep.end(), node) != keep.end()) continue;
+            uint32_t r = avail(R32(node + 20)); if (!r || R32(r + 24) != 1) continue;      // a candidate's place
+            uint32_t old = R32(node) ? R32(R32(node) + 0x68) : 0, key = (uint32_t)(keyBase + (int)id - 1000);
+            W32(node, ch); W32(node + 20, key); uint32_t r2 = avail(key); if (r2) W32(r2 + 24, 1);
+            keep.push_back(node);
+            Log("[recruit] %u takes candidate %u's place on the playground list (key %u)\n", id, old, key);
+            break;
+        }
+    }
+}
 void NbashStoryRecruitPick(uint32_t id)
 {
     size_t n; { std::lock_guard lk(s_recMx); if (std::find(s_picks.begin(), s_picks.end(), id) == s_picks.end()) s_picks.push_back(id); n = s_picks.size(); }
     Log("[recruit] picked %u (%zu of 2)\n", id, n);
     if (n >= 2)
     {
-        s_roamOn = false; g_blockLaunched = false; s_recruitRoam = false; s_recPhase = 2; StandInsOff();
-        Log("[recruit] two picked - back to the Recruit screen to sign them\n");
-        RoamQueue("_global.CmdGame.QuitMatch");
+        s_swapPending = true;       // the pump puts your picks on the career's recruit list, then leaves the court
     }
 }
 void NbashRoamHudInit()
 {
     if (!g_storySession.load()) return;
-    if (s_roamPending.exchange(false)) { s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
+    if (s_roamPending.exchange(false)) { g_roamWorld++; s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
     // at the recruit step you are alone on your team, so the match starts with YOU inbounding - holding the ball, locked in place. The
     // ball is let go once (the game's own shot) so you can walk; nobody plays it after that
     { static uint64_t once = 0; if (s_roamOn.load() && s_recruitRoam.load() && NbashMs() - once > 20000) { once = NbashMs(); Log("[recruit] court up (you are inbounding)\n"); } }
@@ -378,11 +412,19 @@ PPC_FUNC(sub_821AB450)
     if (s_roamOn.exchange(false)) { g_blockLaunched = false; }
     if (s_wantMatch.exchange(false)) { s_inMatch = true; Log("[roam] hub: starting the real match\n"); }
     else { s_inMatch = false; s_roamPending = true; s_wantIdx = 0; Log("[roam] hub: loading the court for free roam\n"); }
+    if (s_recPhase.load() == 3) { s_recPhase = 4; NbashScriptPress("J", 200, 600); Log("[recruit] team signed - Team Details accepted\n"); }   // it is up over the hub
     RoamQueue("@challenge:" + std::to_string(s_wantIdx.load()));
 }
 // runs on the pad poll (XamInputGetState): queued story calls, 1.5 s after they were queued so the hub has finished building
 void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
+    if (s_swapPending.exchange(false))
+    {
+        SwapPicksIn(ctx, base);
+        s_roamOn = false; g_blockLaunched = false; s_recruitRoam = false; s_recPhase = 2;
+        Log("[recruit] two picked - back to the Recruit screen to sign them\n");
+        RoamQueue("_global.CmdGame.QuitMatch");
+    }
     static uint64_t queuedAt = 0; static std::string last;
     std::string q; { std::lock_guard lk(s_roamMx); q = s_roamQueued; }
     if (q.empty() && s_roamOn.load())
@@ -418,6 +460,31 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
     __imp__sub_822DFB10(c, base);
 }
 
+// research (5 Dec 2026): "nbash_reclist" logs the career's playground baller list (career +24, what GetRecruitList walks): each node's
+// player id (*(node)+104), its key (node +20), the availability record (sub_821E6B90(db, key)) and that record's +24 (1 = can be recruited)
+extern "C" PPC_FUNC(__imp__sub_821E6B90);
+void NbashRecListDump(PPCContext& ctx, uint8_t* base)
+{
+    static uint64_t chk = 0; if (NbashMs() - chk < 500) return; chk = NbashMs();
+    FILE* f = fopen("nbash_reclist", "r"); if (!f) return; fclose(f); DeleteFileA("nbash_reclist");
+    uint32_t g = R32(0x82721850), g2 = R32(0x82721844); if (!g || !g2) return;
+    uint32_t career = R32(R32(R32(g + 28) + 28)); (void)career;
+    uint32_t c = R32(R32(g + 28) + 28), db = R32(g2 + 228);
+    std::string l; int n = 0;
+    for (uint32_t node = R32(c + 24); node && n < 40; node = R32(node + 44), n++)
+    {
+        uint32_t rec0 = R32(node); int id = rec0 ? (int)R32(rec0 + 104) : -1;
+        PPCContext cc = ctx; cc.r3.u64 = db; cc.r4.u64 = R32(node + 20); cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+        __imp__sub_821E6B90(cc, base); uint32_t r = cc.r3.u32;
+        char b[128]; snprintf(b, sizeof b, " [%d key %X rec %08X flag %d n+4 %X node %08X obj %08X]", id, R32(node + 20), r, r ? (int)R32(r + 24) : -9, R32(node + 4), node, rec0); l += b;
+    }
+    Log("[reclist] career %08X list (%d):%s\n", c, n, l.c_str());
+    {   // the game's selected-player block and Select Sides block (*(*(0x82721898)+12) +2748 / +2752), first 0x80 bytes each
+        uint32_t a2 = R32(0x82721898), b2 = a2 ? R32(a2 + 12) : 0;
+        for (uint32_t off : { 2748u, 2752u }) { uint32_t blk = b2 ? R32(b2 + off) : 0; if (!blk) continue; std::string w; char t[16];
+            for (uint32_t o = 0; o < 0x80; o += 4) { snprintf(t, sizeof t, " %d", (int)R32(blk + o)); w += t; } Log("[reclist] block +%u at %08X:%s\n", off, blk, w.c_str()); }
+    }
+}
 // research (5 Dec 2026): nbash_memgrep "<text>" logs every place the text sits in game memory, with the readable strings around it
 // (finds the hub's flash function names once its movie is loaded)
 void NbashMemGrep(uint8_t* base)

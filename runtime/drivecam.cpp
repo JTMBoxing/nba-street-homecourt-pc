@@ -551,6 +551,7 @@ extern "C" PPC_FUNC(__imp__sub_820F6F48);
 // layer; NbashStoryDump (called from the pad poll, which runs in menus and the hub too) logs their positions and classes every 4 s
 struct StoryPl { uint32_t pl; uint32_t cls[8] = {}; uint32_t table = 0; };
 static std::mutex g_storyMx; static std::vector<StoryPl> g_storyPl;
+uint32_t NbashCharOfId(uint32_t id) { std::lock_guard lk(g_storyMx); for (auto& q : g_storyPl) { uint32_t ch = R32(q.pl + 0x119B0); if (Guest(ch) && R32(ch + 0x68) == id) return ch; } return 0; }
 void NbashStoryPlayersReset() { std::lock_guard lk(g_storyMx); g_storyPl.clear(); }   // a new match world (blockmode.cpp)
 static std::atomic<uint32_t> g_storyControl{0};      // research: this player keeps the user's controller class on layer 2
 void NbashStoryDump(PPCContext& ctx, uint8_t* base)
@@ -640,11 +641,16 @@ PPC_FUNC(sub_820F6F48)
                 {   // the story baller is you even when the game gives him no controller class (alone on his team at the recruit step it
                     // makes him the inbounder): he gets the controller class, and the camera and free roam follow him
                     int NbashBlockBaller(); uint32_t ch = R32(ctx.r6.u32 + 0x119B0); int b = NbashBlockBaller();
-                    if (b > 0 && Guest(ch) && (int)R32(ch + 0x68) == b)
+                    if (Guest(ch) && ((b > 0 && (int)R32(ch + 0x68) == b) || (R32(ch + 0x68) >= 900 && R32(ch + 0x68) < 1000)))   // (900-999: the created ballers)
                     {
                         roamUser = ctx.r6.u32; g_user = ctx.r6.u32; g_userSeen = NbashMs();
                         if (ctx.r4.u32 == 2 && ctx.r5.u32 != 32) { static int n = 0; if (n++ < 10) Log("[roam] you (%08X): class %u -> 32 (you control him)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
                         if (ctx.r4.u32 == 7 && ctx.r5.u32 != 118) ctx.r5.u64 = 118;      // no ball carrier / inbound gameplay for you either
+                        { bool NbashRecruitRoam(); if (NbashRecruitRoam())
+                          {   // recruit court: nothing walks you back to the inbound spot (you are walked by hand, see NbashBlockWalkPeople)
+                              static const uint32_t me3[8] = { 0, 0, 0, 66, 88, 112, 0, 0 };
+                              uint32_t L = ctx.r4.u32; if (L < 8 && me3[L] && ctx.r5.u32 != me3[L]) ctx.r5.u64 = me3[L];
+                          } }
                     }
                 }
                 if (NbashRoamActive() && Guest(ctx.r6.u32))
@@ -1560,6 +1566,12 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 uint32_t court = CourtOf(R32(pl + kTeam) ? pl : me);
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), cx = px, cy = py, cz = pz;
                 if (!Convert(ctx, base, court, true, cx, cy, cz) || std::hypot(cx - hx, cz - hz) < 1.5f) continue;
+                {   // once per player per world: placing him again every time he drifts left his legs stretched between two spots
+                    static uint32_t done[16]; static int nDone = 0; static int worldSeen = -1; extern std::atomic<int> g_roamWorld;
+                    if (worldSeen != g_roamWorld.load()) { worldSeen = g_roamWorld.load(); nDone = 0; }
+                    bool was = false; for (int k = 0; k < nDone; k++) if (done[k] == pl) was = true;
+                    if (was) continue; if (nDone < 16) done[nDone++] = pl;
+                }
                 float wx = hx, wy = 0, wz = hz; if (!Convert(ctx, base, court, false, wx, wy, wz)) continue;
                 auto put = [&](uint32_t o) { if (!Guest(o)) return; uint32_t ux2, uz2; memcpy(&ux2, &wx, 4); memcpy(&uz2, &wz, 4); W32(o, ux2); W32(o + 8, uz2); };
                 for (uint32_t k : { 0xA0u, 0xB0u, 0x1200u, 0x12C0u, 0x1E50u, 0x1E80u }) put(ch + k);

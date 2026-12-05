@@ -380,7 +380,8 @@ namespace
         LoadStoryData(); g_crews.clear(); g_onCourt.clear(); g_live.clear(); g_crewsFor = "@story";
         if (NbashRecruitRoam())
         {   // walk-up recruiting: each candidate on the hub's recruit list is a person to talk to (the game's own question)
-            auto ids = NbashRecruitCandidates();
+            // every playground baller can be recruited: whoever is standing around the court (the game's candidates are not loaded there)
+            std::vector<uint32_t> ids; for (uint32_t i = 1000; i <= 1017; i++) ids.push_back(i);
             for (int k = 0; k < (int)ids.size(); k++)
             {
                 auto n = g_names.find(ids[k]); std::string nm = n != g_names.end() ? n->second : "Baller " + std::to_string(ids[k]);
@@ -1048,7 +1049,8 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
     g_nSpots = (int)std::min<size_t>(5, pick.size());
     g_bossSpot = pick.size() >= 6 ? Spot{ pick[5].x, pick[5].z } : Spot{ 0.0f, 0.0f };
     for (auto& p : pick) Log("[theblock] courtside spot %.1f %.1f (heading %.0f, %.1f m off the lines)\n", p.x, p.z, p.h, p.edge);
-    PlaceCrews(); Bump();
+    if (!NbashRoamActive()) PlaceCrews();      // (story free roam keeps its own list of people)
+    Bump();
 }
 // story free roam begins: this court's crews (the challenge's people are recognised by their player ids)
 void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); g_people.clear(); { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } g_crowdFor.clear(); LoadCrowd(court.empty() ? CourtFolder(S.court) : court); } BuildStoryCrews(); Bump(); Log("[theblock] free roam: %zu story challenges\n", g_onCourt.size()); }
