@@ -842,6 +842,14 @@ void NbashBlockChallengerAt(uint32_t id, float x, float z)
             if (!have) { g_live.push_back({ oc.first, { x, z } }); Bump(); }
         }
 }
+// research (5 Dec 2026): NBASH_DUMPIMAGE=1 writes the game's program image (0x82000000..0x82800000) to capture/image.bin once
+void NbashBlockDumpImage(uint8_t* base)
+{
+    static bool done = false; if (done) return; done = true;
+    const char* e = getenv("NBASH_DUMPIMAGE"); if (!e || *e != '1') return;
+    CreateDirectoryA("capture", nullptr);
+    if (FILE* f = fopen("capture/image.bin", "wb")) { fwrite(base + 0x82000000u, 1, 0x800000, f); fclose(f); Log("[theblock] program image written to capture/image.bin\n"); }
+}
 bool NbashBlockCrowdPending(std::vector<float>& world) { std::lock_guard lk(g_mx); if (!g_crowdPending) return false; world = g_crowdWorld; return true; }
 void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, heading per spot (same order as the world list)
 {

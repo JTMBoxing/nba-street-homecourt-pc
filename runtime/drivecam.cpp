@@ -590,7 +590,7 @@ PPC_FUNC(sub_820F6F48)
             // The story's ballers get 103 there instead of 88: its walk order is sent to his crew's home spot by the sub_820EDBE8 hook and
             // the game walks him. NBASH_BLOCK_MOVECLASS picks the class (0 = leave 88).
             {
-                static const uint32_t mv = [] { const char* e = getenv("NBASH_BLOCK_MOVECLASS"); return e && *e ? uint32_t(atoi(e)) : 103u; }();
+                static const uint32_t mv = [] { const char* e = getenv("NBASH_BLOCK_MOVECLASS"); return e && *e ? uint32_t(atoi(e)) : 0u; }();      // 5 Dec: default off - they are placed now, and 103 left them walking in place
                 static uint32_t firstSeen = 0; if (ctx.r4.u32 == 4 && !firstSeen) firstSeen = ctx.r6.u32;     // the user's player is set up first
                 if (mv && ctx.r4.u32 == 4 && ctx.r5.u32 == 88 && ctx.r6.u32 != g_user.load() && ctx.r6.u32 != firstSeen)
                 { static int n = 0; if (n++ < 12) Log("[theblock] player %08X: movement class 88 -> %u (walks to his spot)\n", ctx.r6.u32, mv); ctx.r5.u64 = mv; }
@@ -1268,6 +1268,7 @@ extern "C" PPC_FUNC(__imp__sub_821896D0);
 void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
 {
     BlockHidePending(ctx, base, me);
+    { void NbashBlockDumpImage(uint8_t*); NbashBlockDumpImage(base); }
     {   // 5 Dec 2026: the court's crowd spots (world) -> court frame, with the game's own conversion, for theblock.cpp to pick from
         bool NbashBlockCrowdPending(std::vector<float>& world); void NbashBlockCrowdCourt(const std::vector<float>& c);
         std::vector<float> w;
@@ -1372,7 +1373,8 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 if (!Convert(ctx, base, court, true, px, py, pz)) continue;
                 float dist = std::hypot(px - hx, pz - hz);
                 if (log) Log("[theblock] challenger %u at %.1f %.1f (home %.1f %.1f, %.1f m away)\n", cid, px, pz, hx, hz, dist);
-                if (dist < 0.8f || sl >= 5 || !g_npcOrderHave[sl]) continue;
+                static const bool resend = getenv("NBASH_BLOCK_MOVECLASS") && atoi(getenv("NBASH_BLOCK_MOVECLASS")) > 0;
+                if (!resend || dist < 0.8f || sl >= 5 || !g_npcOrderHave[sl]) continue;
                 float wx = hx, wy = 0, wz = hz; if (!Convert(ctx, base, court, false, wx, wy, wz)) continue;
                 PPCContext c = ctx; c.r3.u64 = g_npcR3[sl] ? g_npcR3[sl] : pl; c.r4.u64 = pl; c.f1.f64 = wx; c.f2.f64 = wz; c.f3.f64 = g_npcF3[sl]; c.f4.f64 = g_npcF4[sl];
                 c.r5.u64 = g_npcR5[sl]; c.r6.u64 = g_npcR6[sl]; c.r7.u64 = g_npcR7[sl];
