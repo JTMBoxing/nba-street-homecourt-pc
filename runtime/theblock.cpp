@@ -1,0 +1,395 @@
+// THE BLOCK - free-roam story mode built on the game's practice court (4 Dec 2026).
+//
+// How it fits together:
+//   blockmode.cpp  : the menus are walked automatically into a pick-up game that is turned into PRACTICE on the chosen court,
+//                    the match HUD is hidden.  input.cpp: on that court the stick walks, turbo runs.
+//   drivecam.cpp   : every camera frame calls NbashBlockTick(user court x, z), places the five other players of the practice
+//                    set-up at the stations as the people of the block (NbashBlockNpcSpot), and reports made baskets
+//                    (NbashBlockMade) and right-stick dribble moves (NbashBlockTrick).
+//   input.cpp      : Y (keyboard C) next to a station talks to its person; while a menu is open it gets all of player 1's input.
+//   statscreen.cpp : draws BlockView (theblock.h) on top of the game.
+//
+// Stations (court metres: x along the court, rims at x = +-10.3; z across, sidelines near +-7.5):
+//   0 Build Board  - "Old Man Lou"   : pick a build (first visit), cash XP into attribute points, spend them (2K-style caps / potential)
+//   1 The Shop     - "Mo Threads"    : accessories bought with Block cash, equip / unequip
+//   2 Training     - "Coach Reggie"  : drills (shooting, inside finishing, handles) that raise the drilled attribute and pay XP
+//   3 Story        - "Pops"          : the story chapters (the Homecourt road: your court first, then the city's courts)
+//   4 Challenger   - "Ace"           : shootout challenges against his score; the story uses them
+// Progress is saved in saves\theblock.txt (plain text) after every change.
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include "theblock.h"
+void Log(const char* fmt, ...);
+uint64_t NbashMs();
+bool NbashBlockMode();
+
+namespace
+{
+    std::mutex g_mx;
+    std::atomic<int> g_ver{1};
+    void Bump() { g_ver++; }
+
+    // ------------------------------------------------------------------ saved state
+    const char* kAttr[8] = { "Shooting", "Passing", "Dunking", "Blocks / Rebounds", "Handles", "Speed", "Power", "Stealing" };
+    struct Build { const char* name; const char* blurb; int start[8]; int cap[8]; };
+    const Build kBuilds[4] = {
+        { "Sharpshooter", "Lives behind the arc. Shooting and handles grow highest.",   { 55, 45, 35, 30, 50, 50, 35, 40 }, { 95, 80, 65, 60, 88, 85, 65, 78 } },
+        { "Slasher",      "Attacks the rim. Dunking, speed and power grow highest.",     { 40, 40, 55, 40, 48, 55, 50, 40 }, { 75, 75, 96, 70, 85, 92, 88, 75 } },
+        { "Playmaker",    "Runs the block. Passing, handles and stealing grow highest.", { 45, 58, 35, 30, 55, 52, 35, 50 }, { 82, 96, 65, 60, 95, 88, 62, 90 } },
+        { "Big",          "Owns the paint. Blocks, rebounds and power grow highest.",    { 30, 40, 50, 58, 30, 35, 58, 40 }, { 65, 72, 88, 97, 62, 70, 96, 72 } },
+    };
+    struct Item { const char* name; const char* kind; int price; };
+    const Item kItems[10] = {
+        { "White headband", "Head", 150 }, { "Black headband", "Head", 150 }, { "White wristbands", "Wrists", 100 }, { "Black wristbands", "Wrists", 100 },
+        { "White arm sleeve", "Arm", 200 }, { "Black arm sleeve", "Arm", 200 }, { "White leg sleeve", "Leg", 200 }, { "Black leg sleeve", "Leg", 200 },
+        { "Gold chain", "Neck", 600 }, { "Silver chain", "Neck", 450 },
+    };
+    struct State
+    {
+        int build = -1;               // -1 = not chosen yet
+        int rating[8] = { 40, 40, 40, 40, 40, 40, 40, 40 };
+        int xp = 0, xpBanked = 0;     // xpBanked = XP already turned into points
+        int points = 0, cash = 300;
+        int chapter = 0, step = 0;    // story position; step 0 = talk to Pops, 1 = objective running
+        int spentThisChapter = 0, boughtThisChapter = 0, drillsThisChapter = 0, winsThisChapter = 0, tricksThisChapter = 0;
+        int court = 2;                // Select Playground presses of Right for the next visit (bus stop)
+        bool owned[10] = {}, equip[10] = {};
+        int best[4] = {};             // best drill results
+    } S;
+    std::string SavePath() { return "saves/theblock.txt"; }
+    void Save()
+    {
+        FILE* f = fopen(SavePath().c_str(), "w"); if (!f) { Log("[theblock] cannot write %s\n", SavePath().c_str()); return; }
+        fprintf(f, "build %d\nxp %d\nxpBanked %d\npoints %d\ncash %d\nchapter %d\nstep %d\ncourt %d\n", S.build, S.xp, S.xpBanked, S.points, S.cash, S.chapter, S.step, S.court);
+        fprintf(f, "progress %d %d %d %d %d\n", S.spentThisChapter, S.boughtThisChapter, S.drillsThisChapter, S.winsThisChapter, S.tricksThisChapter);
+        fprintf(f, "rating"); for (int r : S.rating) fprintf(f, " %d", r); fprintf(f, "\n");
+        fprintf(f, "owned"); for (bool b : S.owned) fprintf(f, " %d", b ? 1 : 0); fprintf(f, "\n");
+        fprintf(f, "equip"); for (bool b : S.equip) fprintf(f, " %d", b ? 1 : 0); fprintf(f, "\n");
+        fprintf(f, "best"); for (int b : S.best) fprintf(f, " %d", b); fprintf(f, "\n");
+        fclose(f);
+    }
+    void Load()
+    {
+        FILE* f = fopen(SavePath().c_str(), "r"); if (!f) { Log("[theblock] new save\n"); return; }
+        char key[32];
+        while (fscanf(f, "%31s", key) == 1)
+        {
+            std::string k = key; int b[10] = {};
+            if (k == "rating") { for (int i = 0; i < 8; i++) if (fscanf(f, "%d", &S.rating[i]) != 1) break; }
+            else if (k == "owned" || k == "equip") { for (int i = 0; i < 10; i++) { if (fscanf(f, "%d", &b[i]) != 1) break; (k == "owned" ? S.owned : S.equip)[i] = b[i] != 0; } }
+            else if (k == "best") { for (int i = 0; i < 4; i++) if (fscanf(f, "%d", &S.best[i]) != 1) break; }
+            else if (k == "progress") { if (fscanf(f, "%d %d %d %d %d", &S.spentThisChapter, &S.boughtThisChapter, &S.drillsThisChapter, &S.winsThisChapter, &S.tricksThisChapter) != 5) break; }
+            else
+            {
+                int v = 0; if (fscanf(f, "%d", &v) != 1) break;
+                if (k == "build") S.build = v; else if (k == "xp") S.xp = v; else if (k == "xpBanked") S.xpBanked = v; else if (k == "points") S.points = v;
+                else if (k == "cash") S.cash = v; else if (k == "chapter") S.chapter = v; else if (k == "step") S.step = v; else if (k == "court") S.court = v;
+            }
+        }
+        fclose(f);
+        Log("[theblock] loaded: build %d, chapter %d step %d, xp %d, points %d, cash %d\n", S.build, S.chapter, S.step, S.xp, S.points, S.cash);
+    }
+    int Overall() { int s = 0; for (int r : S.rating) s += r; return (s + 4) / 8; }
+    int Potential() { if (S.build < 0) return 0; int s = 0; for (int c : kBuilds[S.build].cap) s += c; return (s + 4) / 8; }
+    int Cap(int a) { return S.build < 0 ? 60 : kBuilds[S.build].cap[a]; }
+    int Cost(int a) { int r = S.rating[a]; return r < 60 ? 1 : r < 75 ? 2 : r < 85 ? 3 : 4; }     // points per +1, rising like 2K's badge-tier costs
+    int Unbanked() { return S.xp - S.xpBanked; }
+
+    std::string g_toast; uint64_t g_toastAt = 0;
+    void Toast(const std::string& t) { g_toast = t; g_toastAt = NbashMs(); Log("[theblock] %s\n", t.c_str()); Bump(); }
+    void GiveXp(int xp, int cash, const char* why) { S.xp += xp; S.cash += cash; char b[160]; snprintf(b, sizeof b, "+%d XP%s%s  (%s)", xp, cash ? "  +$" : "", cash ? std::to_string(cash).c_str() : "", why); Toast(b); }
+
+    // ------------------------------------------------------------------ the story (the Homecourt road)
+    struct Chapter { const char* title; const char* talk; const char* goal; int xp, cash; };
+    const Chapter kStory[] = {
+        { "Nobody From Nowhere", "Pops: Every name on this block started as nobody. Coach Reggie is by the fence - show him you can shoot. Make 5 in his shooting drill.", "Finish Coach Reggie's shooting drill", 150, 100 },
+        { "Know Your Game", "Pops: Lou keeps the Build Board. Pick who you are and spend what you earned. Put 3 points into your game.", "Spend 3 attribute points at the Build Board", 120, 150 },
+        { "Look The Part", "Pops: Nobody respects a plain tee. Mo has threads and ice. Buy something.", "Buy an item at Mo's shop", 120, 0 },
+        { "Ace Of The Block", "Pops: Ace runs this court. He says nobody outshoots him. Beat him in a shootout.", "Beat Ace in a shootout", 250, 250 },
+        { "Hands", "Pops: Big men will take it from you if your handle is soft. Show Reggie 10 moves in the handles drill.", "Finish the handles drill", 200, 150 },
+        { "Finish Strong", "Pops: Shooters get respect, finishers get fear. Finish 3 at the rim in Reggie's inside drill.", "Finish the inside drill", 200, 150 },
+        { "Respect", "Pops: The city's courts don't let just anybody in. Get your overall to 60.", "Reach 60 overall", 300, 300 },
+        { "Ace's Rematch", "Pops: Ace wants another shot, and this time he brought his best. Beat his harder shootout.", "Beat Ace's harder shootout", 400, 400 },
+        { "Take The Bus", "Pops: You've outgrown this block. The bus stop is open - next time you come out, it's a new court.", "Story continues on the next court", 500, 500 },
+    };
+    const int kChapters = int(sizeof kStory / sizeof kStory[0]);
+    bool GoalDone()
+    {
+        switch (S.chapter)
+        {
+            case 0: return S.best[0] >= 5 && S.drillsThisChapter > 0;
+            case 1: return S.spentThisChapter >= 3;
+            case 2: return S.boughtThisChapter > 0;
+            case 3: return S.winsThisChapter > 0;
+            case 4: return S.drillsThisChapter > 0 && S.tricksThisChapter >= 10;
+            case 5: return S.drillsThisChapter > 0 && S.best[1] >= 3;
+            case 6: return Overall() >= 60;
+            case 7: return S.winsThisChapter > 0;
+            default: return false;
+        }
+    }
+    void CheckStory()
+    {
+        if (S.chapter < kChapters - 1 && S.step == 1 && GoalDone())
+        {
+            const Chapter& c = kStory[S.chapter];
+            GiveXp(c.xp, c.cash, (std::string("Chapter done: ") + c.title).c_str());
+            S.chapter++; S.step = 0; S.spentThisChapter = S.boughtThisChapter = S.drillsThisChapter = S.winsThisChapter = S.tricksThisChapter = 0;
+            if (S.chapter == kChapters - 1) S.court = (S.court + 1) % 6;     // the bus: the next visit opens on the next court
+            Save();
+        }
+    }
+
+    // ------------------------------------------------------------------ stations
+    struct Station { const char* place; const char* npc; float x, z; };
+    const Station kSt[5] = {
+        { "Build Board", "Old Man Lou", -4.0f, -6.6f }, { "The Shop", "Mo Threads", 4.0f, -6.6f },
+        { "Training", "Coach Reggie", -4.0f, 6.6f }, { "Story", "Pops", 4.0f, 6.6f }, { "Challenger", "Ace", 0.0f, 6.9f },
+    };
+    const float kReach = 2.0f;
+    float g_ux = 0, g_uz = 0; int g_near = -1; uint64_t g_posAt = 0;
+
+    // ------------------------------------------------------------------ activities (drills / shootouts)
+    enum Act { None, DrillShoot, DrillInside, DrillHandles, Shootout, ShootoutHard };
+    Act g_act = None; uint64_t g_actStart = 0; int g_actCount = 0, g_actGoal = 0, g_actSecs = 0;
+    void StartAct(Act a)
+    {
+        g_act = a; g_actStart = NbashMs(); g_actCount = 0;
+        switch (a)
+        {
+            case DrillShoot: g_actGoal = 5; g_actSecs = 60; break;
+            case DrillInside: g_actGoal = 3; g_actSecs = 45; break;
+            case DrillHandles: g_actGoal = 10; g_actSecs = 30; break;
+            case Shootout: g_actGoal = 6; g_actSecs = 60; break;          // Ace's score + 1
+            case ShootoutHard: g_actGoal = 9; g_actSecs = 60; break;
+            default: break;
+        }
+        Bump();
+    }
+    const char* ActName(Act a) { return a == DrillShoot ? "SHOOTING DRILL" : a == DrillInside ? "INSIDE DRILL" : a == DrillHandles ? "HANDLES DRILL" : a == Shootout ? "SHOOTOUT VS ACE" : "ACE'S REMATCH"; }
+    void Raise(int attr, int by)
+    {
+        int before = S.rating[attr]; S.rating[attr] = std::min(Cap(attr), S.rating[attr] + by);
+        if (S.rating[attr] > before) { char b[96]; snprintf(b, sizeof b, "%s %d -> %d", kAttr[attr], before, S.rating[attr]); Toast(b); }
+    }
+    void EndAct(bool won)
+    {
+        Act a = g_act; g_act = None;
+        if (!won) { char b[96]; snprintf(b, sizeof b, "%s over: %d of %d. Try again.", ActName(a), g_actCount, g_actGoal); Toast(b); Bump(); return; }
+        if (a == DrillShoot) { S.best[0] = std::max(S.best[0], g_actCount); S.drillsThisChapter++; GiveXp(80, 40, "shooting drill"); Raise(0, 1); }
+        if (a == DrillInside) { S.best[1] = std::max(S.best[1], g_actCount); S.drillsThisChapter++; GiveXp(80, 40, "inside drill"); Raise(2, 1); }
+        if (a == DrillHandles) { S.best[2] = std::max(S.best[2], g_actCount); S.drillsThisChapter++; S.tricksThisChapter = std::max(S.tricksThisChapter, g_actCount); GiveXp(80, 40, "handles drill"); Raise(4, 1); }
+        if (a == Shootout || a == ShootoutHard) { S.best[3] = std::max(S.best[3], g_actCount); S.winsThisChapter++; GiveXp(a == Shootout ? 150 : 250, a == Shootout ? 150 : 250, "beat Ace"); }
+        CheckStory(); Save(); Bump();
+    }
+
+    // ------------------------------------------------------------------ menus
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk };
+    Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk;
+    void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; Bump(); }
+    void Close() { g_menu = Closed; Bump(); }
+    int RowCount()
+    {
+        switch (g_menu)
+        {
+            case BuildPick: return 4;
+            case BuildBoard: return 9;          // 8 attributes + cash in XP
+            case Shop: return 10;
+            case Coach: return 3;
+            case Challenger: return 2;
+            default: return 1;
+        }
+    }
+    void Activate()
+    {
+        switch (g_menu)
+        {
+            case BuildPick:
+            {
+                S.build = g_sel; for (int i = 0; i < 8; i++) S.rating[i] = kBuilds[g_sel].start[i];
+                S.points += 10; Save(); Toast(std::string("You are a ") + kBuilds[g_sel].name + ". 10 attribute points to start.");
+                Open(BuildBoard, 0); return;
+            }
+            case BuildBoard:
+            {
+                if (g_sel == 8) { int n = Unbanked() / 100; if (n <= 0) { Toast("Earn 100 XP for every attribute point."); return; } S.points += n; S.xpBanked += n * 100; Save(); Toast("+" + std::to_string(n) + " attribute points"); return; }
+                int a = g_sel, c = Cost(a);
+                if (S.rating[a] >= Cap(a)) { Toast(std::string(kAttr[a]) + " is at your potential (" + std::to_string(Cap(a)) + ")"); return; }
+                if (S.points < c) { Toast("Not enough points (" + std::to_string(c) + " needed)"); return; }
+                S.points -= c; S.rating[a]++; S.spentThisChapter += c; CheckStory(); Save(); Bump(); return;
+            }
+            case Shop:
+            {
+                int i = g_sel;
+                if (S.owned[i]) { S.equip[i] = !S.equip[i]; if (S.equip[i]) for (int j = 0; j < 10; j++) if (j != i && !strcmp(kItems[j].kind, kItems[i].kind)) S.equip[j] = false; Save(); Bump(); return; }
+                if (S.cash < kItems[i].price) { Toast("Not enough cash"); return; }
+                S.cash -= kItems[i].price; S.owned[i] = true; S.equip[i] = true; S.boughtThisChapter++;
+                for (int j = 0; j < 10; j++) if (j != i && !strcmp(kItems[j].kind, kItems[i].kind)) S.equip[j] = false;
+                Toast(std::string("Bought: ") + kItems[i].name); CheckStory(); Save(); return;
+            }
+            case Coach: Close(); StartAct(g_sel == 0 ? DrillShoot : g_sel == 1 ? DrillInside : DrillHandles); return;
+            case Challenger:
+                if (g_sel == 0) { Close(); StartAct(S.chapter >= 7 ? ShootoutHard : Shootout); return; }
+                Close(); return;
+            case StoryTalk:
+                if (S.step == 0 && S.chapter < kChapters - 1) { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); }
+                Close(); return;
+            default: Close(); return;
+        }
+    }
+    void Interact(int st)
+    {
+        switch (st)
+        {
+            case 0: Open(S.build < 0 ? BuildPick : BuildBoard, 0); break;
+            case 1: Open(Shop, 1); break;
+            case 2: Open(Coach, 2); break;
+            case 3: CheckStory(); Open(StoryTalk, 3); break;
+            case 4: Open(Challenger, 4); break;
+        }
+    }
+    void Fill(BlockView& v)
+    {
+        uint64_t now = NbashMs();
+        v.hud = true;
+        v.hudTitle = "THE BLOCK";
+        char b[200];
+        snprintf(b, sizeof b, "%s  OVR %d  POT %d  |  XP %d  |  $%d  |  %d pts", S.build < 0 ? "No build yet" : kBuilds[S.build].name, Overall(), Potential(), S.xp, S.cash, S.points);
+        v.hudLine1 = b;
+        if (S.chapter < kChapters) { snprintf(b, sizeof b, "Ch.%d %s: %s", S.chapter + 1, kStory[S.chapter].title, S.step == 0 ? "talk to Pops" : kStory[S.chapter].goal); v.hudLine2 = b; }
+        if (g_act != None)
+        {
+            int left = std::max(0, g_actSecs - int((now - g_actStart) / 1000));
+            snprintf(b, sizeof b, "%s   %d / %d   0:%02d", ActName(g_act), g_actCount, g_actGoal, left); v.timer = b;
+        }
+        if (!g_toast.empty() && now - g_toastAt < 3500) v.toast = g_toast;
+        if (g_menu == Closed && g_near >= 0 && g_act == None) v.prompt = std::string("Y   Talk to ") + kSt[g_near].npc + "  -  " + kSt[g_near].place;
+        if (g_menu == Closed) return;
+        v.menu = true; v.sel = g_sel; v.rows.clear();
+        auto row = [&](const std::string& l, const std::string& r, bool dim = false) { v.rows.push_back({ l, r, dim }); };
+        switch (g_menu)
+        {
+            case BuildPick:
+                v.title = "BUILD BOARD"; v.speaker = "Old Man Lou"; v.body = "First time? Tell me what kind of player you are. That decides how high each part of your game can go.";
+                for (auto& bd : kBuilds) row(bd.name, bd.blurb);
+                v.footer = "A choose   B leave"; break;
+            case BuildBoard:
+                v.title = "BUILD BOARD"; v.speaker = "Old Man Lou";
+                snprintf(b, sizeof b, "%s  -  overall %d, potential %d.  %d attribute points.  %d XP waiting.", kBuilds[S.build].name, Overall(), Potential(), S.points, Unbanked()); v.body = b;
+                for (int a = 0; a < 8; a++) { snprintf(b, sizeof b, "%d / %d   (+1 = %d pt)", S.rating[a], Cap(a), Cost(a)); row(kAttr[a], b, S.rating[a] >= Cap(a)); }
+                snprintf(b, sizeof b, "%d points", Unbanked() / 100); row("Cash in XP (100 XP = 1 point)", b, Unbanked() < 100);
+                v.footer = "A spend / cash in   B leave"; break;
+            case Shop:
+                v.title = "THE SHOP"; v.speaker = "Mo Threads"; snprintf(b, sizeof b, "Fresh gear for the block. You have $%d.", S.cash); v.body = b;
+                for (int i = 0; i < 10; i++) { snprintf(b, sizeof b, "%s   %s", kItems[i].kind, S.owned[i] ? (S.equip[i] ? "WEARING" : "owned") : ("$" + std::to_string(kItems[i].price)).c_str()); row(kItems[i].name, b); }
+                v.footer = "A buy / wear   B leave"; break;
+            case Coach:
+                v.title = "TRAINING"; v.speaker = "Coach Reggie"; v.body = "Pick a drill. Finish it and the work shows up in your game.";
+                snprintf(b, sizeof b, "make 5 in 60 s  (best %d)  +1 Shooting", S.best[0]); row("Shooting drill", b);
+                snprintf(b, sizeof b, "3 finishes at the rim in 45 s  (best %d)  +1 Dunking", S.best[1]); row("Inside drill", b);
+                snprintf(b, sizeof b, "10 dribble moves in 30 s  (best %d)  +1 Handles", S.best[2]); row("Handles drill", b);
+                v.footer = "A start   B leave"; break;
+            case Challenger:
+                v.title = "CHALLENGER"; v.speaker = "Ace";
+                v.body = S.chapter >= 7 ? "Rematch. I made 8 in a minute. You need 9." : "I made 5 in a minute. Make 6 and you got my respect.";
+                row("Take the shootout", S.chapter >= 7 ? "9 makes in 60 s" : "6 makes in 60 s"); row("Not now", "");
+                v.footer = "A choose   B leave"; break;
+            case StoryTalk:
+            {
+                v.title = "STORY"; v.speaker = "Pops";
+                const Chapter& c = kStory[std::min(S.chapter, kChapters - 1)];
+                if (S.chapter >= kChapters - 1) v.body = c.talk;
+                else if (S.step == 0) v.body = c.talk;
+                else { snprintf(b, sizeof b, "Pops: Still waiting on you. %s.", c.goal); v.body = b; }
+                snprintf(b, sizeof b, "Chapter %d of %d: %s", std::min(S.chapter, kChapters - 1) + 1, kChapters, c.title); row(b, S.step == 0 ? "A  accept" : "");
+                v.footer = "A continue   B leave"; break;
+            }
+            default: break;
+        }
+    }
+    bool g_loaded = false;
+    void EnsureLoaded() { if (!g_loaded) { g_loaded = true; Load(); } }
+}
+
+// ---------------------------------------------------------------------- called by the rest of the runtime
+int NbashBlockViewVersion() { return g_ver.load(); }
+bool g_blockActive = false;     // the Block court is up (first tick seen)
+bool NbashBlockGetView(BlockView& v)
+{
+    std::lock_guard lk(g_mx);
+    if (!g_blockActive || NbashMs() - g_posAt > 1500) return false;
+    Fill(v); return true;
+}
+bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
+// saved court choice for the autopilot (bus stop); -1 = no save yet
+int NbashBlockSavedCourt() { std::lock_guard lk(g_mx); EnsureLoaded(); FILE* f = fopen(SavePath().c_str(), "r"); if (f) fclose(f); return f ? S.court : -1; }
+
+// every camera frame on the Block court
+void NbashBlockTick(float ux, float uz)
+{
+    std::lock_guard lk(g_mx);
+    EnsureLoaded();
+    if (!g_blockActive) { g_blockActive = true; Log("[theblock] on the court - stations open\n"); Toast("Welcome to The Block"); }
+    g_ux = ux; g_uz = uz; g_posAt = NbashMs();
+    int near = -1; float best = kReach;
+    for (int i = 0; i < 5; i++) { float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; near = i; } }
+    if (near != g_near) { g_near = near; Bump(); }
+    if (g_act != None)
+    {
+        static int lastLeft = -1; int left = g_actSecs - int((NbashMs() - g_actStart) / 1000);
+        if (left != lastLeft) { lastLeft = left; Bump(); }
+        if (left <= 0) EndAct(false);
+    }
+    static uint64_t lastToast = 0; if (g_toastAt != lastToast && NbashMs() - g_toastAt > 3500) { lastToast = g_toastAt; Bump(); }
+}
+// a made basket (drivecam: the ball drops through a ring); bx = ball court x
+void NbashBlockMade(float bx)
+{
+    std::lock_guard lk(g_mx);
+    if (!g_blockActive || g_act == None) return;
+    if (g_act == DrillHandles) return;
+    if (g_act == DrillInside)
+    {   // the shooter must be within 2.5 m of the rim he scored on
+        float rx = bx > 0 ? 10.3f : -10.3f;
+        if (std::hypot(g_ux - rx, g_uz) > 2.5f) { Toast("Too far out - finish at the rim"); return; }
+    }
+    g_actCount++; Bump();
+    if (g_actCount >= g_actGoal) EndAct(true);
+}
+// a right-stick dribble move by the ball handler
+void NbashBlockTrick()
+{
+    std::lock_guard lk(g_mx);
+    if (!g_blockActive || g_act != DrillHandles) return;
+    g_actCount++; Bump();
+    if (g_actCount >= g_actGoal) EndAct(true);
+}
+// where the people of the block stand (court metres); i = 0..4
+bool NbashBlockNpcSpot(int i, float& x, float& z) { if (i < 0 || i >= 5) return false; x = kSt[i].x; z = kSt[i].z + (kSt[i].z > 0 ? 0.9f : -0.9f); return true; }
+// player 1's buttons (pressed this read). true = the Block used them (the game must not see them)
+bool NbashBlockInput(uint16_t pressed, uint16_t held)
+{
+    (void)held;
+    std::lock_guard lk(g_mx);
+    if (!g_blockActive || NbashMs() - g_posAt > 1500) return false;
+    const uint16_t UP = 0x0001, DOWN = 0x0002, A = 0x1000, B = 0x2000, Y = 0x8000, BACK = 0x0020;
+    if (g_menu != Closed)
+    {
+        int n = RowCount();
+        if (pressed & UP) { g_sel = (g_sel + n - 1) % n; Bump(); }
+        if (pressed & DOWN) { g_sel = (g_sel + 1) % n; Bump(); }
+        if (pressed & A) Activate();
+        if (pressed & (B | BACK)) Close();
+        return true;
+    }
+    if (g_act != None && (pressed & BACK)) { EndAct(false); return true; }
+    if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
+    return false;
+}

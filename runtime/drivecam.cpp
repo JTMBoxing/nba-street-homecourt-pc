@@ -55,6 +55,7 @@ namespace render { extern std::atomic<int> g_shotBurstFrames; }
 void NbashTrickMark(const char* name)
 {
     g_trickName = name; g_trickMs = NbashMs();
+    { void NbashBlockTrick(); NbashBlockTrick(); }   // The Block handles drill
     // 14 Nov: with game\mods\shots\record_tricks.txt present the first 8 dribble gestures of a session are saved as frame strips (capture\shotN_FF.bmp,
     // 26 frames each) - to SEE what a converted dribble move really looks like in the game.  It halves the frame rate while it records.
     static const bool on = [] { FILE* f = fopen((GameRoot() + "/mods/shots/record_tricks.txt").c_str(), "r"); if (f) fclose(f); return f != nullptr; }();
@@ -460,6 +461,17 @@ PPC_FUNC(sub_82133240)
 extern "C" PPC_FUNC(__imp__sub_820F6F48);
 PPC_FUNC(sub_820F6F48)
 {
+    // The Block (4 Dec 2026): log the behaviour classes handed out on the practice court; NBASH_BLOCK_NOBALL=1 tries giving the
+    // ball carrier the plain practice class (125 cGameplayPracticeBallCarrier -> 124 cGameplayPractice).
+    {
+        extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
+        if (NbashBlockMode() && NbashBlockLaunched() && Guest(ctx.r6.u32))
+        {
+            static int n = 0; if (n < 400) { n++; Log("[block] behaviour layer %u class %u player %08X%s\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r6.u32 == g_user.load() ? " (user)" : ""); }
+            static const bool noBall = getenv("NBASH_BLOCK_NOBALL") && *getenv("NBASH_BLOCK_NOBALL") == '1';
+            if (noBall && ctx.r4.u32 == 7 && ctx.r5.u32 == 125) { ctx.r5.u64 = 124; Log("[block] carrier class 125 -> 124\n"); }
+        }
+    }
     if (Any() && ctx.r4.u32 == 2 && ctx.r5.u32 == 32 && Guest(ctx.r6.u32))
     {
         if (g_user.exchange(ctx.r6.u32) != ctx.r6.u32 && g_logged < 300) { Log("[drivecam] user player = %08X\n", ctx.r6.u32); g_logged++; }
@@ -502,6 +514,13 @@ PPC_FUNC(sub_82164D20)
     if (!Guest(u)) return;
     float ux, uy, uz;
     if (!CourtPos(ctx, base, u, ux, uy, uz)) return;
+    { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); void NbashBlockTick(float, float);
+      if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load())
+      {
+          NbashBlockTick(ux, uz);
+          // the people of the block: anyone more than 0.8 m from his station gets the walk order again (every 0.7 s)
+          extern void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me); NbashBlockWalkPeople(ctx, base, u);
+      } }
     TrackPossession(ux);
     {   // 16 Nov: ball + nearest opponent for the controller layout (input.cpp)
         uint32_t car = g_carrier.load(); g_userHasBall = (car == u && !g_carrierLost.load()) ? 1 : 0;
@@ -661,6 +680,7 @@ PPC_FUNC(sub_82164D20)
             if (okb && ballOk && lost && std::fabs(bz) < 0.32f && std::fabs(std::fabs(bx) - 10.3f) < 0.4f && by < ballY && ballY >= 2.75f && by < 2.95f && by > 2.0f && now - scoredAt > 3000)
             {
                 if (!g_practice.load()) { scoredAt = now; scoreSide = bx > 0 ? 1.0f : -1.0f; scoreInbSeen = false; }   // practice: no behind-the-baseline view after a made shot
+                { void NbashBlockMade(float); NbashBlockMade(bx); scoredAt = g_practice.load() ? now - 2000 : scoredAt; }   // The Block drills count makes (1 s apart)
                 if (g_logged < 300)
                 {
                     g_logged++; char line[400]; int n = snprintf(line, sizeof line, "[drivecam] BASKET at court x %.1f; players (distance to the ball):", bx);
@@ -906,6 +926,25 @@ PPC_FUNC(sub_82164D20)
         while (target - g_yaw > 3.14159265f) g_yaw += 6.2831853f;
         while (g_yaw - target > 3.14159265f) g_yaw -= 6.2831853f;
     }
+    {   // The Block (4 Dec 2026): a park camera like the 2K park - low, close and behind the player, turning to follow the way he walks
+        // (court metres).  NBASH_BLOCK_CAM_BACK / _HT / _LOOKH / _AHEAD tune it.
+        extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
+        if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load())
+        {
+            static float hx = 1.0f, hz = 0.0f, px = ux, pz = uz; static bool init = false;
+            if (!init) { init = true; px = ux; pz = uz; hx = ux > 0 ? 1.0f : -1.0f; hz = 0.0f; }
+            float mx = ux - px, mz = uz - pz, step = std::hypot(mx, mz); px = ux; pz = uz;
+            if (step > 0.004f && step < 1.0f)          // moving: swing round behind him, a little slower when walking
+            {
+                float k = 1.0f - std::exp(-(step / std::max(dt, 0.001f) > 3.0f ? 2.6f : 1.6f) * dt);
+                hx += (mx / step - hx) * k; hz += (mz / step - hz) * k; float l = std::hypot(hx, hz); if (l > 0.001f) { hx /= l; hz /= l; }
+            }
+            static const float PB = Env("NBASH_BLOCK_CAM_BACK", 4.4f), PH = Env("NBASH_BLOCK_CAM_HT", 2.2f), PL = Env("NBASH_BLOCK_CAM_LOOKH", 1.3f), PA = Env("NBASH_BLOCK_CAM_AHEAD", 1.5f);
+            nex = ux - hx * PB; ney = PH; nez = uz - hz * PB;
+            lx = ux + hx * PA; ly = PL; lz = uz + hz * PA;
+            inbView = false;
+        }
+    }
     // the final camera position itself is eased too, so nothing ever jumps
     static float cx = 0, cy = 0, cz = 0, clx = 0, cly = 0, clz = 0; static bool cInit = false;
     if (!cInit) { cx = nex; cy = ney; cz = nez; clx = lx; cly = ly; clz = lz; cInit = true; }
@@ -928,6 +967,7 @@ PPC_FUNC(sub_82164D20)
     }
     if (kind < 0) return;
     CamMenuFrame();
+    { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load()) camOpt = 0; }   // The Block: always the park camera
     if (camOpt >= 3) return;      // Classic / Sideline / Spectator: everything above keeps running (so switching back is seamless) but the game's own camera is left alone
     WF(out, nex); WF(out + 4, ney); WF(out + 8, nez);
     // same lens all the time: the game widens it and tilts the picture when the gamebreaker meter is full (+32 = field of view, +36 = roll)
@@ -989,10 +1029,33 @@ PPC_FUNC(sub_82102000)
 }
 
 // ---------------------------------------------------------------- no full-court press
+// The Block: the extra arguments of the first walk order each person got (f3 / f4 = the game's speed values, r5..r7), reused below
+static double g_npcF3[5], g_npcF4[5]; static uint32_t g_npcR5[5], g_npcR6[5], g_npcR7[5]; static bool g_npcOrderHave[5];
 // sub_820EDBE8(player, player, f1 = x, f2 = z, ..): "walk / run to this spot" used by every cMoveTo* class
 extern "C" PPC_FUNC(__imp__sub_820EDBE8);
 PPC_FUNC(sub_820EDBE8)
 {
+    {   // The Block (4 Dec 2026): the five other players of the practice set-up are the people of the block. Writing their position
+        // does not move them on screen (tried: player+10FE0/110D0/111A0/11A50/11AC0), so every "walk to this spot" order the game gives
+        // them is changed to their station (theblock.cpp NbashBlockNpcSpot, court metres -> world).  NBASH_BLOCK_SOLO=0 leaves them alone.
+        extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); bool NbashBlockNpcSpot(int, float&, float&);
+        static const bool people = !(getenv("NBASH_BLOCK_SOLO") && *getenv("NBASH_BLOCK_SOLO") == '0');
+        uint32_t p = ctx.r4.u32, me = g_user.load();
+        if (people && NbashBlockMode() && NbashBlockLaunched() && Guest(p) && Guest(me) && p != me)
+        {
+            int i = 0, slot = -1;
+            for (auto& a : g_players) { uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue; if (pl == p) { slot = i; break; } i++; }
+            float x, y = 0, z;
+            if (slot >= 0 && NbashBlockNpcSpot(slot, x, z) && Convert(ctx, base, CourtOf(p), false, x, y, z))
+            {
+                static int n = 0; if (n < 20) { n++; Log("[theblock] person %d (%08X): walk order %.2f %.2f -> station %.2f %.2f (f3 %.2f f4 %.2f r5 %08X r6 %08X r7 %u)\n", slot, p, ctx.f1.f64, ctx.f2.f64, x, z, ctx.f3.f64, ctx.f4.f64, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32); }
+                ctx.f1.f64 = double(x); ctx.f2.f64 = double(z);
+                if (slot < 5 && !g_npcOrderHave[slot]) { g_npcF3[slot] = ctx.f3.f64; g_npcF4[slot] = ctx.f4.f64; g_npcR5[slot] = ctx.r5.u32; g_npcR6[slot] = ctx.r6.u32; g_npcR7[slot] = ctx.r7.u32; g_npcOrderHave[slot] = true; }
+                __imp__sub_820EDBE8(ctx, base);
+                return;
+            }
+        }
+    }
     if (g_ovUntil.load() && NbashMs() < g_ovUntil.load() && Guest(ctx.r4.u32) && ctx.r4.u32 == g_inbounder.load())
     {
         // match start: his spot is moved from the corner to beside the basket support (court z = 1.2), as after a made basket
@@ -1032,3 +1095,26 @@ PPC_FUNC(sub_820EDBE8)
 
 // 4 Dec 2026, The Block: lets input.cpp know when the practice court is up
 bool NbashPracticeOn() { return g_practice.load(); }
+
+// The Block: send the people of the block to their stations with the game's own walk order (sub_820EDBE8), using the extra
+// arguments captured from the order the game gave them first.  Called from the camera frame.
+extern "C" PPC_FUNC(__imp__sub_820EDBE8);
+void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
+{
+    bool NbashBlockNpcSpot(int, float&, float&);
+    static uint64_t last[5] = {}; uint64_t now = NbashMs(); int i = 0;
+    for (auto& a : g_players)
+    {
+        uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;
+        int slot = i++; if (slot >= 5 || !g_npcOrderHave[slot] || now - last[slot] < 700) continue;
+        float sx, sz, px, py, pz; if (!NbashBlockNpcSpot(slot, sx, sz) || !CourtPos(ctx, base, pl, px, py, pz)) continue;
+        if (std::hypot(px - sx, pz - sz) < 0.8f) continue;
+        float wx = sx, wy = 0, wz = sz; if (!Convert(ctx, base, CourtOf(pl), false, wx, wy, wz)) continue;
+        last[slot] = now;
+        PPCContext c = ctx;     // current stack, the captured arguments
+        c.r3.u64 = pl; c.r4.u64 = pl; c.f1.f64 = wx; c.f2.f64 = wz; c.f3.f64 = g_npcF3[slot]; c.f4.f64 = g_npcF4[slot];
+        c.r5.u64 = g_npcR5[slot]; c.r6.u64 = g_npcR6[slot]; c.r7.u64 = g_npcR7[slot];
+        static int n = 0; if (n < 10) { n++; Log("[theblock] person %d at court %.1f %.1f -> walking to station %.1f %.1f\n", slot, px, pz, sx, sz); }
+        __imp__sub_820EDBE8(c, base);
+    }
+}

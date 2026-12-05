@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include "statfont.h"
+#include "theblock.h"
 
 std::string GameRoot();
 std::string NbashShoeLabel(uint32_t);      // shoes.cpp (by the player's characterDB record hash, playerstats +4)
@@ -207,6 +208,63 @@ namespace
 #ifndef STATTEST
     // ---------------- D3D11 overlay ----------------
     ID3D11Texture2D* g_tex = nullptr; ID3D11ShaderResourceView* g_srv = nullptr;
+    // ---------------- The Block (theblock.cpp): HUD strip, station prompt, drill timer, toast, menus ----------------
+    void DrawBlock(const BlockView& v)
+    {
+        const uint32_t cream = Rgb(246, 240, 222), gold = Rgb(214, 160, 52), goldHi = Rgb(255, 205, 70), ink = Rgb(20, 18, 16), dim = Rgb(150, 140, 125);
+        if (v.hud)
+        {
+            RRect(24, 20, 24 + std::max(420, std::max(TextW(S20, v.hudLine1), TextW(S20, v.hudLine2)) + 36), 124, 12, ink, 0.72f);
+            Text(M26, 42, 50, v.hudTitle, goldHi);
+            Text(S20, 42, 78, v.hudLine1, cream);
+            Text(S20, 42, 106, v.hudLine2, gold);
+        }
+        if (!v.timer.empty())
+        {
+            int w = TextW(M26, v.timer) + 48; RRect(640 - w / 2, 20, 640 + w / 2, 70, 12, Rgb(110, 28, 28), 0.85f);
+            Text(M26, 640, 54, v.timer, cream, 1);
+        }
+        if (!v.prompt.empty() && !v.menu)
+        {
+            int w = TextW(M26, v.prompt) + 60; RRect(640 - w / 2, 610, 640 + w / 2, 662, 14, ink, 0.8f);
+            Star(640 - w / 2 + 28, 636, 11, goldHi, gold);
+            Text(M26, 640 + 10, 645, v.prompt, cream, 1);
+        }
+        if (!v.toast.empty())
+        {
+            int w = TextW(M26, v.toast) + 50; RRect(640 - w / 2, 140, 640 + w / 2, 190, 12, Rgb(30, 60, 30), 0.85f);
+            Text(M26, 640, 174, v.toast, cream, 1);
+        }
+        if (v.menu)
+        {
+            const int X0 = 250, X1 = 1030, Y0 = 130; int rows = int(v.rows.size()); const int Y1 = Y0 + 150 + rows * 38 + 50;
+            RRect(X0 - 10, Y0 - 10, X1 + 10, Y1 + 10, 24, Rgb(8, 8, 8), 0.92f);
+            RRect(X0, Y0, X1, Y1, 18, Rgb(36, 30, 26), 0.97f);
+            Text(M40, X0 + 30, Y0 + 50, v.title, goldHi);
+            Text(M26, X1 - 30, Y0 + 46, v.speaker, gold, 2);
+            // body text wrapped to the card
+            std::string line, word; int y = Y0 + 88; std::string body = v.body + " ";
+            for (char c : body)
+            {
+                if (c != ' ') { word += c; continue; }
+                std::string t = line.empty() ? word : line + " " + word;
+                if (TextW(S20, t) > X1 - X0 - 60) { Text(S20, X0 + 30, y, line, cream); y += 24; line = word; } else line = t;
+                word.clear();
+            }
+            if (!line.empty()) { Text(S20, X0 + 30, y, line, cream); y += 24; }
+            y = std::max(y + 14, Y0 + 150);
+            for (int i = 0; i < rows; i++)
+            {
+                bool sel = i == v.sel;
+                if (sel) RRect(X0 + 16, y - 27, X1 - 16, y + 9, 8, gold, 0.9f);
+                uint32_t c = sel ? ink : v.rows[i].dim ? dim : cream;
+                Text(M26, X0 + 30, y, v.rows[i].left, c);
+                Text(S20, X1 - 30, y - 2, v.rows[i].right, sel ? ink : v.rows[i].dim ? dim : gold, 2);
+                y += 38;
+            }
+            Text(S20, X0 + 30, Y1 - 18, v.footer, dim);
+        }
+    }
     ID3D11VertexShader* g_vs = nullptr; ID3D11PixelShader* g_ps = nullptr; ID3D11BlendState* g_blend = nullptr; ID3D11SamplerState* g_smp = nullptr;
     int g_drawn = 0;
     const char* kSrc = R"(
@@ -381,7 +439,8 @@ bool NbashStatsInput(uint16_t pressed, bool inMatch)
 // called by the renderer after the game picture is drawn into the window's viewport
 void NbashStatsDraw(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 {
-    if (!g_open && !g_camOpen && !g_gfxOpen) return;
+    BlockView bv; const bool blockOn = !g_open && !g_camOpen && !g_gfxOpen && NbashBlockGetView(bv);
+    if (!g_open && !g_camOpen && !g_gfxOpen && !blockOn) return;
     if (!g_vs)
     {
         ID3DBlob* vb = NbashCompileShader(kSrc, "stats_vs", "vs_5_0", "vs_main");
@@ -399,7 +458,12 @@ void NbashStatsDraw(ID3D11Device* dev, ID3D11DeviceContext* ctx)
         D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
         dev->CreateSamplerState(&sd, &g_smp);
     }
-    if (g_drawn != g_version) { g_drawn = g_version; Draw(); ctx->UpdateSubresource(g_tex, 0, nullptr, g_px.data(), W * 4, 0); }
+    if (blockOn)
+    {   // The Block overlay (only when none of the other screens is open)
+        static int drawnBlock = -1; int bvVer = NbashBlockViewVersion();
+        if (drawnBlock != bvVer || g_drawn != -2) { drawnBlock = bvVer; g_drawn = -2; g_px.assign(size_t(W) * H, 0); DrawBlock(bv); ctx->UpdateSubresource(g_tex, 0, nullptr, g_px.data(), W * 4, 0); }
+    }
+    else if (g_drawn != g_version) { g_drawn = g_version; Draw(); ctx->UpdateSubresource(g_tex, 0, nullptr, g_px.data(), W * 4, 0); }
     ctx->VSSetShader(g_vs, nullptr, 0); ctx->PSSetShader(g_ps, nullptr, 0);
     ctx->PSSetShaderResources(0, 1, &g_srv); ctx->PSSetSamplers(0, 1, &g_smp);
     float bf[4] = {}; ctx->OMSetBlendState(g_blend, bf, 0xFFFFFFFF);

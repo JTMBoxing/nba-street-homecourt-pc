@@ -2128,7 +2128,11 @@ float4 ps_main(V i) : SV_Target
     ID3D11ShaderResourceView* nullSrv = nullptr;
     g_ctx->PSSetShaderResources(0, 1, &nullSrv);
     g_ctx->OMSetRenderTargets(1, &g_rtv, g_dsv);    // the next draw rebinds everything else
-    static const bool dumpBack = getenv("NBASH_DUMPBACK") != nullptr;
+    static const bool dumpBackEnv = getenv("NBASH_DUMPBACK") != nullptr;
+    // 4 Dec 2026: a file "nbash_peekback" saves what the window really shows (with the overlays) to capture\peek.bmp, half size
+    bool peekBack = (g_frame % 30 == 7) && GetFileAttributesA("nbash_peekback") != INVALID_FILE_ATTRIBUTES;
+    if (peekBack) DeleteFileA("nbash_peekback");
+    const bool dumpBack = dumpBackEnv || peekBack;
     if (dumpBack)   // test: save what the window shows
     {
         ID3D11Texture2D* bb = nullptr;
@@ -2145,7 +2149,13 @@ float4 ps_main(V i) : SV_Target
                     std::vector<uint32_t> px(size_t(td.Width) * td.Height);
                     for (uint32_t y = 0; y < td.Height; y++) memcpy(&px[size_t(y) * td.Width], (uint8_t*)m.pData + y * m.RowPitch, td.Width * 4);
                     g_ctx->Unmap(st, 0);
-                    WriteBmp("backbuffer.bmp", px, td.Width, td.Height);
+                    if (peekBack)
+                    {
+                        uint32_t hw = td.Width / 2, hh = td.Height / 2; std::vector<uint32_t> half(size_t(hw) * hh);
+                        for (uint32_t y = 0; y < hh; y++) for (uint32_t x = 0; x < hw; x++) half[size_t(y) * hw + x] = px[size_t(y * 2) * td.Width + x * 2];
+                        CreateDirectoryA("capture", nullptr); WriteBmp("capture\\peek.bmp", half, hw, hh); Logf("[render] peek (window) saved\n");
+                    }
+                    else WriteBmp("backbuffer.bmp", px, td.Width, td.Height);
                 }
                 st->Release();
             }

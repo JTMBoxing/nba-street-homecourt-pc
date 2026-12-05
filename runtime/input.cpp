@@ -9,7 +9,7 @@
 #include <map>
 #include <thread>
 uint64_t GpuFrameCount();
-bool NbashBlockMode(); bool NbashPracticeOn(); extern std::atomic<bool> g_blockLaunched; extern std::atomic<unsigned long long> g_venueListAt;   // blockmode.cpp, drivecam.cpp, venues.cpp
+bool NbashBlockMode(); bool NbashPracticeOn(); int NbashBlockSavedCourt(); bool NbashBlockInput(uint16_t, uint16_t); bool NbashBlockMenuOpen(); extern std::atomic<bool> g_blockLaunched; extern std::atomic<unsigned long long> g_venueListAt;   // blockmode.cpp, drivecam.cpp, venues.cpp
 uint32_t VblankCount();
 #include <cstdlib>
 #include <cstring>
@@ -73,7 +73,7 @@ namespace
         // Test aid (3 Dec 2026): NBASH_AUTONAV="20 4 S S D A D A ..." = from second 20, one press every 4 s, without needing the window in front.
         // S Start, A, B, U D L R = d-pad, . = nothing.
         // 4 Dec 2026, remote test input: a file "nbash_hold" in the game folder with "<keys> <ms>" (keys: W A S D stick,
-        // T turbo, J A-button, X B-button, U V L R d-pad up/down/left/right, G start) holds them for that long, then the file is deleted.
+        // T turbo, J A-button, X B-button, U V L R d-pad up/down/left/right, G start, Y the Y button, K back) holds them for that long, then the file is deleted.
         {
             static ULONGLONG until = 0, lastCheck = 0; static char keys[32] = {};
             ULONGLONG now = GetTickCount64();
@@ -95,7 +95,7 @@ namespace
                         case 'A': p.lx = -32768; break; case 'D': p.lx = 32767; break;
                         case 'T': p.rt = 255; break;    case 'J': p.buttons |= 0x1000; break; case 'X': p.buttons |= 0x2000; break;
                         case 'U': p.buttons |= 0x0001; break; case 'V': p.buttons |= 0x0002; break;
-                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break;
+                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break; case 'Y': p.buttons |= 0x8000; break; case 'K': p.buttons |= 0x0020; break;
                     }
                 return true;
             }
@@ -106,7 +106,7 @@ namespace
             if (NbashBlockMode() && !g_blockLaunched.load())
             {
                 // NBASH_BLOCK_COURT=N: on the Select Playground screen, N presses of Right before picking the court.
-                static const int rights = getenv("NBASH_BLOCK_COURT") ? atoi(getenv("NBASH_BLOCK_COURT")) : 0;
+                static const int rights = NbashBlockSavedCourt() >= 0 ? NbashBlockSavedCourt() : getenv("NBASH_BLOCK_COURT") ? atoi(getenv("NBASH_BLOCK_COURT")) : 0;   // the story's bus stop decides once a save exists
                 static const ULONGLONG t0 = GetTickCount64(); const ULONGLONG now = GetTickCount64();
                 const ULONGLONG tv = g_venueListAt.load();
                 if (tv && rights > 0 && now >= tv && now < tv + 2000 + rights * 700ULL + 1200)
@@ -279,6 +279,10 @@ IMPORT(XamInputGetState)
         if (std::abs(int(p.lx)) > 20000) b |= p.lx < 0 ? 0x0004 : 0x0008;      // left stick works like the d-pad here
         if (std::abs(int(p.ly)) > 20000) b |= p.ly > 0 ? 0x0001 : 0x0002;
         uint16_t pressed = uint16_t(b & ~prevB); prevB = b;
+        {   // The Block: Y next to a station / menus (theblock.cpp) take player 1's input
+            bool blockMenu = NbashBlockMenuOpen();
+            if (NbashBlockMode() && ((pressed && NbashBlockInput(pressed, b)) || blockMenu || NbashBlockMenuOpen())) { p = Pad{}; b = 0; }
+        }
         bool wasOpen = NbashStatsOpen();
         if ((pressed & 0x000F) && !wasOpen && !NbashInMatch()) NbashMenuMove();   // menu probe: the menus read moves here
         if ((pressed && NbashStatsInput(pressed, NbashInMatch())) || wasOpen || NbashStatsOpen()) p = Pad{};
