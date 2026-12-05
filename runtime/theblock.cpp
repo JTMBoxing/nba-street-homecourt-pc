@@ -1062,6 +1062,8 @@ void NbashBlockPersonAt(uint32_t id, int rel, float x, float z)
     if (!have) { g_people.push_back({ id, rel, { x, z }, now }); Bump(); Log("[theblock] on the court: %s (%u) %s\n", NameOf(id).c_str(), id, rel == 1 ? "crew of the loaded challenge" : rel == 2 ? "your teammate" : "hanging around"); }
     RoamAssign();
 }
+// drivecam.cpp: the camera's direction on the court (unit x, z) for stick-relative movement
+bool NbashBlockCamDir(float& fx, float& fz) { std::lock_guard lk(g_mx); fx = g_cam[3] - g_cam[0]; fz = g_cam[5] - g_cam[2]; float l = std::hypot(fx, fz); if (l < 1e-3f) return false; fx /= l; fz /= l; return true; }
 // blockmode.cpp: the challenge ids the story hub just listed (in its order)
 void NbashBlockSetHubList(const int* ids, int n) { std::lock_guard lk(g_mx); g_hubList.assign(ids, ids + n); }
 int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }

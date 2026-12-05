@@ -427,6 +427,20 @@ void NbashMemGrep(uint8_t* base)
     char want[128] = {}; if (!fgets(want, sizeof want, f)) want[0] = 0; fclose(f); DeleteFileA("nbash_memgrep");
     size_t n = strlen(want); while (n && (want[n - 1] == '\n' || want[n - 1] == '\r')) want[--n] = 0;
     if (!n) return;
+    if (!strncmp(want, "0x", 2))
+    {   // "0xADDR": every aligned big-endian word holding that value (who points at this object), with the 16 words before it
+        uint32_t v = (uint32_t)strtoul(want + 2, nullptr, 16), be = __builtin_bswap32(v); int hits2 = 0;
+        for (uint64_t a = 0x40000000; a < 0xC0000000 && hits2 < 60; )
+        {
+            MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+            uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+            if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                for (uint64_t p2 = (std::max(rb, a) + 3) & ~3ull; p2 + 4 <= re && hits2 < 60; p2 += 4)
+                    if (*(uint32_t*)(base + p2) == be) { hits2++; Log("[memgrep] %08X at %08llX (word at -0x40: %08X, -4: %08X)\n", v, (unsigned long long)p2, p2 >= 0x40 ? R32((uint32_t)p2 - 0x40) : 0, R32((uint32_t)p2 - 4)); }
+            a = re;
+        }
+        Log("[memgrep] %08X: %d words\n", v, hits2); return;
+    }
     int hits = 0;
     for (uint64_t a = 0x10000; a < 0x100000000ull && hits < 24; )
     {

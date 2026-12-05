@@ -1514,6 +1514,36 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             }
         }
         if (NbashRoamActive())
+        {   // the recruit court: you are alone on your team, so the game holds you out of bounds to take the ball out and never lets go.
+            // There you are walked by hand: the stick (camera-relative) moves every copy of your position, 2.2 m/s, 5 m/s with RT held.
+            bool NbashRecruitRoam(); bool NbashBlockCamDir(float&, float&);
+            extern std::atomic<int> g_stickX, g_stickY, g_stickRT;
+            static uint64_t lastT = 0; uint64_t t = NbashMs(); float dt = lastT ? std::min(0.1f, (t - lastT) / 1000.0f) : 0.0f; lastT = t;
+            float sx = g_stickX.load() / 32767.0f, sy = g_stickY.load() / 32767.0f, mag = std::hypot(sx, sy), fx, fz;
+            uint32_t ch = R32(me + 0x119B0);
+            if (NbashRecruitRoam() && mag > 0.25f && Guest(ch) && NbashBlockCamDir(fx, fz))
+            {
+                float rx = -fz, rz = fx;      // right of the camera (same convention as the screen projection)
+                float dx = (fx * sy + rx * sx) / mag, dz = (fz * sy + rz * sx) / mag, sp = g_stickRT.load() > 100 ? 5.0f : 2.2f;
+                uint32_t court = CourtOf(me);
+                float px = RF(me + kPos), py = RF(me + kPos + 4), pz = RF(me + kPos + 8), cx = px, cy = py, cz = pz;
+                if (Convert(ctx, base, court, true, cx, cy, cz))
+                {
+                    cx += dx * sp * dt; cz += dz * sp * dt;
+                    float wx = cx, wy = 0, wz = cz;
+                    if (Convert(ctx, base, court, false, wx, wy, wz))
+                    {
+                        auto put = [&](uint32_t o) { if (!Guest(o)) return; uint32_t ux2, uz2; memcpy(&ux2, &wx, 4); memcpy(&uz2, &wz, 4); W32(o, ux2); W32(o + 8, uz2); };
+                        for (uint32_t k : { 0xA0u, 0xB0u, 0x1200u, 0x12C0u, 0x1E50u, 0x1E80u }) put(ch + k);
+                        put(R32(ch + 0x18) + 0x130); put(R32(ch + 0x348) + 0x2C0); put(R32(ch + 0x354) + 0x2C0); put(R32(ch + 0x38C) + 0x70);
+                        for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
+                        for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(me + k);
+                        float deg = std::atan2(dx, dz) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u2; memcpy(&u2, &deg, 4); W32(ch + 0x74, u2);
+                    }
+                }
+            }
+        }
+        if (NbashRoamActive())
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
             // courtside spots of the court's own crowd data (just outside the lines, 2.5 m apart), facing the court. Placed by writing every
             // copy of his position (the practice-era placement, see below), again whenever he drifts more than 1.5 m off his spot.
