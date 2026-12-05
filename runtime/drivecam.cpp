@@ -552,6 +552,41 @@ static std::mutex g_storyMx; static std::vector<StoryPl> g_storyPl;
 static std::atomic<uint32_t> g_storyControl{0};      // research: this player keeps the user's controller class on layer 2
 void NbashStoryDump(PPCContext& ctx, uint8_t* base)
 {
+    {   // research: "nbash_dumpplayers" writes every story player object (0x14100 bytes), its team object and its character object
+        // (+0x119B0, 0x2000 bytes) to capture/pl_<addr>.bin / team_<addr>.bin / ch_<addr>.bin, with each player's layer classes
+        extern std::atomic<bool> g_storyTestLaunched;
+        if (g_storyTestLaunched.load()) if (FILE* f = fopen("nbash_dumpplayers", "r"))
+        {
+            fclose(f); DeleteFileA("nbash_dumpplayers"); CreateDirectoryA("capture", nullptr);
+            std::lock_guard lk(g_storyMx);
+            auto dump = [&](const char* pre, uint32_t a, uint32_t n) { if (!Guest(a)) return; char fn[64]; snprintf(fn, sizeof fn, "capture/%s_%08X.bin", pre, a);
+                if (FILE* o = fopen(fn, "wb")) { fwrite(base + a, 1, n, o); fclose(o); } };
+            for (auto& q : g_storyPl)
+            {
+                dump("pl", q.pl, 0x14100); dump("team", R32(q.pl + kTeam), 0x800); dump("ch", R32(q.pl + 0x119B0), 0x2000);
+                Log("[story] dumped %08X team %08X ch %08X cls %u/%u/%u/%u/%u/%u\n", q.pl, R32(q.pl + kTeam), R32(q.pl + 0x119B0), q.cls[2], q.cls[3], q.cls[4], q.cls[5], q.cls[6], q.cls[7]);
+            }
+        }
+    }
+    {   // research: "nbash_poke" lines "N pl|ch <hex offset> <hex value>" write a word into story player N (pl = gameplay player,
+        // ch = its character object) - kept written every frame afterwards (the game may reset it)
+        extern std::atomic<bool> g_storyTestLaunched;
+        static std::vector<std::pair<uint32_t, uint32_t>> pokes;
+        if (g_storyTestLaunched.load()) if (FILE* f = fopen("nbash_poke", "r"))
+        {
+            char line[128]; std::lock_guard lk(g_storyMx);
+            while (fgets(line, sizeof line, f))
+            {
+                int k; char which[8]; unsigned off, val;
+                if (sscanf(line, "%d %7s %x %x", &k, which, &off, &val) != 4 || k < 0 || k >= (int)g_storyPl.size()) continue;
+                uint32_t baseAddr = !strcmp(which, "ch") ? R32(g_storyPl[k].pl + 0x119B0) : g_storyPl[k].pl;
+                if (Guest(baseAddr)) { pokes.push_back({ baseAddr + off, val }); Log("[story] poke %08X (%s +%X of player %d) = %X (was %X)\n", baseAddr + off, which, off, k, val, R32(baseAddr + off)); }
+            }
+            fclose(f); DeleteFileA("nbash_poke");
+        }
+        for (auto& pk : pokes) W32(pk.first, pk.second);
+        if (FILE* f = fopen("nbash_unpoke", "r")) { fclose(f); DeleteFileA("nbash_unpoke"); pokes.clear(); Log("[story] pokes cleared\n"); }
+    }
     {   // research: "nbash_takecontrol" holding N gives story player N (dump order) the user's controller class (layer 2, class 32)
         // through the game's own behaviour setter sub_820F6F48(table, layer, class, player)
         extern std::atomic<bool> g_storyTestLaunched;
