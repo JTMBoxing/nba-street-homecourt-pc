@@ -154,6 +154,23 @@ namespace
         { "Training", "Coach Reggie", -4.0f, 6.6f }, { "Story", "Pops", 4.0f, 6.6f }, { "Challenger", "Ace", 0.0f, 6.9f },
     };
     const float kReach = 2.0f;
+    // the park camera (court metres) for the station markers
+    float g_cam[7] = {}; uint64_t g_camAt = 0;
+    bool Project(float px, float py, float pz, float& sx, float& sy, float& depth)
+    {
+        float ex = g_cam[0], ey = g_cam[1], ez = g_cam[2];
+        float fx = g_cam[3] - ex, fy = g_cam[4] - ey, fz = g_cam[5] - ez, fl = std::sqrt(fx * fx + fy * fy + fz * fz); if (fl < 1e-4f) return false;
+        fx /= fl; fy /= fl; fz /= fl;
+        float rx = -fz, rz = fx, rl = std::sqrt(rx * rx + rz * rz); if (rl < 1e-4f) return false; rx /= rl; rz /= rl;   // right = forward x up (y up)
+        static const float flip = getenv("NBASH_BLOCK_MARKER_FLIP") ? -1.0f : 1.0f; rx *= flip; rz *= flip;
+        float ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy;                                                    // up = right x forward
+        float dx = px - ex, dy = py - ey, dz = pz - ez;
+        depth = dx * fx + dy * fy + dz * fz; if (depth < 0.4f) return false;
+        float t = std::tan((g_cam[6] > 0.05f ? g_cam[6] : 0.54f) * 0.5f);
+        sx = 640.0f + (dx * rx + dz * rz) / depth / (t * 16.0f / 9.0f) * 640.0f;
+        sy = 360.0f - (dx * ux + dy * uy + dz * uz) / depth / t * 360.0f;
+        return sx > -200 && sx < 1480 && sy > -200 && sy < 920;
+    }
     float g_ux = 0, g_uz = 0; int g_near = -1; uint64_t g_posAt = 0;
 
     // ------------------------------------------------------------------ activities (drills / shootouts)
@@ -270,6 +287,25 @@ namespace
             snprintf(b, sizeof b, "%s   %d / %d   0:%02d", ActName(g_act), g_actCount, g_actGoal, left); v.timer = b;
         }
         if (!g_toast.empty() && now - g_toastAt < 3500) v.toast = g_toast;
+        if (now - g_camAt < 500 && g_menu == Closed)
+            for (int i = 0; i < 5; i++)
+            {
+                float sx, sy, d; BlockMarker m; m.isNear = i == g_near; m.name = kSt[i].place;
+                if (!Project(kSt[i].x, 2.5f, kSt[i].z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680)
+                {   // off screen: a pointer on the edge of the screen in its direction (behind = bottom)
+                    float ex = g_cam[0], ez = g_cam[2], fx = g_cam[3] - ex, fz = g_cam[5] - ez, fl = std::hypot(fx, fz); if (fl < 1e-4f) continue; fx /= fl; fz /= fl;
+                    static const float flip = getenv("NBASH_BLOCK_MARKER_FLIP") ? -1.0f : 1.0f;
+                    float rx = -fz * flip, rz = fx * flip, dx = kSt[i].x - ex, dz = kSt[i].z - ez;
+                    float a = std::atan2(dx * rx + dz * rz, dx * fx + dz * fz);
+                    m.x = 640.0f + std::sin(a) * 560.0f; m.y = 390.0f - std::cos(a) * 250.0f; m.scale = 0.5f; m.edge = true;
+                    float dist = std::hypot(g_ux - kSt[i].x, g_uz - kSt[i].z); char db[64]; snprintf(db, sizeof db, "%.0f m", dist); m.sub = db;
+                    v.markers.push_back(m); continue;
+                }
+                m.x = sx; m.y = sy; m.scale = std::clamp(9.0f / d, 0.45f, 1.4f);
+                float dist = std::hypot(g_ux - kSt[i].x, g_uz - kSt[i].z); char db[64]; snprintf(db, sizeof db, "%s  -  %.0f m", kSt[i].npc, dist); m.sub = db;
+                for (int k = 0; k < 24; k++) { float a = k * 0.2618f, qx, qy, qd; if (Project(kSt[i].x + 1.3f * std::cos(a), 0.03f, kSt[i].z + 1.3f * std::sin(a), qx, qy, qd)) { m.ring.push_back(qx); m.ring.push_back(qy); } }
+                v.markers.push_back(m);
+            }
         if (g_menu == Closed && g_near >= 0 && g_act == None) v.prompt = std::string("Y   Talk to ") + kSt[g_near].npc + "  -  " + kSt[g_near].place;
         if (g_menu == Closed) return;
         v.menu = true; v.sel = g_sel; v.rows.clear();
@@ -392,4 +428,19 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
     if (g_act != None && (pressed & BACK)) { EndAct(false); return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
     return false;
+}
+
+void NbashBlockCamera(float ex, float ey, float ez, float lx, float ly, float lz, float fov)
+{
+    std::lock_guard lk(g_mx);
+    float c[7] = { ex, ey, ez, lx, ly, lz, fov };
+    bool moved = false; for (int i = 0; i < 7; i++) if (std::fabs(c[i] - g_cam[i]) > 0.004f) moved = true;
+    memcpy(g_cam, c, sizeof c); g_camAt = NbashMs();
+    static uint64_t lastLog = 0;
+    if (g_camAt - lastLog > 3000)
+    {
+        lastLog = g_camAt; float sx = 0, sy = 0, d = 0; bool ok = Project(kSt[2].x, 2.5f, kSt[2].z, sx, sy, d);
+        Log("[theblock] camera eye %.1f %.1f %.1f look %.1f %.1f %.1f fov %.2f | me %.1f %.1f | Training marker %s %.0f %.0f depth %.1f\n", ex, ey, ez, lx, ly, lz, fov, g_ux, g_uz, ok ? "on screen" : "off", sx, sy, d);
+    }
+    if (moved) Bump();      // the markers move with the camera
 }

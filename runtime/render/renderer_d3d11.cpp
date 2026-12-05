@@ -1944,7 +1944,7 @@ static void PresentScaled()
         const char* bilinear = getenv("NBASH_SCALER") && !strcmp(getenv("NBASH_SCALER"), "bilinear") ? "#define BILINEAR 1\n" : "";
         std::string src = std::string(bilinear) + R"(
 Texture2D<float4> pic : register(t0); SamplerState lin : register(s0);
-cbuffer Grade : register(b0) { float4 g0; float4 g1; float4 g2; };   // g0: on, black, gamma, contrast  g1: sat, vibrance, highlights, white balance  g2: clarity, de-pink, -, -
+cbuffer Grade : register(b0) { float4 g0; float4 g1; float4 g2; float4 g3; };   // g3.x: The Block park look (greener foliage, warm sidewalks)   // g0: on, black, gamma, contrast  g1: sat, vibrance, highlights, white balance  g2: clarity, de-pink, -, -
 // COURT FRESH (g2.z, only while a court's colour cube is on screen - menus never get it): the game's old pink / violet / rose haze taken out of the picture
 float3 CourtFresh(float3 c)
 {
@@ -1988,6 +1988,21 @@ float3 GradeColor(float3 c)
     float l = dot(c, float3(0.2126, 0.7152, 0.0722));
     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
     c = l + (c - l) * (g1.x + g1.y * (1 - sat) * (1 - sat));      // vibrance: dull colours gain most
+    if (g3.x > 0.001)
+    {   // The Block park look (4 Dec 2026): grass and trees a living green, concrete and sidewalks a warm late-afternoon tone, a little more punch
+        float k = g3.x; c = saturate(c);
+        float lg = dot(c, float3(0.2126, 0.7152, 0.0722));
+        float mxc = max(c.r, max(c.g, c.b)), mnc = min(c.r, min(c.g, c.b)), sc = mxc - mnc;
+        float leaf = saturate((c.g - max(c.r, c.b)) * 9);                                            // green-led: leaves, grass
+        float olive = saturate((c.g - c.b) * 5) * saturate((c.r - c.b) * 5) * saturate(1 - abs(c.r - c.g) * 7) * saturate((0.75 - lg) * 4);   // dry olive / yellow grass
+        float3 lush = float3(c.r * 0.78, c.g * 1.12 + 0.015, c.b * 0.74);
+        c = lerp(c, lush, saturate(leaf + olive * 0.85) * k);
+        float grey = saturate(1 - sc * 7) * saturate((lg - 0.16) * 4) * saturate((0.93 - lg) * 4);   // concrete, sidewalks, asphalt
+        c = lerp(c, c * float3(1.08, 1.0, 0.88) + float3(0.025, 0.012, 0.0), grey * k);
+        float l3 = dot(c, float3(0.2126, 0.7152, 0.0722));
+        c = l3 + (c - l3) * (1 + 0.16 * k);
+        c = lerp(c, c * c * (3 - 2 * c), 0.14 * k);
+    }
     return saturate(c);
 }
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -2051,7 +2066,7 @@ float4 ps_main(V i) : SV_Target
         sd.MaxLOD = D3D11_FLOAT32_MAX;
         g_dev->CreateSamplerState(&sd, &lin);
         g_dev->CreateShaderResourceView(g_front, nullptr, &frontSrv);
-        D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = 48; cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = 64; cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         g_dev->CreateBuffer(&cbd, nullptr, &gradeCb);
         Logf(vs && ps ? "[render] picture is scaled to the window with a bicubic filter\n" : "[render] window scaler unavailable, plain copy\n");
     }
@@ -2103,10 +2118,13 @@ float4 ps_main(V i) : SV_Target
     {
         // colour presets (F8 cycles): 0 original, 1 natural, 2 vivid
         // natural (default): clean daylight - neutral white balance, no pink, bright, rich, crisp
-        static const float presets[3][12] = {
-            { 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0 },
-            { 1, 0.015f, 0.90f, 0.16f, 1.04f, 0.15f, 0.35f, 1.0f, 0, 0, 0, 0 },   // the look from the sound-test build
-            { 1, 0.035f, 1.06f, 0.22f, 1.05f, 0.40f, 0.00f, 0, 0, 0, 0, 0 } };
+        static const float presets[3][16] = {
+            { 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+            { 1, 0.015f, 0.90f, 0.16f, 1.04f, 0.15f, 0.35f, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0 },   // the look from the sound-test build
+            { 1, 0.035f, 1.06f, 0.22f, 1.05f, 0.40f, 0.00f, 0, 0, 0, 0, 0, 0, 0, 0, 0 } };
+        // The Block (NBASH_BLOCK_LOOK=<0..1>, default 1): park look while the Block court is up
+        static const float blockLook = [] { const char* v = getenv("NBASH_BLOCK_LOOK"); return v ? float(atof(v)) : 1.0f; }();
+        const bool blockOn = blockLook > 0 && NbashBlockLaunched();
         int pr = std::clamp(g_colorPreset.load(), 0, 2);
         static int lastPr = -1;
         // court frames (a court colour cube was used within the last 2 frames): pink / violet haze out + corners lifted.  NBASH_FRESH=0 off, NBASH_FRESH=<0..1> strength, NBASH_UNVIGNETTE=<0..1>
@@ -2115,9 +2133,11 @@ float4 ps_main(V i) : SV_Target
         bool court = freshK > 0 && pr != 0 && g_courtLutFrame != ~0ull && g_frame - g_courtLutFrame <= 2;
         static int lastCourt = -1;
         bool cleanComp = court && g_cleanCompFrame != ~0ull && g_frame - g_cleanCompFrame <= 2;
-        if (int(court) + 2 * int(cleanComp) != lastCourt)
+        if (int(court) + 2 * int(cleanComp) + 4 * int(blockOn) != lastCourt)
         {
-            lastCourt = int(court) + 2 * int(cleanComp); lastPr = pr; float cb[12]; memcpy(cb, presets[pr], sizeof cb); cb[10] = cleanComp ? 2.0f : court ? freshK : 0; cb[11] = cleanComp ? 0 : court ? unvig : 0;
+            lastCourt = int(court) + 2 * int(cleanComp) + 4 * int(blockOn); lastPr = pr; float cb[16]; memcpy(cb, presets[pr], sizeof cb); cb[10] = cleanComp ? 2.0f : court ? freshK : 0; cb[11] = cleanComp ? 0 : court ? unvig : 0;
+            cb[12] = blockOn ? blockLook : 0;
+            if (blockOn && cb[0] < 0.5f) memcpy(cb, presets[1], 12 * sizeof(float));   // the park look builds on the natural grade
             g_ctx->UpdateSubresource(gradeCb, 0, nullptr, cb, 0, 0); Logf("[render] court colours %s\n", court ? "ON (fresh look)" : "off (menu)");
         }
         if (pr != lastPr) { lastPr = pr; lastCourt = -1; g_ctx->UpdateSubresource(gradeCb, 0, nullptr, presets[pr], 0, 0); Logf("[render] colours: %s\n", pr == 0 ? "original" : pr == 1 ? "natural" : "vivid"); }

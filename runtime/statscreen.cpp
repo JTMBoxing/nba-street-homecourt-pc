@@ -219,6 +219,37 @@ namespace
             Text(S20, 42, 78, v.hudLine1, cream);
             Text(S20, 42, 106, v.hudLine2, gold);
         }
+        std::vector<std::pair<int, int>> usedTags;     // off-screen tags already placed (x0, y0): the next one goes below an overlapping one
+        for (const BlockMarker& m : v.markers)
+        {   // a glowing ring on the ground, a gold star floating above it and the station's name
+            const uint32_t ring = m.isNear ? goldHi : gold;
+            for (size_t k = 0; k + 1 < m.ring.size(); k += 2)
+            {
+                size_t n = (k + 2) % m.ring.size(); float x0 = m.ring[k], y0 = m.ring[k + 1], x1 = m.ring[n], y1 = m.ring[n + 1];
+                int steps = int(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))) + 1; if (steps > 400) continue;
+                for (int t = 0; t <= steps; t++) { float x = x0 + (x1 - x0) * t / steps, y = y0 + (y1 - y0) * t / steps; Fill(int(x) - 2, int(y) - 1, int(x) + 2, int(y) + 2, ring, 0.85f); }
+            }
+            int sx = int(m.x), sy = int(m.y); float R = 16 * m.scale;
+            if (m.edge)
+            {   // off-screen pointer: small star + name on a dark tag at the screen edge
+                int w = TextW(S20, m.name + "  " + m.sub) + 44;
+                int x0 = std::clamp(sx - w / 2, 8, 1272 - w), y0 = std::clamp(sy - 16, 140, 650);
+                for (bool moved = true; moved;) { moved = false; for (auto& u : usedTags) if (std::abs(u.first - x0) < 260 && std::abs(u.second - y0) < 40) { y0 = u.second + 40; moved = true; } }
+                usedTags.push_back({ x0, y0 });
+                RRect(x0, y0, x0 + w, y0 + 30, 10, ink, 0.7f);
+                Star(float(x0 + 18), float(y0 + 15), 9, gold, goldHi);
+                Text(S20, x0 + 34, y0 + 22, m.name + "  " + m.sub, cream);
+                continue;
+            }
+            if (sy - int(R) - 66 < 132) sy = 132 + int(R) + 66;      // never under the info strip
+            RRect(sx - 2, sy, sx + 2, sy + int(60 * m.scale), 2, ring, 0.55f);
+            Star(float(sx), float(sy), R + 4, Rgb(40, 30, 10), Rgb(40, 30, 10));
+            Star(float(sx), float(sy), R, m.isNear ? goldHi : gold, goldHi);
+            int w = std::max(TextW(M26, m.name), TextW(S20, m.sub)) + 30;
+            RRect(sx - w / 2, sy - int(R) - 66, sx + w / 2, sy - int(R) - 8, 10, ink, 0.78f);
+            Text(M26, sx, sy - int(R) - 36, m.name, m.isNear ? goldHi : cream, 1);
+            Text(S20, sx, sy - int(R) - 14, m.sub, gold, 1);
+        }
         if (!v.timer.empty())
         {
             int w = TextW(M26, v.timer) + 48; RRect(640 - w / 2, 20, 640 + w / 2, 70, 12, Rgb(110, 28, 28), 0.85f);

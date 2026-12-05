@@ -1025,6 +1025,7 @@ PPC_FUNC(sub_82164D20)
     { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load()) camOpt = 0; }   // The Block: always the park camera
     if (camOpt >= 3) return;      // Classic / Sideline / Spectator: everything above keeps running (so switching back is seamless) but the game's own camera is left alone
     WF(out, nex); WF(out + 4, ney); WF(out + 8, nez);
+    { extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load()) { void NbashBlockCamera(float, float, float, float, float, float, float); static const float FV = Env("NBASH_DC_FOV", 0.54f); NbashBlockCamera(nex, ney, nez, lx, ly, lz, FV); } }
     // same lens all the time: the game widens it and tilts the picture when the gamebreaker meter is full (+32 = field of view, +36 = roll)
     { static const float FOVV = Env("NBASH_DC_FOV", 0.54f); if (FOVV > 0) { WF(out + 32, FOVV); WF(out + 36, 0.0f); } }
     float ox = lx - nex, oy = ly - ney, oz = lz - nez;
