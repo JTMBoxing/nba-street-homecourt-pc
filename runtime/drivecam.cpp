@@ -553,6 +553,22 @@ PPC_FUNC(sub_820F6F48)
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
         if (NbashBlockMode() && NbashBlockLaunched() && Guest(ctx.r6.u32))
         {
+            {   // 5 Dec 2026, research: every behaviour class's real name, from the C++ type info of its object (table *(0x82721848),
+                // entry class+1; vtable[-1] = complete object locator, +12 = type descriptor, name at +8) - logged once
+                static bool dumped = false;
+                if (!dumped)
+                {
+                    dumped = true; uint32_t tb = R32(0x82721848);
+                    for (uint32_t id = 0; id < 220 && Guest(tb); id++)
+                    {
+                        uint32_t o = R32(tb + (id + 1) * 4); if (!Guest(o)) continue;
+                        uint32_t vt = R32(o), col = (vt >= 0x82000000 && vt < 0x83000000) ? R32(vt - 4) : 0, td = (col >= 0x82000000 && col < 0x83000000) ? R32(col + 12) : 0;
+                        char nm[96] = {}; if (td >= 0x82000000 && td < 0x83000000) for (int k = 0; k < 95 && base[td + 8 + k]; k++) nm[k] = (char)base[td + 8 + k];
+                        Log("[behaviours] %3u: obj %08X vtable %08X id %u  %s | %08X %08X %08X %08X %08X %08X %08X %08X\n", id, o, vt, R32(o + 4), nm,
+                            R32(vt), R32(vt + 4), R32(vt + 8), R32(vt + 12), R32(vt + 16), R32(vt + 20), R32(vt + 24), R32(vt + 28));
+                    }
+                }
+            }
             static int n = 0; if (n < 400) { n++; Log("[block] behaviour layer %u class %u player %08X%s\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r6.u32 == g_user.load() ? " (user)" : ""); }
             // 5 Dec 2026: the challengers (the other five on The Block) must not join the practice line-up: on the main layer (7) they get
             // 118 first, then the practice classes 119 / 124 that line them up on the baseline and ignore walk orders - they keep 118.
@@ -564,8 +580,19 @@ PPC_FUNC(sub_820F6F48)
                     // the practice court is still a practice court: note it before the class is changed (the camera / The Block
                     // switch on from seeing 124 - 5 Dec: without this The Block never started and the practice help box came back)
                     if (ctx.r5.u32 == 124 && !g_practice.exchange(true)) Log("[drivecam] practice mode: the camera keeps facing the rim (no flip)\n");
-                    static int n = 0; if (n++ < 10) Log("[theblock] player %08X: practice class %u -> 118 (stays free for his spot)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 118;
+                    // the story's ballers get a behaviour from the game's own "move to" family instead (its Enter issues a walk order,
+                    // which the sub_820EDBE8 hook sends to his crew's spot), so the game itself walks him there. NBASH_BLOCK_MOVECLASS
+                    // picks the class (default 103; 118 = stand where the game put him).
+                    static int n = 0; if (n++ < 10) Log("[theblock] player %08X: practice class %u -> 118 (no practice line-up)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 118;
                 }
+            }
+            // 5 Dec 2026: movement is layer 4 (the "move to" family: 88 = its base / standing, 92 98 103 105 issue a walk order on Enter).
+            // The story's ballers get 103 there instead of 88: its walk order is sent to his crew's home spot by the sub_820EDBE8 hook and
+            // the game walks him. NBASH_BLOCK_MOVECLASS picks the class (0 = leave 88).
+            {
+                static const uint32_t mv = [] { const char* e = getenv("NBASH_BLOCK_MOVECLASS"); return e && *e ? uint32_t(atoi(e)) : 103u; }();
+                if (mv && ctx.r4.u32 == 4 && ctx.r5.u32 == 88 && ctx.r6.u32 != g_user.load())
+                { static int n = 0; if (n++ < 12) Log("[theblock] player %08X: movement class 88 -> %u (walks to his spot)\n", ctx.r6.u32, mv); ctx.r5.u64 = mv; }
             }
             static const bool noBall = getenv("NBASH_BLOCK_NOBALL") && *getenv("NBASH_BLOCK_NOBALL") == '1';
             if (noBall && ctx.r4.u32 == 7 && ctx.r5.u32 == 125) { ctx.r5.u64 = 124; Log("[block] carrier class 125 -> 124\n"); }
@@ -1184,7 +1211,7 @@ PPC_FUNC(sub_820EDBE8)
             if (spot) slot = slot < 0 ? 0 : slot;
             if (slot >= 0 && spot && Convert(ctx, base, CourtOf(p), false, x, y, z))
             {
-                static int n = 0; if (n < 20) { n++; Log("[theblock] person %d (%08X): walk order %.2f %.2f -> station %.2f %.2f (f3 %.2f f4 %.2f r5 %08X r6 %08X r7 %u)\n", slot, p, ctx.f1.f64, ctx.f2.f64, x, z, ctx.f3.f64, ctx.f4.f64, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32); }
+                static int n = 0; if (n < 60) { n++; Log("[theblock] person %d (%08X): walk order %.2f %.2f -> station %.2f %.2f (f3 %.2f f4 %.2f r5 %08X r6 %08X r7 %u)\n", slot, p, ctx.f1.f64, ctx.f2.f64, x, z, ctx.f3.f64, ctx.f4.f64, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32); }
                 ctx.f1.f64 = double(x); ctx.f2.f64 = double(z);
                 if (slot < 5 && !g_npcOrderHave[slot]) { g_npcF3[slot] = ctx.f3.f64; g_npcF4[slot] = ctx.f4.f64; g_npcR5[slot] = ctx.r5.u32; g_npcR6[slot] = ctx.r6.u32; g_npcR7[slot] = ctx.r7.u32; g_npcOrderHave[slot] = true; }
                 __imp__sub_820EDBE8(ctx, base);
@@ -1249,6 +1276,28 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             uint32_t cid = CachedChallengerId(pl); if (!cid) continue;
             float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8);
             if (Convert(ctx, base, CourtOf(pl), true, px, py, pz)) NbashBlockChallengerAt(cid, px, pz);
+        }
+        // with a "move to" behaviour (class 103, set in the sub_820F6F48 hook) the game walks them; anyone still away from his home spot
+        // gets the walk order again every second; positions are logged every 3 s
+        static uint64_t last = 0, lastLog = 0; uint64_t now = NbashMs();
+        if (now - last >= 1000)
+        {
+            last = now; bool log = now - lastLog > 3000; if (log) lastLog = now; int slot = 0;
+            for (auto& a : g_players)
+            {
+                uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;
+                int sl = slot++; uint32_t cid = CachedChallengerId(pl); float hx, hz;
+                if (!cid || !NbashBlockSpotOfPlayer(cid, hx, hz)) continue;
+                float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8); uint32_t court = CourtOf(pl);
+                if (!Convert(ctx, base, court, true, px, py, pz)) continue;
+                float dist = std::hypot(px - hx, pz - hz);
+                if (log) Log("[theblock] challenger %u at %.1f %.1f (home %.1f %.1f, %.1f m away)\n", cid, px, pz, hx, hz, dist);
+                if (dist < 0.8f || sl >= 5 || !g_npcOrderHave[sl]) continue;
+                float wx = hx, wy = 0, wz = hz; if (!Convert(ctx, base, court, false, wx, wy, wz)) continue;
+                PPCContext c = ctx; c.r3.u64 = pl; c.r4.u64 = pl; c.f1.f64 = wx; c.f2.f64 = wz; c.f3.f64 = g_npcF3[sl]; c.f4.f64 = g_npcF4[sl];
+                c.r5.u64 = g_npcR5[sl]; c.r6.u64 = g_npcR6[sl]; c.r7.u64 = g_npcR7[sl];
+                __imp__sub_820EDBE8(c, base);
+            }
         }
     }
     static uint32_t hidden[8] = {}; static int nHidden = 0;

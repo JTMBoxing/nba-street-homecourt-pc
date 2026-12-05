@@ -274,7 +274,9 @@ namespace
     std::vector<Crew> g_crews; std::string g_crewsFor;
     struct Spot { float x, z; };
     Spot kCourtSpots[5] = { { -6.5f, -3.6f }, { -6.5f, 3.6f }, { 0.0f, -4.6f }, { 6.5f, -3.6f }, { 6.5f, 3.6f } };
-    std::vector<std::pair<int, Spot>> g_onCourt;    // (roster line, spot)
+    std::vector<std::pair<int, Spot>> g_onCourt;    // (roster line, spot): the spot is his HOME spot on the court (walk orders go there)
+    std::vector<std::pair<int, Spot>> g_live;       // (roster line, where he really is now) - names, talk and bubbles follow this
+    Spot Live(const std::pair<int, Spot>& oc) { for (auto& l : g_live) if (l.first == oc.first) return l.second; return oc.second; }
     int g_nearCrew = -1;
     bool Beaten(int i) { return i < (int)S.beaten.size() && S.beaten[i] == '1'; }
     void LoadCrews(const std::string& court)
@@ -300,7 +302,7 @@ namespace
     }
     void PlaceCrews()
     {
-        g_onCourt.clear(); int slot = 0; bool crewsLeft = false;
+        g_onCourt.clear(); g_live.clear(); int slot = 0; bool crewsLeft = false;
         for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].round == S.round && g_crews[i].kind == "crew" && !Beaten(i)) crewsLeft = true;
         for (int i = 0; i < (int)g_crews.size() && slot < 5; i++)
         {
@@ -524,19 +526,19 @@ namespace
             for (auto& oc : g_onCourt)
             {   // challengers on the court: a red star for crews, blue for 1-on-1 recruits, gold for the boss; only drawn when on screen
                 const Crew& c = g_crews[oc.first]; float sx, sy, d;
-                if (!Project(oc.second.x, 2.3f, oc.second.z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680) continue;
+                if (!Project(Live(oc).x, 2.3f, Live(oc).z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680) continue;
                 BlockMarker m; m.isNear = oc.first == g_nearCrew; m.x = sx; m.y = sy; m.scale = std::clamp(9.0f / d, 0.45f, 1.3f);
-                m.dist = std::hypot(g_ux - oc.second.x, g_uz - oc.second.z);
+                m.dist = std::hypot(g_ux - Live(oc).x, g_uz - Live(oc).z);
                 m.name = Lead(c); m.sub = c.kind == "boss" ? "Court boss  -  " + c.title : c.kind == "recruit" ? "1 on 1  -  " + c.title : c.title;
                 m.tint = c.kind == "boss" ? 2 : c.kind == "recruit" ? 3 : 1;
-                for (int k = 0; k < 24; k++) { float a = k * 0.2618f, qx, qy, qd; if (Project(oc.second.x + 1.1f * std::cos(a), 0.03f, oc.second.z + 1.1f * std::sin(a), qx, qy, qd)) { m.ring.push_back(qx); m.ring.push_back(qy); } }
+                for (int k = 0; k < 24; k++) { float a = k * 0.2618f, qx, qy, qd; if (Project(Live(oc).x + 1.1f * std::cos(a), 0.03f, Live(oc).z + 1.1f * std::sin(a), qx, qy, qd)) { m.ring.push_back(qx); m.ring.push_back(qy); } }
                 v.markers.push_back(m);
             }
         if (g_menu == Closed && g_near >= 0 && g_near <= 1 && g_act == None && g_nearCrew < 0) v.prompt = std::string("Y   ") + (g_near == 0 ? "Build Board" : "The Shop");
         if (g_menu == Closed && g_act == None && (g_nearCrew >= 0 || g_near == 2 || g_near == 4))
         {   // standing with a person: "Y Talk" over his head
             float hx, hz; std::string who;
-            if (g_nearCrew >= 0) { for (auto& oc : g_onCourt) if (oc.first == g_nearCrew) { hx = oc.second.x; hz = oc.second.z; } who = Lead(g_crews[g_nearCrew]); }
+            if (g_nearCrew >= 0) { for (auto& oc : g_onCourt) if (oc.first == g_nearCrew) { hx = Live(oc).x; hz = Live(oc).z; } who = Lead(g_crews[g_nearCrew]); }
             else { hx = kSt[g_near].x; hz = kSt[g_near].z; who = kSt[g_near].npc; }
             float sx, sy, d; if (Project(hx, 2.4f, hz, sx, sy, d)) { v.talkHint = true; v.tx = sx; v.ty = sy; v.talkName = who; }
         }
@@ -544,7 +546,7 @@ namespace
         v.menu = true; v.sel = g_sel; v.rows.clear();
         {   // conversations with a person: a speech bubble over his head
             float ax = 0, az = 0; bool who = false;
-            if (g_menu == CrewTalk && g_station >= 0) for (auto& oc : g_onCourt) if (oc.first == g_station) { ax = oc.second.x; az = oc.second.z; who = true; }
+            if (g_menu == CrewTalk && g_station >= 0) for (auto& oc : g_onCourt) if (oc.first == g_station) { ax = Live(oc).x; az = Live(oc).z; who = true; }
             if ((g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger) && g_station >= 0 && g_station < 5) { ax = kSt[g_station].x; az = kSt[g_station].z; who = true; }
             if (g_menu == CrewTalk || g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger)
             {
@@ -731,14 +733,14 @@ void NbashBlockTick(float ux, float uz)
     if (S.identity == 0 && g_menu == Closed) { Open(Intro, -1); Log("[theblock] first visit: Create a Baller / Select a Superstar\n"); }
     { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
     int nc = -1; float bc = 2.2f;
-    for (auto& oc : g_onCourt) { float d = std::hypot(ux - oc.second.x, uz - oc.second.z); if (d < bc) { bc = d; nc = oc.first; } }
+    for (auto& oc : g_onCourt) { float d = std::hypot(ux - Live(oc).x, uz - Live(oc).z); if (d < bc) { bc = d; nc = oc.first; } }
     if (nc != g_nearCrew) { g_nearCrew = nc; Bump(); }
     // 5 Dec 2026 (user): conversations are never opened for you - walk up to a person and press Y to talk to him; walking off
     // ends a conversation that is open
     // (hysteresis: you can open a talk within 2.2 m; it stays open until you are 3.5 m away - the baller's position moves a little)
     if (g_menu == CrewTalk)
     {
-        float d = 99; for (auto& oc : g_onCourt) if (oc.first == g_station) d = std::hypot(ux - oc.second.x, uz - oc.second.z);
+        float d = 99; for (auto& oc : g_onCourt) if (oc.first == g_station) d = std::hypot(ux - Live(oc).x, uz - Live(oc).z);
         if (d > 3.5f) Close();
     }
     if ((g_menu == Coach || g_menu == Challenger) && g_station != g_near) Close();
@@ -817,7 +819,11 @@ void NbashBlockChallengerAt(uint32_t id, float x, float z)
     std::lock_guard lk(g_mx);
     for (auto& oc : g_onCourt)
         if (!g_crews[oc.first].ids.empty() && g_crews[oc.first].ids[0] == id)
-        { if (std::fabs(oc.second.x - x) > 0.05f || std::fabs(oc.second.z - z) > 0.05f) { oc.second.x = x; oc.second.z = z; Bump(); } }
+        {
+            bool have = false;
+            for (auto& l : g_live) if (l.first == oc.first) { have = true; if (std::fabs(l.second.x - x) > 0.05f || std::fabs(l.second.z - z) > 0.05f) { l.second = { x, z }; Bump(); } }
+            if (!have) { g_live.push_back({ oc.first, { x, z } }); Bump(); }
+        }
 }
 int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }
 // player 1's buttons (pressed this read). true = the Block used them (the game must not see them)
