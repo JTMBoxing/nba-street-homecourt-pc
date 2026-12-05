@@ -226,7 +226,9 @@ namespace
             if (m.edge) continue;
             float a = std::clamp((13.0f - m.dist) / 6.0f, 0.0f, 1.0f); if (a <= 0.01f) continue;
             const uint32_t tc = m.tint == 1 ? Rgb(255, 120, 100) : m.tint == 3 ? Rgb(120, 190, 255) : m.tint == 2 ? Rgb(255, 160, 60) : goldHi;
-            int sx = int(m.x), sy = std::max(150, int(m.y));
+            int sx = int(m.x), sy = int(m.y);
+            if (sy - 44 < 132 && sx < 330) continue;          // would sit under the info strip (top left)
+            sy = std::max(110, sy);
             auto Outlined = [&](const Font& f, int x, int y, const std::string& t, uint32_t col, float al) {
                 for (int oy = -2; oy <= 2; oy++) for (int ox = -2; ox <= 2; ox++) if (ox || oy) Text(f, x + ox, y + oy, t, Rgb(0, 0, 0), 1, al * 0.55f);
                 Text(f, x, y, t, col, 1, al); };

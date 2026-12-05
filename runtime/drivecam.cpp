@@ -496,6 +496,14 @@ namespace
             if (ch <= 1) continue;
             uint32_t t = R32(ch + 16); if (!Guest(t)) continue;
             uint32_t mgr = R32(t + 12), l40 = R32(t + 40), l44 = R32(t + 44), l60 = R32(t + 60), l64 = R32(t + 64), l124 = R32(t + 124);
+            // a real manager is an object whose first word is its class table in the game's code (0x82..); fill patterns such as
+            // 99995555 / B5B5B5B5 (Hometown Park, 4 Dec: froze in sub_82198B00) are not
+            auto fill = [](uint32_t v) { uint8_t b0 = v >> 24, b1 = v >> 16, b2 = v >> 8, b3 = v; return (b0 == b1 && b2 == b3) || (b0 == b2 && b1 == b3); };
+            if (Guest(mgr) && !okMgr && (fill(mgr) || R32(mgr) < 0x82000000 || R32(mgr) >= 0x83000000))
+            {
+                static int n = 0; if (n++ < 6) Log("[theblock] player %08X: manager %08X is not an object yet (first word %08X) - waiting\n", pl, mgr, R32(mgr));
+                continue;
+            }
             if (mgr >= 0xB0000000 || (okMgr && mgr != okMgr)) { g_hideDone[g_hideN++] = pl; Log("[theblock] player %08X skipped (manager %08X)\n", pl, mgr); continue; }
             if (!Guest(mgr) || !Guest(l40) || !Guest(l44) || !Guest(l60) || !Guest(l64) || !Guest(l124))
             {
@@ -994,10 +1002,26 @@ PPC_FUNC(sub_82164D20)
             static float hx = 1.0f, hz = 0.0f, px = ux, pz = uz; static bool init = false;
             if (!init) { init = true; px = ux; pz = uz; hx = ux > 0 ? 1.0f : -1.0f; hz = 0.0f; }
             float mx = ux - px, mz = uz - pz, step = std::hypot(mx, mz); px = ux; pz = uz;
-            if (step > 0.004f && step < 1.0f)          // moving: swing round behind him, a little slower when walking
+            // 4 Dec 2026: the camera does not chase the dribble. Crossovers, hesitations and dribbling in place move the player back and
+            // forth, which used to swing the camera round. Now only real travel turns it: the position is smoothed (0.35 s), and the camera
+            // follows only while he covers ground (over 1.4 m/s) in a direction that is not back toward the camera; walking toward the
+            // camera or circling slowly holds it. The turn is gentle (walk 0.8, run 1.4 per second).
+            static float sx = ux, sz = uz, svx = 0, svz = 0;
+            if (step >= 1.0f) { sx = ux; sz = uz; svx = svz = 0; }          // a jump in position (reset / teleport): start again
             {
-                float k = 1.0f - std::exp(-(step / std::max(dt, 0.001f) > 3.0f ? 2.6f : 1.6f) * dt);
-                hx += (mx / step - hx) * k; hz += (mz / step - hz) * k; float l = std::hypot(hx, hz); if (l > 0.001f) { hx /= l; hz /= l; }
+                float kp = 1.0f - std::exp(-dt / 0.35f), nsx = sx + (ux - sx) * kp, nsz = sz + (uz - sz) * kp;
+                float d = std::max(dt, 0.001f), kv = 1.0f - std::exp(-dt / 0.25f);
+                svx += ((nsx - sx) / d - svx) * kv; svz += ((nsz - sz) / d - svz) * kv; sx = nsx; sz = nsz;
+            }
+            const float speed = std::hypot(svx, svz); const bool travelling = speed > 1.4f;
+            if (travelling)
+            {
+                float dx = svx / speed, dz = svz / speed;
+                if (dx * hx + dz * hz > -0.25f)
+                {
+                    float k = 1.0f - std::exp(-(speed > 4.0f ? 1.4f : 0.8f) * dt);
+                    hx += (dx - hx) * k; hz += (dz - hz) * k; float l = std::hypot(hx, hz); if (l > 0.001f) { hx /= l; hz /= l; }
+                }
             }
             static const float PB = Env("NBASH_BLOCK_CAM_BACK", 4.4f), PH = Env("NBASH_BLOCK_CAM_HT", 2.2f), PL = Env("NBASH_BLOCK_CAM_LOOKH", 1.3f), PA = Env("NBASH_BLOCK_CAM_AHEAD", 1.5f);
             // right stick: orbit round the player (left/right) and tilt (up/down), like the 2K park.  The turn stays where you leave
@@ -1007,7 +1031,7 @@ PPC_FUNC(sub_82164D20)
               static const float INV = Env("NBASH_BLOCK_CAM_INVERT", 0.0f);
               orbit += lkx * 2.6f * dt; tilt += (INV > 0 ? lky : -lky) * 1.2f * dt;
               if (tilt > 0.9f) tilt = 0.9f; if (tilt < -0.45f) tilt = -0.45f;
-              if (lkx == 0 && step > 0.004f && step < 1.0f) orbit -= orbit * (1.0f - std::exp(-0.9f * dt));
+              if (lkx == 0 && travelling) orbit -= orbit * (1.0f - std::exp(-0.6f * dt));
               while (orbit > 3.14159265f) orbit -= 6.2831853f; while (orbit < -3.14159265f) orbit += 6.2831853f; }
             float co = std::cos(orbit), so = std::sin(orbit), ox = hx * co - hz * so, oz = hx * so + hz * co;
             float back = PB * (1.0f + 0.25f * std::max(0.0f, tilt));

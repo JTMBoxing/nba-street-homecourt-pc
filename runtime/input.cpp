@@ -107,7 +107,7 @@ namespace
             if (NbashBlockMode() && !g_blockLaunched.load())
             {
                 // NBASH_BLOCK_COURT=N: on the Select Playground screen, N presses of Right before picking the court.
-                static const int rights = NbashBlockSavedCourt() >= 0 ? NbashBlockSavedCourt() : getenv("NBASH_BLOCK_COURT") ? atoi(getenv("NBASH_BLOCK_COURT")) : 0;   // the story's bus stop decides once a save exists
+                static const int rights = getenv("NBASH_BLOCK_COURT") ? atoi(getenv("NBASH_BLOCK_COURT")) : 0;   // 4 Dec: 0 - venues.cpp now opens the screen on the story's court
                 static const ULONGLONG t0 = GetTickCount64(); const ULONGLONG now = GetTickCount64();
                 const ULONGLONG tv = g_venueListAt.load();
                 if (tv && rights > 0 && now >= tv && now < tv + 2000 + rights * 700ULL + 1200)

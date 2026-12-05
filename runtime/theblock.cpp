@@ -42,6 +42,9 @@ namespace
     std::mutex g_mx;
     std::atomic<int> g_ver{1};
     void Bump() { g_ver++; }
+    // the story's road (Select Playground list positions): Hometown Park -> GOAT (East) -> Franklin (Midwest) -> Dirt Bowl (South) ->
+    // Venice (West); after Venice the bus goes home for the Homecourt tournament
+    int NextCourt(int c) { static const int road[] = { 1, 2, 4, 5, 3 }; for (int i = 0; i < 5; i++) if (road[i] == c) return road[(i + 1) % 5]; return 1; }
 
     // ------------------------------------------------------------------ saved state
     const char* kAttr[8] = { "Shooting", "Passing", "Dunking", "Blocks / Rebounds", "Handles", "Speed", "Power", "Stealing" };
@@ -66,7 +69,7 @@ namespace
         int points = 0, cash = 300;
         int chapter = 0, step = 0;    // story position; step 0 = talk to Pops, 1 = objective running
         int spentThisChapter = 0, boughtThisChapter = 0, drillsThisChapter = 0, winsThisChapter = 0, tricksThisChapter = 0;
-        int court = 2;                // Select Playground presses of Right for the next visit (bus stop)
+        int court = 1;                // Select Playground presses of Right for the next visit (bus stop); 1 = Hometown Park, where the story starts
         bool owned[10] = {}, equip[10] = {};
         int best[4] = {};             // best drill results
         int round = 0;                // Homecourt Challenge round on this court (0..2), then the court is done
@@ -221,7 +224,7 @@ namespace
             const Chapter& c = kStory[S.chapter];
             GiveXp(c.xp, c.cash, (std::string("Chapter done: ") + c.title).c_str());
             S.chapter++; S.step = 0; S.spentThisChapter = S.boughtThisChapter = S.drillsThisChapter = S.winsThisChapter = S.tricksThisChapter = S.bossWins = 0;
-            if (S.chapter == kChapters - 1) S.court = (S.court + 1) % 6;     // the bus: the next visit opens on the next court
+            if (S.chapter == kChapters - 1) S.court = NextCourt(S.court);     // the bus: the next visit opens on the next court
             Save();
         }
     }
@@ -374,7 +377,7 @@ namespace
             if (c.kind == "boss")
             {
                 S.bossWins++; S.round++;
-                if (S.round > 2) { Toast("You ran this court! The bus is waiting for the next one."); S.court = (S.court + 1) % 6; }
+                if (S.round > 2) { Toast("You ran this court! The bus is waiting for the next one."); S.court = NextCourt(S.court); }
                 else Toast("Round " + std::to_string(S.round + 1) + " - new crews on the court");
             }
             PlaceCrews();
