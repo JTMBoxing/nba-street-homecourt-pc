@@ -38,6 +38,21 @@ PPC_FUNC(sub_821EFF40)
     if (swap)
     {
         W32(settings + 4, 4); g_blockLaunched = true;
+        // 5 Dec 2026: the other five players become the challengers' leaders (real players standing at their spots): the game's
+        // selected-player slots (CmdPlayNow.SetSelectedHome/AwayPlayers store them at *(*(*(0x82721898)+12)+2748): home +20 +24 +28,
+        // away +32 +36 +40; +20 is the user's player) are rewritten before the court loads
+        if (NbashBlockMode())
+        {
+            int NbashBlockLaunchLeads(uint32_t*, int); uint32_t ids[5] = {}; int n = NbashBlockLaunchLeads(ids, 5);
+            uint32_t a = R32(0x82721898), b = a ? R32(a + 12) : 0, sel = b ? R32(b + 2748) : 0;
+            static const uint32_t kSlot[5] = { 24, 28, 32, 36, 40 };
+            if (sel)
+            {
+                Log("[block] selected players: home %d %d %d away %d %d %d\n", R32(sel + 20), R32(sel + 24), R32(sel + 28), R32(sel + 32), R32(sel + 36), R32(sel + 40));
+                for (int i = 0; i < n; i++) W32(sel + kSlot[i], ids[i]);
+                Log("[block] -> home %d %d %d away %d %d %d (challenger leaders)\n", R32(sel + 20), R32(sel + 24), R32(sel + 28), R32(sel + 32), R32(sel + 36), R32(sel + 40));
+            }
+        }
         // (4 Dec: the option "on-screen help", byte +32 of *(*(0x82721898)+4), was tried - it does NOT draw the practice prompt panel.)
     }
     __imp__sub_821EFF40(ctx, base);

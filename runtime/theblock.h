@@ -24,6 +24,10 @@ struct BlockView
     bool bubble = false, anchored = false; float bx = 0, by = 0;
     // the line is spoken: pop = bubble pop-in 0..1, reveal = characters of body shown so far (-1 = all), replies = 0..1 fade-in once said
     float pop = 1, replies = 1; int reveal = -1;
+    float selPos = -1;                 // the highlight's animated row (slides between replies); -1 = use sel
+    bool closing = false;              // the bubble is on its way out (pop runs 1 -> 0)
+    // "talk" hint over the person you are standing next to (screen point above his head)
+    bool talkHint = false; float tx = 0, ty = 0; std::string talkName;
 };
 int NbashBlockViewVersion();                 // changes whenever the view changes
 bool NbashBlockGetView(BlockView& out);      // false = nothing to draw

@@ -237,6 +237,14 @@ namespace
             if (m.isNear)       // a thin underline under the person you are standing with
                 Fill(sx - TextW(S20, m.sub) / 2, sy + 12, sx + TextW(S20, m.sub) / 2, sy + 14, goldHi, a * 0.8f);
         }
+        if (v.talkHint && !v.menu)
+        {   // standing with somebody: a small "Y  Talk" tag under his name (no box over the whole screen, nothing opens by itself)
+            const uint32_t yel = Rgb(236, 190, 40);
+            int w = TextW(S20, "Talk") + 58, x0 = int(v.tx) - w / 2, y0 = std::max(120, int(v.ty) + 22);
+            RRect(x0, y0, x0 + w, y0 + 34, 17, Rgb(14, 13, 12), 0.80f);
+            RRect(x0 + 6, y0 + 5, x0 + 30, y0 + 29, 12, yel, 1); Text(S20, x0 + 18, y0 + 7, "Y", Rgb(20, 18, 16), 1);
+            Text(S20, x0 + 38, y0 + 7, "Talk", cream);
+        }
         if (!v.timer.empty())
         {
             int w = TextW(M26, v.timer) + 48; RRect(640 - w / 2, 20, 640 + w / 2, 70, 12, Rgb(110, 28, 28), 0.85f);
@@ -268,7 +276,7 @@ namespace
             // where: centred over the head, the replies below the bubble; kept on screen and clear of the info strip
             float hx = v.anchored ? v.bx : 640, hy = v.anchored ? v.by : 430;
             const float pe = 1 - (1 - v.pop) * (1 - v.pop) * (1 - v.pop);       // ease-out
-            const float A = pe; hy += (1 - pe) * 18;                              // slides up 18 px while it fades in
+            const float A = pe; hy += (v.closing ? -1.0f : 1.0f) * (1 - pe) * 18;     // slides up while it fades in, drifts up and away when it closes
             int x0 = std::clamp(int(hx) - BW / 2, 20, 1260 - BW), tailH = 26;
             int y1 = std::clamp(int(hy) - 16, 172 + BH, 700 - repH - tailH - 10), y0 = y1 - BH;
             // shadow, outline, paper
@@ -316,11 +324,18 @@ namespace
             const float R = v.replies * A;
             if (R > 0.01f) RRect(rx0, ry, rx1, ry + repH - 6, 14, Rgb(14, 13, 12), 0.82f * R);
             int yy = ry + 10;
+            // the highlight is drawn once at its animated row (it slides between replies); the reply under it reads dark on gold
+            const float sp = v.selPos >= 0 ? v.selPos : float(v.sel);
+            if (R > 0.01f && rows > 0)
+            {
+                int hy = yy + int(sp * rowH + 0.5f);
+                RRect(rx0 + 8, hy, rx1 - 8, hy + rowH - 6, 10, gold, 0.96f * R);
+                Fill(rx0 + 8, hy + 6, rx0 + 12, hy + rowH - 12, Rgb(170, 40, 32), R);                    // red tab on the left edge
+                RRect(rx0 + 18, hy + 5, rx0 + 42, hy + 29, 12, green, R); Text(S20, rx0 + 30, hy + 7, "A", Rgb(255, 255, 255), 1, R);
+            }
             for (int i = 0; i < rows && R > 0.01f; i++)
             {
-                bool sel = i == v.sel;
-                if (sel) RRect(rx0 + 8, yy, rx1 - 8, yy + rowH - 6, 10, gold, 0.96f * R);
-                if (sel) { RRect(rx0 + 16, yy + 5, rx0 + 40, yy + 29, 12, green, R); Text(S20, rx0 + 28, yy + 7, "A", Rgb(255, 255, 255), 1, R); }
+                bool sel = std::fabs(sp - i) < 0.5f;
                 int room = rx1 - rx0 - 70 - (v.rows[i].right.empty() ? 0 : TextW(S20, v.rows[i].right) + 14);
                 std::string lt = "\"" + v.rows[i].left + "\""; const Font* lf = &M26;
                 if (TextW(M26, lt) > room) { lf = &S20; while (lt.size() > 4 && TextW(S20, lt + "...") > room) lt.pop_back(); if (lt.back() != '"') lt += "..."; }

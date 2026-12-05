@@ -270,7 +270,7 @@ namespace
     // game\mods\theblock\story_<court>.txt, made by _tools\block\blockstory.py from the installed database: "round|kind|names|title|desc|xp".
     // The crews of the current round who are not beaten yet stand on the court ("got next", up to 5 at a time); recruits (1 on 1) with them;
     // the round's boss crew shows up at centre court once every crew of the round is beaten.  Walk up, press Y, take the challenge.
-    struct Crew { int round; std::string kind, names, title, desc; int xp; };
+    struct Crew { int round; std::string kind, names, title, desc; int xp; std::vector<uint32_t> ids; };   // ids: the players (database ids), lead first
     std::vector<Crew> g_crews; std::string g_crewsFor;
     struct Spot { float x, z; };
     Spot kCourtSpots[5] = { { -6.5f, -3.6f }, { -6.5f, 3.6f }, { 0.0f, -4.6f }, { 6.5f, -3.6f }, { 6.5f, 3.6f } };
@@ -290,7 +290,9 @@ namespace
             std::string l = line; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
             std::vector<std::string> p; size_t a = 0; for (size_t b; (b = l.find('|', a)) != std::string::npos; a = b + 1) p.push_back(l.substr(a, b - a)); p.push_back(l.substr(a));
             if (p.size() < 6) continue;
-            g_crews.push_back({ atoi(p[0].c_str()), p[1], p[2], p[3], p[4], atoi(p[5].c_str()) });
+            Crew c{ atoi(p[0].c_str()), p[1], p[2], p[3], p[4], atoi(p[5].c_str()), {} };
+            if (p.size() >= 7) { size_t q = 0; std::string v = p[6] + ","; for (size_t e; (e = v.find(',', q)) != std::string::npos; q = e + 1) { int id = atoi(v.substr(q, e - q).c_str()); if (id >= 0 && e > q) c.ids.push_back(uint32_t(id)); } }
+            g_crews.push_back(c);
         }
         fclose(f);
         if (S.beaten.size() < g_crews.size()) S.beaten.resize(g_crews.size(), '0');
@@ -392,8 +394,10 @@ namespace
     enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick };
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk;
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
-    void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; g_talkBody.clear(); Bump(); }
-    void Close() { g_menu = Closed; Bump(); }
+    BlockView g_lastBubble; bool g_haveLast = false; uint64_t g_closeAt = 0;      // the bubble that is closing (exit animation)
+    void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; g_talkBody.clear(); g_closeAt = 0; g_haveLast = false; Bump(); }
+    float g_selAnim = 0; uint64_t g_selAnimAt = 0;
+    void Close() { if (g_haveLast) g_closeAt = NbashMs(); g_menu = Closed; Bump(); }
     int RowCount()
     {
         switch (g_menu)
@@ -529,13 +533,20 @@ namespace
                 v.markers.push_back(m);
             }
         if (g_menu == Closed && g_near >= 0 && g_near <= 1 && g_act == None && g_nearCrew < 0) v.prompt = std::string("Y   ") + (g_near == 0 ? "Build Board" : "The Shop");
+        if (g_menu == Closed && g_act == None && (g_nearCrew >= 0 || g_near == 2 || g_near == 4))
+        {   // standing with a person: "Y Talk" over his head
+            float hx, hz; std::string who;
+            if (g_nearCrew >= 0) { for (auto& oc : g_onCourt) if (oc.first == g_nearCrew) { hx = oc.second.x; hz = oc.second.z; } who = Lead(g_crews[g_nearCrew]); }
+            else { hx = kSt[g_near].x; hz = kSt[g_near].z; who = kSt[g_near].npc; }
+            float sx, sy, d; if (Project(hx, 2.4f, hz, sx, sy, d)) { v.talkHint = true; v.tx = sx; v.ty = sy; v.talkName = who; }
+        }
         if (g_menu == Closed) return;
         v.menu = true; v.sel = g_sel; v.rows.clear();
         {   // conversations with a person: a speech bubble over his head
             float ax = 0, az = 0; bool who = false;
             if (g_menu == CrewTalk && g_station >= 0) for (auto& oc : g_onCourt) if (oc.first == g_station) { ax = oc.second.x; az = oc.second.z; who = true; }
             if ((g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger) && g_station >= 0 && g_station < 5) { ax = kSt[g_station].x; az = kSt[g_station].z; who = true; }
-            if (g_menu == CrewTalk || g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger || g_menu == Intro)
+            if (g_menu == CrewTalk || g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger)
             {
                 v.bubble = true; float sx, sy, d;
                 if (who && Project(ax, 2.4f, az, sx, sy, d)) { v.anchored = true; v.bx = sx; v.by = sy; }
@@ -664,6 +675,24 @@ bool NbashBlockGetView(BlockView& v)
         v.reveal = now >= g_talkDoneAt ? -1 : int(said * v.body.size());
         v.replies = std::clamp((int64_t(now) - int64_t(g_talkDoneAt)) / 220.0f, 0.0f, 1.0f);
         if (v.replies < 1) Bump();      // keep the overlay redrawing while it animates
+        // the highlight slides to the chosen reply (about 90 ms) instead of jumping
+        float target = float(v.sel), dtv = std::min(0.05f, (now - g_selAnimAt) / 1000.0f); g_selAnimAt = now;
+        if (std::fabs(g_selAnim - target) > 2.5f || v.replies < 0.05f) g_selAnim = target;
+        g_selAnim += (target - g_selAnim) * (1.0f - std::exp(-dtv * 28.0f));
+        if (std::fabs(g_selAnim - target) < 0.01f) g_selAnim = target; else Bump();
+        v.selPos = g_selAnim;
+        g_lastBubble = v; g_haveLast = true;
+    }
+    else if (!v.menu && g_haveLast && g_closeAt)
+    {   // the bubble that just closed shrinks away (160 ms); the person stays where he is
+        uint64_t now = NbashMs(); float t = (now - g_closeAt) / 160.0f;
+        if (t < 1)
+        {
+            BlockView keep = v; v = g_lastBubble; v.closing = true; v.pop = 1 - t; v.reveal = -1; v.replies = std::max(0.0f, 1 - t * 2);
+            v.markers = keep.markers; v.hud = keep.hud; v.hudTitle = keep.hudTitle; v.hudLine1 = keep.hudLine1; v.hudLine2 = keep.hudLine2; v.toast = keep.toast; v.timer = keep.timer; v.prompt.clear(); v.talkHint = false;
+            Bump();
+        }
+        else { g_haveLast = false; g_closeAt = 0; }
     }
     return true;
 }
@@ -704,21 +733,10 @@ void NbashBlockTick(float ux, float uz)
     int nc = -1; float bc = 1.8f;
     for (auto& oc : g_onCourt) { float d = std::hypot(ux - oc.second.x, uz - oc.second.z); if (d < bc) { bc = d; nc = oc.first; } }
     if (nc != g_nearCrew) { g_nearCrew = nc; Bump(); }
-    // 4 Dec 2026: walking up to a baller starts the conversation by itself (no button); walking off or "Not now" ends it, and the same
-    // person does not start talking again until you have stepped away from him
-    {
-        static int dismissedCrew = -1, dismissedSt = -1;
-        if (g_nearCrew != dismissedCrew) dismissedCrew = -1;
-        if (g_near != dismissedSt) dismissedSt = -1;
-        if (g_menu == CrewTalk && g_station != g_nearCrew) { dismissedCrew = g_station; Close(); }
-        if (g_menu == Closed && g_act == None && S.identity != 0)
-        {
-            if (g_nearCrew >= 0 && g_nearCrew != dismissedCrew) { Open(CrewTalk, g_nearCrew); dismissedCrew = g_nearCrew; Log("[theblock] %s walks up: talk\n", Lead(g_crews[g_nearCrew]).c_str()); }
-            else if (g_near >= 2 && g_near <= 4 && g_near != dismissedSt) { dismissedSt = g_near; Interact(g_near); }      // Coach, Pops, the challenger talk too
-        }
-        if (g_menu == Closed && g_near >= 0) dismissedSt = g_near;
-        if (g_menu == Closed && g_nearCrew >= 0) dismissedCrew = g_nearCrew;
-    }
+    // 5 Dec 2026 (user): conversations are never opened for you - walk up to a person and press Y to talk to him; walking off
+    // ends a conversation that is open
+    if (g_menu == CrewTalk && g_station != g_nearCrew) Close();
+    if ((g_menu == Coach || g_menu == Challenger) && g_station != g_near) Close();
     if (g_act != None)
     {
         static int lastLeft = -1; int left = g_actSecs - int((NbashMs() - g_actStart) / 1000);
@@ -769,6 +787,24 @@ bool NbashBlockNpcSpot(int i, float& x, float& z)
     if (i < 0 || i >= (int)g_onCourt.size()) return false;
     x = g_onCourt[i].second.x; z = g_onCourt[i].second.z; return true;
 }
+// 5 Dec 2026: the ballers on the court are real players - at launch the leaders of the challengers this round (first 5) are put into
+// the game's own selected-player slots (blockmode.cpp), so the practice set-up loads THEM; out = player ids in on-court order
+static const char* CourtFolder(int venue) { switch (venue) { case 1: return "hometown_playground"; case 2: return "goat"; case 3: return "venice"; case 4: return "franklin"; case 5: return "dirt_bowl"; default: return ""; } }
+int NbashBlockLaunchLeads(uint32_t* out, int max)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded();
+    LoadCrews(CourtFolder(S.court)); PlaceCrews();
+    int n = 0; for (auto& oc : g_onCourt) if (n < max && !g_crews[oc.first].ids.empty()) out[n++] = g_crews[oc.first].ids[0];
+    Log("[theblock] launch: %d challenger leaders for %s round %d\n", n, CourtFolder(S.court), S.round + 1);
+    return n;
+}
+// where the baller with this player id stands (his crew's spot); false = not a challenger this round
+bool NbashBlockSpotOfPlayer(uint32_t id, float& x, float& z)
+{
+    std::lock_guard lk(g_mx);
+    for (auto& oc : g_onCourt) if (!g_crews[oc.first].ids.empty() && g_crews[oc.first].ids[0] == id) { x = oc.second.x; z = oc.second.z; return true; }
+    return false;
+}
 int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }
 // player 1's buttons (pressed this read). true = the Block used them (the game must not see them)
 bool NbashBlockInput(uint16_t pressed, uint16_t held)
@@ -780,7 +816,7 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
     if (g_menu != Closed)
     {
         int n = RowCount();
-        bool talking = (g_menu == CrewTalk || g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger || g_menu == Intro) && NbashMs() < g_talkDoneAt + 120;
+        bool talking = (g_menu == CrewTalk || g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger) && NbashMs() < g_talkDoneAt + 120;
         if (talking && (pressed & 0x1000)) { g_talkSkip = true; Bump(); return true; }
         if (pressed & UP) { g_sel = (g_sel + n - 1) % n; Bump(); }
         if (pressed & DOWN) { g_sel = (g_sel + 1) % n; Bump(); }
