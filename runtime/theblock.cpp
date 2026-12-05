@@ -263,6 +263,8 @@ namespace
     }
     const float kReach = 2.0f;
     const int kParkStations = 4;     // 0..3 live in the park; the court belongs to the challengers below
+    const int kStoryStation = 3;     // 5 Dec 2026: not in the park any more - the story runs through the ballers on the court and the
+                                     // chapter goal shows on the info strip by itself (no "talk to Pops" stop)
 
     // ------------------------------------------------------------------ challengers on the court (the Homecourt Challenge roster)
     // game\mods\theblock\story_<court>.txt, made by _tools\block\blockstory.py from the installed database: "round|kind|names|title|desc|xp".
@@ -487,7 +489,7 @@ namespace
         char b[200];
         snprintf(b, sizeof b, "%s  OVR %d  POT %d  |  XP %d  |  $%d  |  %d pts", WhoAmI().c_str(), Overall(), Potential(), S.xp, S.cash, S.points);
         v.hudLine1 = b;
-        if (S.chapter < kChapters) { snprintf(b, sizeof b, "Ch.%d %s: %s", S.chapter + 1, kStory[S.chapter].title, S.step == 0 ? "talk to Pops" : kStory[S.chapter].goal); v.hudLine2 = b; }
+        if (S.chapter < kChapters) { snprintf(b, sizeof b, "Ch.%d %s: %s", S.chapter + 1, kStory[S.chapter].title, kStory[S.chapter].goal); v.hudLine2 = b; }
         if (g_act != None)
         {
             int left = std::max(0, g_actSecs - int((now - g_actStart) / 1000));
@@ -497,6 +499,7 @@ namespace
         if (now - g_camAt < 500 && g_menu == Closed)
             for (int i = 0; i < kParkStations; i++)
             {
+                if (i == kStoryStation) continue;      // no "Story" spot: the whole mode is the story
                 float sx, sy, d; BlockMarker m; m.isNear = i == g_near; m.name = kSt[i].place;
                 if (!Project(kSt[i].x, 2.5f, kSt[i].z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680)
                 {   // off screen: a pointer on the edge of the screen in its direction (behind = bottom)
@@ -691,8 +694,11 @@ void NbashBlockTick(float ux, float uz)
         }
     }
     int nearIdx = -1; float best = kReach;
-    for (int i = 0; i < kParkStations; i++) { float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
+    for (int i = 0; i < kParkStations; i++) { if (i == kStoryStation) continue; float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
     if (nearIdx != g_near) { g_near = nearIdx; Bump(); }
+    // a new chapter starts on its own: its goal goes up on the info strip with a short notice (no story stop to walk to)
+    if (S.identity != 0 && S.step == 0 && S.chapter < kChapters - 1 && g_menu == Closed && g_act == None)
+    { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); Log("[theblock] chapter %d goal up: %s\n", S.chapter + 1, kStory[S.chapter].goal); }
     if (S.identity == 0 && g_menu == Closed) { Open(Intro, -1); Log("[theblock] first visit: Create a Baller / Select a Superstar\n"); }
     { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
     int nc = -1; float bc = 1.8f;
