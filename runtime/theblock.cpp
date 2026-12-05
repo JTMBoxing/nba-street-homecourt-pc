@@ -1025,7 +1025,13 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
     std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
     {   // story free roam: up to 12 courtside spots at least 2.5 m apart, for the people around the court (drivecam places them there)
         g_side.clear();
-        for (auto& k : cand) { bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 2.5f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h }); if (g_side.size() == 12) break; }
+        // (5 Dec, user: someone under the basket still looked like he was on the court) - only the sidelines, 1 to 3.5 m off the line
+        // and not past the baselines; never behind a basket
+        std::vector<Cand> side;
+        for (size_t i = 0; i + 2 < c.size(); i += 3)
+        { float x = c[i], z = c[i + 1], off = std::fabs(z) - 7.355f; if (off > 1.0f && off < 3.5f && std::fabs(x) < 10.5f) side.push_back({ off, x, z, c[i + 2] }); }
+        std::sort(side.begin(), side.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
+        for (auto& k : side) { bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 2.5f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h }); if (g_side.size() == 12) break; }
         Log("[theblock] %zu courtside spots for the people around the court\n", g_side.size());
     }
     std::vector<Cand> pick;
