@@ -10,6 +10,9 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
+#include <windows.h>
 uint64_t NbashMs();
 void Log(const char* fmt, ...);
 
@@ -103,5 +106,26 @@ void NbashBlockHideHelp(PPCContext& ctx, uint8_t* base)
     }
     PPCContext c = ctx; c.r3.u64 = path; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0;
     if (n < 3) { n++; Log("[theblock] practice help box: calling HideAllOverlays\n"); }
+    __imp__sub_822DFB10(c, base);
+}
+
+// Native UI test (4 Dec 2026): a file "nbash_prompttest" holding "<flash path>|<arg1>|<arg2>|..." calls that function of the game's own
+// menu movies with text arguments through the game's Flash call (sub_822DFB10: path, 0, 0, argument count, argument pointers) - to use
+// the game's own prompt / pop-up components (e.g. _level0._root.gMainScreen.screen.TutorialPrompt) instead of drawn overlays.
+void NbashBlockPromptTest(PPCContext& ctx, uint8_t* base)
+{
+    static uint64_t last = 0; uint64_t now = NbashMs(); if (now - last < 500) return; last = now;
+    FILE* f = fopen("nbash_prompttest", "r"); if (!f) return;
+    char line[512] = {}; if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); DeleteFileA("nbash_prompttest");
+    std::string l = line; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+    std::vector<std::string> p; size_t a = 0; for (size_t b; (b = l.find('|', a)) != std::string::npos; a = b + 1) p.push_back(l.substr(a, b - a)); p.push_back(l.substr(a));
+    if (p.empty() || p[0].empty()) return;
+    static uint32_t buf = 0; if (!buf) buf = AllocSystem(2048, 16);
+    memset(base + buf, 0, 2048); uint32_t at = buf; std::vector<uint32_t> ptrs;
+    for (auto& s : p) { memcpy(base + at, s.c_str(), s.size() + 1); ptrs.push_back(at); at += (uint32_t(s.size()) + 16) & ~15u; }
+    PPCContext c = ctx; c.r3.u64 = ptrs[0]; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = ptrs.size() - 1;
+    uint64_t* regs[] = { &c.r7.u64, &c.r8.u64, &c.r9.u64, &c.r10.u64 };
+    for (size_t i = 1; i < ptrs.size() && i <= 4; i++) *regs[i - 1] = ptrs[i];
+    Log("[theblock] native UI test: %s with %zu text arguments\n", p[0].c_str(), ptrs.size() - 1);
     __imp__sub_822DFB10(c, base);
 }
