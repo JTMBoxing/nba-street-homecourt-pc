@@ -635,8 +635,14 @@ PPC_FUNC(sub_820F6F48)
             {   // story free roam: everybody but the user stands idle (the classes the game itself gives a player standing on a practice court)
                 static std::atomic<uint32_t> roamUser{0};
                 if (ctx.r4.u32 == 2 && ctx.r5.u32 == 32) roamUser = ctx.r6.u32;
-                if (NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load())
-                {
+                if (NbashRoamActive() && Guest(ctx.r6.u32))
+                {   // research: what the story itself asks for in the free-roam world, before anything is changed
+                    static int n = 0; uint32_t tm = R32(ctx.r6.u32 + kTeam); uint32_t ch = R32(ctx.r6.u32 + 0x119B0);
+                    if (n < 400) { n++; Log("[roamcls] t=%llu layer %u class %u player %08X id %d team %X%s\n", (unsigned long long)NbashMs(), ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, Guest(ch) ? (int)R32(ch + 0x68) : -1, tm, ctx.r6.u32 == roamUser.load() ? " (you)" : ""); }
+                }
+                static const bool roamForce = !(getenv("NBASH_ROAM_FORCE") && *getenv("NBASH_ROAM_FORCE") == '0');
+                if (roamForce && NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load() && R32(ctx.r6.u32 + kTeam) != 0)
+                {   // (the ballers hanging around - no team - keep what the story gives them)
                     static const uint32_t idle[8] = { 0, 0, 31, 66, 88, 112, 116, 118 };
                     uint32_t L = ctx.r4.u32; if (L >= 2 && L < 8 && ctx.r5.u32 != idle[L]) ctx.r5.u64 = idle[L];
                 }

@@ -19,6 +19,7 @@ void Log(const char* fmt, ...);
 
 bool NbashBlockMode() { static const bool on = [] { const char* v = getenv("NBASH_BLOCK"); return v && *v == '1'; }(); return on; }
 std::atomic<bool> g_blockLaunched{false};
+bool NbashRoamActive();   // (below)
 std::atomic<bool> g_storyTestLaunched{false};    // NBASH_BLOCK_STORYTEST: the original Homecourt Challenge match is running
 bool NbashBlockLaunched() { return g_blockLaunched.load(); }
 
@@ -101,6 +102,11 @@ void BlockFlashCall(PPCContext& ctx, uint8_t* base)
     }
     if (path == 0x82088294) { void NbashRoamHudInit(); NbashRoamHudInit(); }      // gHudScreen.InitGUI: a match world is up
     if (NbashBlockMode() && g_blockLaunched.load() && path == kShowHud) { Log("[block] HUD show -> hide\n"); ctx.r3.u64 = kHideHud; }
+    if (NbashRoamActive() && path != kHideHud)
+    {   // story free roam: nothing of the match shows - no score bar, shot clock or call-outs (a "show" from the match HUD hides it)
+        char s[96] = {}; if (path >= 0x82000000 && path < 0x83000000) for (int i = 0; i < 95 && base[path + i]; ++i) s[i] = (char)base[path + i];
+        if (strstr(s, "gHudScreen.screen.Show") || strstr(s, "gblShowHud")) { static int n = 0; if (n++ < 20) Log("[roam] match HUD '%s' kept off\n", s); ctx.r3.u64 = kHideHud; }
+    }
 }
 
 // Research (NBASH_BLOCK only): the menu / HUD commands are registered as sub_822DC0E8(registry, name, command) where command =
@@ -291,6 +297,15 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
     static uint64_t queuedAt = 0; static std::string last;
     std::string q; { std::lock_guard lk(s_roamMx); q = s_roamQueued; }
+    if (q.empty() && s_roamOn.load())
+    {   // story free roam: keep the match HUD off (the match underneath can put it back up)
+        static uint64_t lastHide = 0; uint64_t t = NbashMs();
+        if (t - lastHide > 2000)
+        {
+            lastHide = t; PPCContext c = ctx; c.r3.u64 = 0x820883B0; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0; c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+            __imp__sub_822DFB10(c, base);
+        }
+    }
     if (q.empty())
     {   // (retry kept but off: a call made while Team Details is up is ignored, and the hub lists again once it closes)
         static uint64_t calledAt = 0; static int tries = 0;
