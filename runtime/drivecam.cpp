@@ -591,7 +591,8 @@ PPC_FUNC(sub_820F6F48)
             // the game walks him. NBASH_BLOCK_MOVECLASS picks the class (0 = leave 88).
             {
                 static const uint32_t mv = [] { const char* e = getenv("NBASH_BLOCK_MOVECLASS"); return e && *e ? uint32_t(atoi(e)) : 103u; }();
-                if (mv && ctx.r4.u32 == 4 && ctx.r5.u32 == 88 && ctx.r6.u32 != g_user.load())
+                static uint32_t firstSeen = 0; if (ctx.r4.u32 == 4 && !firstSeen) firstSeen = ctx.r6.u32;     // the user's player is set up first
+                if (mv && ctx.r4.u32 == 4 && ctx.r5.u32 == 88 && ctx.r6.u32 != g_user.load() && ctx.r6.u32 != firstSeen)
                 { static int n = 0; if (n++ < 12) Log("[theblock] player %08X: movement class 88 -> %u (walks to his spot)\n", ctx.r6.u32, mv); ctx.r5.u64 = mv; }
             }
             static const bool noBall = getenv("NBASH_BLOCK_NOBALL") && *getenv("NBASH_BLOCK_NOBALL") == '1';
@@ -1190,7 +1191,7 @@ PPC_FUNC(sub_82102000)
 
 // ---------------------------------------------------------------- no full-court press
 // The Block: the extra arguments of the first walk order each person got (f3 / f4 = the game's speed values, r5..r7), reused below
-static double g_npcF3[5], g_npcF4[5]; static uint32_t g_npcR5[5], g_npcR6[5], g_npcR7[5]; static bool g_npcOrderHave[5];
+static double g_npcF3[5], g_npcF4[5]; static uint32_t g_npcR3[5], g_npcR5[5], g_npcR6[5], g_npcR7[5]; static bool g_npcOrderHave[5];
 // sub_820EDBE8(player, player, f1 = x, f2 = z, ..): "walk / run to this spot" used by every cMoveTo* class
 extern "C" PPC_FUNC(__imp__sub_820EDBE8);
 PPC_FUNC(sub_820EDBE8)
@@ -1211,9 +1212,9 @@ PPC_FUNC(sub_820EDBE8)
             if (spot) slot = slot < 0 ? 0 : slot;
             if (slot >= 0 && spot && Convert(ctx, base, CourtOf(p), false, x, y, z))
             {
-                static int n = 0; if (n < 60) { n++; Log("[theblock] person %d (%08X): walk order %.2f %.2f -> station %.2f %.2f (f3 %.2f f4 %.2f r5 %08X r6 %08X r7 %u)\n", slot, p, ctx.f1.f64, ctx.f2.f64, x, z, ctx.f3.f64, ctx.f4.f64, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32); }
+                static int n = 0; if (n < 60) { n++; Log("[theblock] person %d (%08X, r3 %08X): walk order %.2f %.2f -> station %.2f %.2f (f3 %.2f f4 %.2f r5 %08X r6 %08X r7 %u)\n", slot, p, ctx.r3.u32, ctx.f1.f64, ctx.f2.f64, x, z, ctx.f3.f64, ctx.f4.f64, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32); }
                 ctx.f1.f64 = double(x); ctx.f2.f64 = double(z);
-                if (slot < 5 && !g_npcOrderHave[slot]) { g_npcF3[slot] = ctx.f3.f64; g_npcF4[slot] = ctx.f4.f64; g_npcR5[slot] = ctx.r5.u32; g_npcR6[slot] = ctx.r6.u32; g_npcR7[slot] = ctx.r7.u32; g_npcOrderHave[slot] = true; }
+                if (slot < 5 && !g_npcOrderHave[slot]) { g_npcR3[slot] = ctx.r3.u32; g_npcF3[slot] = ctx.f3.f64; g_npcF4[slot] = ctx.f4.f64; g_npcR5[slot] = ctx.r5.u32; g_npcR6[slot] = ctx.r6.u32; g_npcR7[slot] = ctx.r7.u32; g_npcOrderHave[slot] = true; }
                 __imp__sub_820EDBE8(ctx, base);
                 return;
             }
@@ -1277,6 +1278,55 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8);
             if (Convert(ctx, base, CourtOf(pl), true, px, py, pz)) NbashBlockChallengerAt(cid, px, pz);
         }
+        {   // 5 Dec 2026, research: where else does a challenger's position live? The +0x110D0 copy can be written without moving him.
+            // Scan his character object (+0x119B0) and the objects it points to (first 0x3000 bytes) for his world x, z; log once.
+            static bool scanned = false;
+            for (auto& a : g_players)
+            {
+                uint32_t pl = a.load(); if (scanned || !Guest(pl) || pl == me || !CachedChallengerId(pl)) continue;
+                scanned = true; float wx = RF(pl + kPos), wz = RF(pl + kPos + 8);
+                uint32_t roots[3] = { R32(pl + 0x119B0), pl, 0 };
+                for (int r = 0; r < 2; r++)
+                {
+                    uint32_t o = roots[r]; if (!Guest(o)) continue;
+                    for (uint32_t k = 0; k < (r == 1 ? 0x14000u : 0x3000u); k += 4)
+                    {
+                        if (std::fabs(RF(o + k) - wx) < 0.01f && std::fabs(RF(o + k + 8) - wz) < 0.01f) Log("[theblock] position copy: %s +%X (%.2f %.2f %.2f)\n", r ? "player" : "character", k, RF(o + k), RF(o + k + 4), RF(o + k + 8));
+                        if (r == 0) { uint32_t q = R32(o + k); if (Guest(q) && !(q & 3) && k < 0x400)
+                            for (uint32_t j = 0; j < 0x800; j += 4) if (std::fabs(RF(q + j) - wx) < 0.01f && std::fabs(RF(q + j + 8) - wz) < 0.01f) Log("[theblock] position copy: character +%X -> +%X (%.2f %.2f %.2f)\n", k, j, RF(q + j), RF(q + j + 4), RF(q + j + 8)); }
+                    }
+                }
+                Log("[theblock] position scan done for %08X (world %.2f %.2f)\n", pl, wx, wz);
+            }
+        }
+        {   // 5 Dec 2026: place each challenger at his crew's home spot. The practice set-up places players straight on its line instead of
+            // walking them, and their movement never runs, so they are placed the same way: every copy of the position (found by the scan
+            // above: character object +A0 +B0 +1200 +12C0 +1E50 +1E80, the objects at character +18 (+130), +348 / +354 (+2C0),
+            // +38C (+70), +394 (+10 +5F0 +600 +610 +630) and the gameplay player +10FE0 +110D0 +111A0 +11A50 +11AC0) gets the spot's world
+            // x / z, once per player (again only if he ends up more than 1.5 m away). NBASH_BLOCK_PLACE=0 turns it off.
+            static const bool place = !(getenv("NBASH_BLOCK_PLACE") && *getenv("NBASH_BLOCK_PLACE") == '0');
+            static uint32_t placedPl[8]; static uint64_t placedAt[8]; static int nPlaced = 0;
+            for (auto& a : g_players)
+            {
+                uint32_t pl = a.load(); if (!place || !Guest(pl) || pl == me) continue;
+                uint32_t cid = CachedChallengerId(pl), ch = R32(pl + 0x119B0); float hx, hz;
+                if (!cid || !Guest(ch) || !NbashBlockSpotOfPlayer(cid, hx, hz)) continue;
+                int slot = -1; for (int k = 0; k < nPlaced; k++) if (placedPl[k] == pl) slot = k;
+                float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8); uint32_t court = CourtOf(pl);
+                float cx = px, cy = py, cz = pz; if (!Convert(ctx, base, court, true, cx, cy, cz)) continue;
+                if (std::hypot(cx - hx, cz - hz) < 1.5f) continue;
+                if (slot >= 0 && NbashMs() - placedAt[slot] < 3000) continue;
+                float wx = hx, wy = 0, wz = hz; if (!Convert(ctx, base, court, false, wx, wy, wz)) continue;
+                auto put = [&](uint32_t o) { if (!Guest(o)) return; uint32_t ux, uz; memcpy(&ux, &wx, 4); memcpy(&uz, &wz, 4); W32(o, ux); W32(o + 8, uz); };
+                for (uint32_t k : { 0xA0u, 0xB0u, 0x1200u, 0x12C0u, 0x1E50u, 0x1E80u }) put(ch + k);
+                put(R32(ch + 0x18) + 0x130); put(R32(ch + 0x348) + 0x2C0); put(R32(ch + 0x354) + 0x2C0); put(R32(ch + 0x38C) + 0x70);
+                for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
+                for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(pl + k);
+                if (slot < 0 && nPlaced < 8) { slot = nPlaced++; placedPl[slot] = pl; }
+                if (slot >= 0) placedAt[slot] = NbashMs();
+                Log("[theblock] challenger %u placed at his spot %.1f %.1f (was %.1f %.1f)\n", cid, hx, hz, cx, cz);
+            }
+        }
         // with a "move to" behaviour (class 103, set in the sub_820F6F48 hook) the game walks them; anyone still away from his home spot
         // gets the walk order again every second; positions are logged every 3 s
         static uint64_t last = 0, lastLog = 0; uint64_t now = NbashMs();
@@ -1294,7 +1344,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 if (log) Log("[theblock] challenger %u at %.1f %.1f (home %.1f %.1f, %.1f m away)\n", cid, px, pz, hx, hz, dist);
                 if (dist < 0.8f || sl >= 5 || !g_npcOrderHave[sl]) continue;
                 float wx = hx, wy = 0, wz = hz; if (!Convert(ctx, base, court, false, wx, wy, wz)) continue;
-                PPCContext c = ctx; c.r3.u64 = pl; c.r4.u64 = pl; c.f1.f64 = wx; c.f2.f64 = wz; c.f3.f64 = g_npcF3[sl]; c.f4.f64 = g_npcF4[sl];
+                PPCContext c = ctx; c.r3.u64 = g_npcR3[sl] ? g_npcR3[sl] : pl; c.r4.u64 = pl; c.f1.f64 = wx; c.f2.f64 = wz; c.f3.f64 = g_npcF3[sl]; c.f4.f64 = g_npcF4[sl];
                 c.r5.u64 = g_npcR5[sl]; c.r6.u64 = g_npcR6[sl]; c.r7.u64 = g_npcR7[sl];
                 __imp__sub_820EDBE8(c, base);
             }
