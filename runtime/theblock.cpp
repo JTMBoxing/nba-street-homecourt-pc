@@ -1031,7 +1031,14 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         for (size_t i = 0; i + 2 < c.size(); i += 3)
         { float x = c[i], z = c[i + 1], off = std::fabs(z) - 7.355f; if (off > 1.0f && off < 3.5f && std::fabs(x) < 10.5f) side.push_back({ off, x, z, c[i + 2] }); }
         std::sort(side.begin(), side.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
-        for (auto& k : side) { bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 2.5f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h }); if (g_side.size() == 12) break; }
+        for (auto& k : side) { bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 1.8f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h }); if (g_side.size() == 12) break; }
+        // not enough of the crowd's own spots on the sidelines: the rest just off the sidelines (1.4 m), 2 m apart, near side first
+        for (int i = 0; g_side.size() < 12 && i < 20; i++)
+        {
+            float x = -8.0f + (i % 10) * 1.8f, z = (i < 10 ? 1.0f : -1.0f) * (7.355f + 1.4f); bool ok = true;
+            for (auto& q : g_side) if (std::hypot(x - q[0], z - q[1]) < 1.8f) ok = false;
+            if (ok) g_side.push_back({ x, z, 0.0f });
+        }
         Log("[theblock] %zu courtside spots for the people around the court\n", g_side.size());
     }
     std::vector<Cand> pick;

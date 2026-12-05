@@ -261,6 +261,28 @@ static void RoamQueue(const std::string& path) { std::lock_guard lk(s_roamMx); s
 static std::mutex s_recMx; static std::vector<uint32_t> s_recruitList, s_picks; static bool s_inRecruitList = false;
 static std::atomic<int> s_recPhase{0};      // 0 none, 1 recruit roam (pending / on), 2 back on the Recruit screen applying the picks, 3 done
 static std::atomic<bool> s_recruitRoam{false};
+// 5 Dec 2026: at the recruit step you are alone on your team, and the match then starts with YOU taking the ball out (held in place).
+// For the recruit court only, the career's two empty team slots (career +2004 / +2008; career = *(*(*(0x82721850)+28)+28), what
+// CmdPlayground.Recruit fills through sub_821E2528) get two stand-ins: a team mate inbounds instead, and the stand-ins are hidden
+// (drivecam.cpp). The slots are emptied again before the game's own Recruit screen signs your two picks.
+static uint32_t s_standIn[2] = {};
+static uint32_t CareerPtr() { uint32_t a = R32(0x82721850); if (!a) return 0; a = R32(a + 28); if (!a) return 0; return R32(a + 28); }
+bool NbashRecruitStandIn(uint32_t id) { return id && s_recruitRoam.load() && (id == s_standIn[0] || id == s_standIn[1]); }
+[[maybe_unused]] static void StandInsOn(const std::vector<uint32_t>& candidates)
+{
+    uint32_t c = CareerPtr(); if (!c || R32(c + 2004) || R32(c + 2008)) { Log("[recruit] team slots not empty - no stand-ins\n"); return; }
+    int n = 0;
+    for (uint32_t id = 1017; id >= 1000 && n < 2; id--) if (std::find(candidates.begin(), candidates.end(), id) == candidates.end()) s_standIn[n++] = id;
+    W32(c + 2004, s_standIn[0]); W32(c + 2008, s_standIn[1]);
+    Log("[recruit] stand-in team mates %u %u (hidden) so you do not have to take the ball out\n", s_standIn[0], s_standIn[1]);
+}
+static void StandInsOff()
+{
+    uint32_t c = CareerPtr(); if (!c) return;
+    if (s_standIn[0] && R32(c + 2004) == s_standIn[0]) W32(c + 2004, 0);
+    if (s_standIn[1] && R32(c + 2008) == s_standIn[1]) W32(c + 2008, 0);
+    Log("[recruit] stand-ins taken off the team (slots %u %u)\n", R32(c + 2004), R32(c + 2008));
+}
 bool NbashRecruitRoam() { return s_recruitRoam.load(); }
 std::vector<uint32_t> NbashRecruitCandidates() { std::lock_guard lk(s_recMx); return s_recruitList; }
 extern "C" PPC_FUNC(__imp__sub_8215EC10);
@@ -281,13 +303,14 @@ PPC_FUNC(sub_821AB8B0)
     std::string l; for (uint32_t id : list) l += " " + std::to_string(id);
     Log("[recruit] hub recruit list (%zu):%s | phase %d\n", list.size(), l.c_str(), s_recPhase.load());
     static uint64_t lastAt = 0; uint64_t now = NbashMs(); if (now - lastAt < 2000) return; lastAt = now;
-    static const bool recruitRoam = getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '1';   // 5 Dec: off - at this step you are alone and stuck inbounding
+    static const bool recruitRoam = getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '1';   // off until you no longer start holding the inbound ball
     if (recruitRoam && s_recPhase.load() == 0 && !list.empty())
     {   // the story wants recruits: the court comes up with them on it
         s_recPhase = 1; s_recruitRoam = true; s_roamPending = true;
         Log("[recruit] loading the court - walk up to the recruits\n");
         // the story's "Pick two recruits" note is up over the hub: it is closed first (A), or the court loads behind it and stays black
         NbashScriptPress("J", 200, 600);
+        // (StandInsOn(list) is not used: the team slots hold player records, not ids - writing ids there is wrong)
         { void NbashStoryPlayersReset(); NbashStoryPlayersReset(); }
         RoamQueue("@challenge:0");
     }
@@ -309,7 +332,7 @@ void NbashStoryRecruitPick(uint32_t id)
     Log("[recruit] picked %u (%zu of 2)\n", id, n);
     if (n >= 2)
     {
-        s_roamOn = false; g_blockLaunched = false; s_recruitRoam = false; s_recPhase = 2;
+        s_roamOn = false; g_blockLaunched = false; s_recruitRoam = false; s_recPhase = 2; StandInsOff();
         Log("[recruit] two picked - back to the Recruit screen to sign them\n");
         RoamQueue("_global.CmdGame.QuitMatch");
     }

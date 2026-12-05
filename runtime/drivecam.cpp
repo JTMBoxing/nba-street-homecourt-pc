@@ -653,10 +653,11 @@ PPC_FUNC(sub_820F6F48)
                     if (n < 400) { n++; Log("[roamcls] t=%llu layer %u class %u player %08X id %d team %X%s\n", (unsigned long long)NbashMs(), ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, Guest(ch) ? (int)R32(ch + 0x68) : -1, tm, ctx.r6.u32 == roamUser.load() ? " (you)" : ""); }
                 }
                 static const bool roamForce = !(getenv("NBASH_ROAM_FORCE") && *getenv("NBASH_ROAM_FORCE") == '0');
-                if (roamForce && NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load() && R32(ctx.r6.u32 + kTeam) != 0)
-                {   // (the ballers hanging around - no team - keep what the story gives them)
-                    static const uint32_t idle[8] = { 0, 0, 31, 66, 88, 112, 116, 118 };
-                    uint32_t L = ctx.r4.u32; if (L >= 2 && L < 8 && ctx.r5.u32 != idle[L]) ctx.r5.u64 = idle[L];
+                if (roamForce && NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load())
+                {   // everybody but you: no assignment, action, movement, navigation or gameplay (nobody walks back onto the court, nobody plays
+                    // the ball); layer 6 (the performance animation) is left to the game
+                    static const uint32_t idle[8] = { 0, 0, 31, 66, 88, 112, 0, 118 };
+                    uint32_t L = ctx.r4.u32; if (L >= 2 && L < 8 && idle[L] && ctx.r5.u32 != idle[L]) ctx.r5.u64 = idle[L];
                 }
             }
             if (g_storyTestLaunched.load() && ctx.r6.u32 == g_storyControl.load() && ctx.r4.u32 == 2 && ctx.r5.u32 != 32)
@@ -725,7 +726,7 @@ PPC_FUNC(sub_820F6F48)
             // The Block: every other player is taken out of the scene with the game's own HidePlayer (sub_821833A8 = sub_82198B00(manager,
             // player) + sub_821896D0(player, 1)), in the game-logic thread.  Not before his manager (*(*(player+16)+12)) exists: at set-up
             // it is still 0 and the list walk then never ends (4 Dec trace).  Pending players are retried on every behaviour call.
-            BlockHidePending(ctx, base, ctx.r6.u32);
+            if (!NbashRoamActive()) BlockHidePending(ctx, base, ctx.r6.u32);
         }
     }
     if (Any() && ctx.r4.u32 == 2 && ctx.r5.u32 == 32 && Guest(ctx.r6.u32))
@@ -1327,7 +1328,7 @@ PPC_FUNC(sub_820EDBE8)
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); bool NbashBlockNpcSpot(int, float&, float&);
         static const bool people = !(getenv("NBASH_BLOCK_SOLO") && *getenv("NBASH_BLOCK_SOLO") == '0');
         uint32_t p = ctx.r4.u32, me = g_user.load();
-        if (NbashBlockMode() && NbashBlockLaunched()) BlockHidePending(ctx, base, p);
+        if (NbashBlockMode() && NbashBlockLaunched() && !NbashRoamActive()) BlockHidePending(ctx, base, p);
         if (people && NbashBlockMode() && NbashBlockLaunched() && Guest(p) && Guest(me) && p != me)
         {
             int i = 0, slot = -1;
@@ -1393,7 +1394,7 @@ bool NbashPracticeOn() { return g_practice.load() || NbashRoamActive(); }   // T
 extern "C" PPC_FUNC(__imp__sub_821896D0);
 void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
 {
-    BlockHidePending(ctx, base, me);
+    if (!NbashRoamActive()) BlockHidePending(ctx, base, me);     // (practice court only - free roam hides nobody)
     { void NbashBlockDumpImage(uint8_t*); NbashBlockDumpImage(base); }
     {   // 5 Dec 2026: the court's crowd spots (world) -> court frame, with the game's own conversion, for theblock.cpp to pick from
         bool NbashBlockCrowdPending(std::vector<float>& world); void NbashBlockCrowdCourt(const std::vector<float>& c);
@@ -1472,7 +1473,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             }
             for (auto& q : plist)
             {
-                uint32_t pl = q.pl; if (!Guest(pl) || pl == me || R32(pl + kTeam) == 0) continue;
+                uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;   // (the ballers hanging around too: no crouch)
                 uint32_t t = tableOf(pl); if (!Guest(t)) continue;
                 if (!sigs.empty()) for (auto& [n, v] : sigs) NbashTableSignal(t, n.c_str(), v);
                 else
@@ -1493,6 +1494,26 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             }
         }
         if (NbashRoamActive())
+        {   // the recruit court's two stand-in team mates (blockmode.cpp) are taken out of the scene with the game's own HidePlayer
+            bool NbashRecruitStandIn(uint32_t);
+            static uint32_t hidden[4]; static int nHidden = 0; static uint64_t worldAt = 0;
+            std::vector<StoryPl> list; { std::lock_guard lk(g_storyMx); list = g_storyPl; }
+            if (list.empty()) { nHidden = 0; worldAt = NbashMs(); }
+            for (auto& q : list)
+            {
+                uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
+                uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch) || !NbashRecruitStandIn(R32(ch + 0x68))) continue;
+                bool done = false; for (int k = 0; k < nHidden; k++) if (hidden[k] == pl) done = true;
+                if (done || nHidden >= 4) continue;
+                uint32_t t = R32(ch + 16); if (!Guest(t)) continue;
+                uint32_t mgr = R32(t + 12);
+                if (!Guest(mgr) || R32(mgr) < 0x82000000 || R32(mgr) >= 0x83000000 || !Guest(R32(t + 40)) || !Guest(R32(t + 44)) || !Guest(R32(t + 60)) || !Guest(R32(t + 64)) || !Guest(R32(t + 124))) continue;
+                hidden[nHidden++] = pl;
+                PPCContext c = ctx; c.r3.u64 = ch; g_blockHiding = true; __imp__sub_821833A8(c, base); g_blockHiding = false;
+                Log("[recruit] stand-in %u hidden\n", R32(ch + 0x68));
+            }
+        }
+        if (NbashRoamActive())
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
             // courtside spots of the court's own crowd data (just outside the lines, 2.5 m apart), facing the court. Placed by writing every
             // copy of his position (the practice-era placement, see below), again whenever he drifts more than 1.5 m off his spot.
@@ -1504,6 +1525,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             {
                 uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
                 uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
+                { bool NbashRecruitStandIn(uint32_t); if (NbashRecruitStandIn(R32(ch + 0x68))) continue; }
                 float hx, hz; if (!NbashBlockSideSpot(slot++, hx, hz)) break;
                 uint32_t court = CourtOf(R32(pl + kTeam) ? pl : me);
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), cx = px, cy = py, cz = pz;
@@ -1533,6 +1555,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
                 uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
                 uint32_t id = R32(ch + 0x68); if (id > 100000) continue;
+                { bool NbashRecruitStandIn(uint32_t); if (NbashRecruitStandIn(id)) continue; }
                 uint32_t team = R32(pl + kTeam); int rel = team == myTeam ? 2 : team == 0 ? 0 : 1;
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), rx = px, rz = pz;
                 // (the ballers hanging around have no team: the court is found through yours)
@@ -1550,6 +1573,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8);
             if (Convert(ctx, base, CourtOf(pl), true, px, py, pz)) NbashBlockChallengerAt(cid, px, pz);
         }
+        if (!NbashRoamActive())   // practice court only
         {   // 5 Dec 2026, research: where else does a challenger's position live? The +0x110D0 copy can be written without moving him.
             // Scan his character object (+0x119B0) and the objects it points to (first 0x3000 bytes) for his world x, z; log once.
             static bool scanned = false;
@@ -1576,6 +1600,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 }
             }
         }
+        if (!NbashRoamActive())   // practice court only
         {   // 5 Dec 2026: place each challenger at his crew's home spot. The practice set-up places players straight on its line instead of
             // walking them, and their movement never runs, so they are placed the same way: every copy of the position (found by the scan
             // above: character object +A0 +B0 +1200 +12C0 +1E50 +1E80, the objects at character +18 (+130), +348 / +354 (+2C0),
@@ -1604,6 +1629,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 Log("[theblock] challenger %u placed at his spot %.1f %.1f (was %.1f %.1f)\n", cid, hx, hz, cx, cz);
             }
         }
+        if (!NbashRoamActive())   // practice court only
         {   // 5 Dec 2026: a baller you walk up to turns to face you (within 9 m); further away he keeps the heading the court's crowd
             // data gives his spot. Research: character +0x74 holds a heading in degrees (180 on the practice line). NBASH_BLOCK_FACE=0 off.
             static const bool face = !(getenv("NBASH_BLOCK_FACE") && *getenv("NBASH_BLOCK_FACE") == '0');
