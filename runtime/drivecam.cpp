@@ -545,6 +545,21 @@ namespace
     }
 }
 extern "C" PPC_FUNC(__imp__sub_820F6F48);
+// NBASH_BLOCK_STORYTEST research (5 Dec 2026): every player object the original story gives behaviours to, with its latest class per
+// layer; NbashStoryDump (called from the pad poll, which runs in menus and the hub too) logs their positions and classes every 4 s
+struct StoryPl { uint32_t pl; uint32_t cls[8] = {}; };
+static std::mutex g_storyMx; static std::vector<StoryPl> g_storyPl;
+void NbashStoryDump(uint8_t* base)
+{
+    extern std::atomic<bool> g_storyTestLaunched; if (!g_storyTestLaunched.load()) return;
+    static uint64_t last = 0; uint64_t now = NbashMs(); if (now - last < 4000) return; last = now;
+    std::lock_guard lk(g_storyMx); if (g_storyPl.empty()) return;
+    char line[1600]; int n = snprintf(line, sizeof line, "[story] players:");
+    for (auto& q : g_storyPl)
+        n += snprintf(line + n, sizeof line - n, " | %08X team %X at %.1f %.1f %.1f cls %u/%u/%u/%u/%u", q.pl, R32(q.pl + kTeam), RF(q.pl + kPos), RF(q.pl + kPos + 4), RF(q.pl + kPos + 8),
+                      q.cls[2], q.cls[3], q.cls[4], q.cls[5], q.cls[7]);
+    Log("%s\n", line);
+}
 PPC_FUNC(sub_820F6F48)
 {
     // The Block (4 Dec 2026): log the behaviour classes handed out on the practice court; NBASH_BLOCK_NOBALL=1 tries giving the
@@ -553,7 +568,9 @@ PPC_FUNC(sub_820F6F48)
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
         {   // NBASH_BLOCK_STORYTEST research: every behaviour the original story match gives (layer, class, player)
             extern std::atomic<bool> g_storyTestLaunched;
-            if (g_storyTestLaunched.load()) { static int n = 0; if (n < 3000) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); } }
+            if (g_storyTestLaunched.load()) { static int n = 0; if (n < 3000) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); }
+                if (Guest(ctx.r6.u32)) { std::lock_guard lk(g_storyMx); bool have = false; for (auto& q : g_storyPl) if (q.pl == ctx.r6.u32) { have = true; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; }
+                    if (!have && g_storyPl.size() < 16) { StoryPl q{ ctx.r6.u32 }; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; g_storyPl.push_back(q); } } }
         }
         if (NbashBlockMode() && NbashBlockLaunched() && Guest(ctx.r6.u32))
         {
