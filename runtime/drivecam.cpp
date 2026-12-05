@@ -1307,6 +1307,11 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     }
                 }
                 Log("[theblock] position scan done for %08X (world %.2f %.2f)\n", pl, wx, wz);
+                {   // research: the transform around the position copy at character +A0 / +B0, and at +1200 (rotation rows?)
+                    uint32_t c = R32(pl + 0x119B0);
+                    for (uint32_t b : { 0x60u, 0x70u, 0x80u, 0x90u, 0xA0u, 0xB0u, 0x11C0u, 0x11D0u, 0x11E0u, 0x11F0u, 0x1200u, 0x1280u, 0x1290u, 0x12A0u, 0x12B0u, 0x12C0u })
+                        Log("[theblock] character +%X: %.3f %.3f %.3f %.3f\n", b, RF(c + b), RF(c + b + 4), RF(c + b + 8), RF(c + b + 12));
+                }
             }
         }
         {   // 5 Dec 2026: place each challenger at his crew's home spot. The practice set-up places players straight on its line instead of
@@ -1335,6 +1340,21 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 if (slot < 0 && nPlaced < 8) { slot = nPlaced++; placedPl[slot] = pl; }
                 if (slot >= 0) placedAt[slot] = NbashMs();
                 Log("[theblock] challenger %u placed at his spot %.1f %.1f (was %.1f %.1f)\n", cid, hx, hz, cx, cz);
+            }
+        }
+        {   // 5 Dec 2026: a baller you walk up to turns to face you (within 9 m); further away he keeps the heading the court's crowd
+            // data gives his spot. Research: character +0x74 holds a heading in degrees (180 on the practice line). NBASH_BLOCK_FACE=0 off.
+            static const bool face = !(getenv("NBASH_BLOCK_FACE") && *getenv("NBASH_BLOCK_FACE") == '0');
+            float ux = RF(me + kPos), uz = RF(me + kPos + 8);
+            for (auto& a : g_players)
+            {
+                uint32_t pl = a.load(); if (!face || !Guest(pl) || pl == me || !CachedChallengerId(pl)) continue;
+                uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
+                float px = RF(pl + kPos), pz = RF(pl + kPos + 8), dx = ux - px, dz = uz - pz;
+                if (std::hypot(dx, dz) > 9.0f) continue;
+                float deg = std::atan2(dx, dz) * 57.29578f; if (deg < 0) deg += 360.0f;
+                static int n = 0; if (n < 6 && std::fabs(RF(ch + 0x74) - deg) > 5) { n++; Log("[theblock] challenger %u turns to face you: %.0f -> %.0f\n", CachedChallengerId(pl), RF(ch + 0x74), deg); }
+                uint32_t u; memcpy(&u, &deg, 4); W32(ch + 0x74, u);
             }
         }
         // with a "move to" behaviour (class 103, set in the sub_820F6F48 hook) the game walks them; anyone still away from his home spot
