@@ -551,6 +551,10 @@ PPC_FUNC(sub_820F6F48)
     // ball carrier the plain practice class (125 cGameplayPracticeBallCarrier -> 124 cGameplayPractice).
     {
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
+        {   // NBASH_BLOCK_STORYTEST research: every behaviour the original story match gives (layer, class, player)
+            extern std::atomic<bool> g_storyTestLaunched;
+            if (g_storyTestLaunched.load()) { static int n = 0; if (n < 3000) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); } }
+        }
         if (NbashBlockMode() && NbashBlockLaunched() && Guest(ctx.r6.u32))
         {
             {   // 5 Dec 2026, research: every behaviour class's real name, from the C++ type info of its object (table *(0x82721848),
@@ -569,7 +573,7 @@ PPC_FUNC(sub_820F6F48)
                     }
                 }
             }
-            static int n = 0; if (n < 400) { n++; Log("[block] behaviour layer %u class %u player %08X%s\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r6.u32 == g_user.load() ? " (user)" : ""); }
+            static int n = 0; if (n < 1500) { n++; Log("[block] behaviour layer %u class %u player %08X%s\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r6.u32 == g_user.load() ? " (user)" : ""); }
             // 5 Dec 2026: the challengers (the other five on The Block) must not join the practice line-up: on the main layer (7) they get
             // 118 first, then the practice classes 119 / 124 that line them up on the baseline and ignore walk orders - they keep 118.
             // NBASH_BLOCK_KEEPCLASS=0 turns this off.

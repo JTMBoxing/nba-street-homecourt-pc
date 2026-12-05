@@ -18,6 +18,7 @@ void Log(const char* fmt, ...);
 
 bool NbashBlockMode() { static const bool on = [] { const char* v = getenv("NBASH_BLOCK"); return v && *v == '1'; }(); return on; }
 std::atomic<bool> g_blockLaunched{false};
+std::atomic<bool> g_storyTestLaunched{false};    // NBASH_BLOCK_STORYTEST: the original Homecourt Challenge match is running
 bool NbashBlockLaunched() { return g_blockLaunched.load(); }
 
 extern "C" PPC_FUNC(__imp__sub_821EFF40);
@@ -27,7 +28,10 @@ PPC_FUNC(sub_821EFF40)
     // The Block replaces the HOMECOURT CHALLENGE (story mode, launch mode 1 from Game Modes -> Homecourt Challenge); Pick Up Game (mode 2)
     // stays a normal match.  NBASH_PRACTICE=1 (old test) still turns a pick-up game into practice.
     static const bool pickupPractice = [] { const char* v = getenv("NBASH_PRACTICE"); return v && *v == '1'; }();
-    const bool swap = settings && ((NbashBlockMode() && mode == 1) || (pickupPractice && mode == 2));
+    // NBASH_BLOCK_STORYTEST=1 (research, 5 Dec 2026): the autopilot still walks into Homecourt Challenge but the ORIGINAL story match
+    // starts (no swap) - to see how the game itself sets up the people of a story court (behaviours / signals are logged)
+    static const bool storyTest = [] { const char* v = getenv("NBASH_BLOCK_STORYTEST"); return v && *v == '1'; }();
+    const bool swap = settings && !storyTest && ((NbashBlockMode() && mode == 1) || (pickupPractice && mode == 2));
     if (settings && (mode == 1 || mode == 2))
     {   // research: the launch settings (to find the court field)
         char line[1200]; int n = snprintf(line, sizeof line, "[block] settings mode %u:", mode);
@@ -35,6 +39,7 @@ PPC_FUNC(sub_821EFF40)
         Log("%s\n", line);
     }
     Log("[block] launch mode %u (manager %08X settings %08X lr %08X)%s\n", mode, ctx.r3.u32, settings, (uint32_t)ctx.lr, swap ? " -> practice (4)" : "");
+    if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
     if (swap)
     {
         W32(settings + 4, 4); g_blockLaunched = true;
@@ -147,4 +152,25 @@ void NbashBlockPromptTest(PPCContext& ctx, uint8_t* base)
     for (size_t i = 5; i < ptrs.size(); i++) { W32(c.r1.u32 + 80 + 8 * uint32_t(i - 5), 0); W32(c.r1.u32 + 80 + 8 * uint32_t(i - 5) + 4, ptrs[i]); }
     Log("[theblock] native UI test: %s with %zu text arguments\n", p[0].c_str(), ptrs.size() - 1);
     __imp__sub_822DFB10(c, base);
+}
+
+// Research (5 Dec 2026): the animation signals (SigSIM_*) are registered by sub_821CBC18(registry, index, name); the id each index
+// gets is the registry's count (+16) before the call. Kept per registry for the signals The Block wants (theblock / drivecam read
+// them with NbashSignalId). 116 PracticeMode, 118 Idle, 140 CreateBaller_Idle, 141 Crowd_Sitting, 142 LeanBack, 143 LeanLeft,
+// 157 Relaxed, BallCarrier / CarryBall = their table positions.
+static uint32_t s_sigReg[2]; static int32_t s_sigId[2][200];
+int32_t NbashSignalId(int reg, int index) { return (reg >= 0 && reg < 2 && index >= 0 && index < 200 && s_sigReg[reg]) ? s_sigId[reg][index] : -1; }
+extern "C" PPC_FUNC(__imp__sub_821CBC18);
+PPC_FUNC(sub_821CBC18)
+{
+    uint32_t reg = ctx.r3.u32, idx = ctx.r4.u32, before = R32(reg + 16);
+    int r = -1; for (int k = 0; k < 2; k++) if (s_sigReg[k] == reg) r = k;
+    if (r < 0) for (int k = 0; k < 2; k++) if (!s_sigReg[k]) { s_sigReg[k] = reg; memset(s_sigId[k], 0xff, sizeof s_sigId[k]); r = k; break; }
+    __imp__sub_821CBC18(ctx, base);
+    if (r >= 0 && idx < 200)
+    {
+        s_sigId[r][idx] = (int32_t)before;
+        if (idx == 112 || idx == 113 || idx == 116 || idx == 118 || (idx >= 140 && idx <= 143) || idx == 157)
+            Log("[signals] registry %d (%08X): index %u -> id %d\n", r, reg, idx, (int)before);
+    }
 }
