@@ -279,8 +279,10 @@ namespace
     Spot Live(const std::pair<int, Spot>& oc) { for (auto& l : g_live) if (l.first == oc.first) return l.second; return oc.second; }
     int g_nearCrew = -1;
     bool Beaten(int i) { return i < (int)S.beaten.size() && S.beaten[i] == '1'; }
+    void LoadCrowd(const std::string& court);
     void LoadCrews(const std::string& court)
     {
+        LoadCrowd(court);
         if (court.empty() || court == g_crewsFor) return;
         g_crewsFor = court; g_crews.clear();
         FILE* f = fopen(("game/mods/theblock/story_" + court + ".txt").c_str(), "r");
@@ -300,17 +302,32 @@ namespace
         if (S.beaten.size() < g_crews.size()) S.beaten.resize(g_crews.size(), '0');
         Log("[theblock] court '%s': %zu challengers in the roster, round %d\n", court.c_str(), g_crews.size(), S.round + 1);
     }
+    // 5 Dec 2026: where the story's ballers stand comes from the court's own crowd spots (crowdlocator.bin, exported to
+    // game/mods/theblock/crowd_<court>.txt in world coordinates by _tools\block\blockspots.py). drivecam.cpp converts them to the court
+    // frame with the game's own conversion; the courtside ones (0.3 - 1.8 m outside the lines, at least 4 m apart, facing the court as
+    // the data says) become the crews' home spots - the 6th, if there is one, is the boss's.
+    std::vector<float> g_crowdWorld; std::string g_crowdFor; bool g_crowdPending = false; float g_crowdHead[6] = {}; Spot g_bossSpot{ 0.0f, 0.0f }; int g_nSpots = 5;
+    void LoadCrowd(const std::string& court)
+    {
+        if (court == g_crowdFor) return;
+        g_crowdFor = court; g_crowdWorld.clear(); g_crowdPending = false;
+        std::string path = "game/mods/theblock/crowd_" + court + ".txt"; FILE* f = fopen(path.c_str(), "r"); if (!f) return;
+        char line[128]; float x, z, h;
+        while (fgets(line, sizeof line, f)) if (line[0] != '#' && sscanf(line, "%f %f %f", &x, &z, &h) == 3) { g_crowdWorld.push_back(x); g_crowdWorld.push_back(z); g_crowdWorld.push_back(h); }
+        fclose(f); g_crowdPending = !g_crowdWorld.empty();
+        Log("[theblock] %s: %zu crowd spots from %s\n", court.c_str(), g_crowdWorld.size() / 3, path.c_str());
+    }
     void PlaceCrews()
     {
         g_onCourt.clear(); g_live.clear(); int slot = 0; bool crewsLeft = false;
         for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].round == S.round && g_crews[i].kind == "crew" && !Beaten(i)) crewsLeft = true;
-        for (int i = 0; i < (int)g_crews.size() && slot < 5; i++)
+        for (int i = 0; i < (int)g_crews.size() && slot < g_nSpots; i++)
         {
             const Crew& c = g_crews[i]; if (c.round != S.round || Beaten(i)) continue;
             if (c.kind == "boss") continue;
             g_onCourt.push_back({ i, kCourtSpots[slot++] });
         }
-        if (!crewsLeft) for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].round == S.round && g_crews[i].kind == "boss" && !Beaten(i)) g_onCourt.push_back({ i, { 0.0f, 0.0f } });
+        if (!crewsLeft) for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].round == S.round && g_crews[i].kind == "boss" && !Beaten(i)) g_onCourt.push_back({ i, g_bossSpot });
     }
     std::string Lead(const Crew& c) { size_t k = c.names.find(','); return k == std::string::npos ? c.names : c.names.substr(0, k); }
     // the park camera (court metres) for the station markers
@@ -824,6 +841,26 @@ void NbashBlockChallengerAt(uint32_t id, float x, float z)
             for (auto& l : g_live) if (l.first == oc.first) { have = true; if (std::fabs(l.second.x - x) > 0.05f || std::fabs(l.second.z - z) > 0.05f) { l.second = { x, z }; Bump(); } }
             if (!have) { g_live.push_back({ oc.first, { x, z } }); Bump(); }
         }
+}
+bool NbashBlockCrowdPending(std::vector<float>& world) { std::lock_guard lk(g_mx); if (!g_crowdPending) return false; world = g_crowdWorld; return true; }
+void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, heading per spot (same order as the world list)
+{
+    std::lock_guard lk(g_mx); g_crowdPending = false;
+    struct Cand { float edge, x, z, h; }; std::vector<Cand> cand;
+    for (size_t i = 0; i + 2 < c.size(); i += 3)
+    {
+        float x = c[i], z = c[i + 1], edge = std::hypot(std::max(std::fabs(x) - 11.33f, 0.0f), std::max(std::fabs(z) - 7.355f, 0.0f));
+        if (edge > 0.3f && edge < 1.8f) cand.push_back({ edge, x, z, c[i + 2] });
+    }
+    std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
+    std::vector<Cand> pick;
+    for (auto& k : cand) { bool ok = true; for (auto& p : pick) if (std::hypot(k.x - p.x, k.z - p.z) < 4.0f) ok = false; if (ok) pick.push_back(k); if (pick.size() == 6) break; }
+    if (pick.size() < 3) { Log("[theblock] only %zu courtside crowd spots - the default spots stay\n", pick.size()); return; }
+    for (size_t i = 0; i < 5 && i < pick.size(); i++) { kCourtSpots[i] = { pick[i].x, pick[i].z }; g_crowdHead[i] = pick[i].h; }
+    g_nSpots = (int)std::min<size_t>(5, pick.size());
+    g_bossSpot = pick.size() >= 6 ? Spot{ pick[5].x, pick[5].z } : Spot{ 0.0f, 0.0f };
+    for (auto& p : pick) Log("[theblock] courtside spot %.1f %.1f (heading %.0f, %.1f m off the lines)\n", p.x, p.z, p.h, p.edge);
+    PlaceCrews(); Bump();
 }
 int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }
 // player 1's buttons (pressed this read). true = the Block used them (the game must not see them)

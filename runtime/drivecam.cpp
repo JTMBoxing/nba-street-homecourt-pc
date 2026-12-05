@@ -1268,6 +1268,16 @@ extern "C" PPC_FUNC(__imp__sub_821896D0);
 void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
 {
     BlockHidePending(ctx, base, me);
+    {   // 5 Dec 2026: the court's crowd spots (world) -> court frame, with the game's own conversion, for theblock.cpp to pick from
+        bool NbashBlockCrowdPending(std::vector<float>& world); void NbashBlockCrowdCourt(const std::vector<float>& c);
+        std::vector<float> w;
+        if (NbashBlockCrowdPending(w))
+        {
+            std::vector<float> c; uint32_t court = CourtOf(me);
+            for (size_t i = 0; i + 2 < w.size(); i += 3) { float x = w[i], y = 0, z = w[i + 1]; if (Convert(ctx, base, court, true, x, y, z)) { c.push_back(x); c.push_back(z); c.push_back(w[i + 2]); } }
+            NbashBlockCrowdCourt(c);
+        }
+    }
     {   // 5 Dec 2026: where each challenger really stands goes to theblock.cpp (his crew's spot follows him). Walk orders do not move
         // anyone but the user on the practice court (tested: re-sent every 0.7 s with the game's own arguments, nobody moved).
         void NbashBlockChallengerAt(uint32_t id, float x, float z);
