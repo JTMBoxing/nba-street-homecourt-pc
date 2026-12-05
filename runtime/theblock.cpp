@@ -33,7 +33,8 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <windows.h>
-bool NbashRoamActive(); void NbashStoryRoamAccept(int hubIdx);   // blockmode.cpp: story free roam
+bool NbashRoamActive(); void NbashStoryRoamAccept(int hubIdx);
+bool NbashRecruitRoam(); std::vector<uint32_t> NbashRecruitCandidates(); void NbashStoryRecruitPick(uint32_t id);   // blockmode.cpp: walk-up recruiting   // blockmode.cpp: story free roam
 void Log(const char* fmt, ...);
 uint64_t NbashMs();
 std::string GameRoot();   // kernel.cpp
@@ -376,6 +377,18 @@ namespace
     void BuildStoryCrews()
     {
         LoadStoryData(); g_crews.clear(); g_onCourt.clear(); g_live.clear(); g_crewsFor = "@story";
+        if (NbashRecruitRoam())
+        {   // walk-up recruiting: each candidate on the hub's recruit list is a person to talk to (the game's own question)
+            auto ids = NbashRecruitCandidates();
+            for (int k = 0; k < (int)ids.size(); k++)
+            {
+                auto n = g_names.find(ids[k]); std::string nm = n != g_names.end() ? n->second : "Baller " + std::to_string(ids[k]);
+                Crew c{ 0, "recruit", nm, "Recruit", "Do you want to recruit " + nm + " to your team?", 0, { ids[k] } };
+                c.hubIdx = -1; g_crews.push_back(c); g_onCourt.push_back({ (int)g_crews.size() - 1, kCourtSpots[k % 5] });
+                Log("[theblock] recruit on the court: %s (%u)\n", nm.c_str(), ids[k]);
+            }
+            return;
+        }
         for (int k = 0; k < (int)g_hubList.size(); k++)
         {
             auto it = g_storyChal.find(g_hubList[k]); if (it == g_storyChal.end()) { Log("[theblock] story: challenge %d not in challenges.txt\n", g_hubList[k]); continue; }
@@ -395,6 +408,7 @@ namespace
     std::string NameOf(uint32_t id) { auto n = g_names.find(id); return n != g_names.end() ? n->second : std::string(); }
     int CrewOfPerson(const Person& p)
     {
+        if (NbashRecruitRoam()) { for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].kind == "recruit" && !g_crews[i].ids.empty() && g_crews[i].ids[0] == p.id) return i; return -1; }
         if (p.rel == 2) return -1;
         if (p.rel == 1) { for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].hubIdx == 0) return i; return -1; }
         for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].hubIdx != 0 && std::find(g_crews[i].ids.begin(), g_crews[i].ids.end(), p.id) != g_crews[i].ids.end()) return i;
@@ -571,6 +585,14 @@ namespace
             case CrewTalk:
                 if (g_sel == 0 && g_station >= 0)
                 {   // story free roam: the real match through the story; practice court: the old timed game
+                    if (NbashRoamActive() && g_crews[g_station].kind == "recruit")
+                    {   // he joins: his name and tag change, and the pick goes to the game's own Recruit screen once two are picked
+                        uint32_t id = g_crews[g_station].ids.empty() ? 0 : g_crews[g_station].ids[0]; std::string nm = g_crews[g_station].names;
+                        g_crews[g_station].kind = "joined"; Close();
+                        int n = 0; for (auto& c : g_crews) if (c.kind == "joined") n++;
+                        Toast(nm + " joined your team  (" + std::to_string(n) + " of 2)");
+                        NbashStoryRecruitPick(id); return;
+                    }
                     if (NbashRoamActive()) { int hub = g_crews[g_station].hubIdx; Close(); NbashStoryRoamAccept(hub); return; }
                     int i = g_station; Close(); StartCrewGame(i); return;
                 }
@@ -605,8 +627,18 @@ namespace
         {   // story free roam: the Homecourt Challenge, nothing of The Block's own progress
             int here = 0; for (auto& oc : g_onCourt) if (Present(oc)) here++;
             v.hudTitle = "HOMECOURT CHALLENGE";
-            snprintf(b, sizeof b, "%d challenges open  |  %d on the court", (int)g_crews.size(), here); v.hudLine1 = b;
-            v.hudLine2 = "Walk up to a baller and press Y";
+            if (NbashRecruitRoam())
+            {
+                int n = 0; for (auto& c : g_crews) if (c.kind == "joined") n++;
+                v.hudTitle = "PICK TWO RECRUITS";
+                snprintf(b, sizeof b, "%d of 2 picked  |  %d recruits around the court", n, (int)g_crews.size()); v.hudLine1 = b;
+                v.hudLine2 = "Walk up to a baller and press Y to talk";
+            }
+            else
+            {
+                snprintf(b, sizeof b, "%d challenges open  |  %d on the court", (int)g_crews.size(), here); v.hudLine1 = b;
+                v.hudLine2 = "Walk up to a baller and press Y";
+            }
         }
         if (g_act != None)
         {
@@ -750,6 +782,7 @@ namespace
                 if (NbashRoamActive())
                 {   // story free roam: the original challenge, its title and the game's own rules text
                     v.title = c.title; v.body = c.desc.empty() ? c.title : c.desc;
+                    if (c.kind == "recruit") { v.title = "RECRUIT"; row("Recruit him", ""); row("Not right now", ""); v.footer = "A choose   B leave"; break; }
                     row("Accept challenge", ""); row("Not right now", ""); v.footer = "A choose   B leave"; break;
                 }
                 int n = 7; const char* num = strrchr(c.title.c_str(), ' '); if (num && atoi(num + 1) > 0) n = atoi(num + 1); if (c.kind == "boss") n = 15;

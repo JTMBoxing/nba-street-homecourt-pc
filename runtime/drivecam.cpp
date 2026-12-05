@@ -1472,7 +1472,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     // (tested 5 Dec: standing easy and arms folded play on every player; the two lean poses did not take on all of them,
                     //  so they are kept for when they do: NBASH_ROAM_LEANS=1)
                     static const bool leans = getenv("NBASH_ROAM_LEANS") && *getenv("NBASH_ROAM_LEANS") == '1';
-                    int pick = int((id * 2654435761u) >> 30) & (leans ? 3 : 1);
+                    int pick = leans ? int((id * 2654435761u) >> 30) & 3 : 0;   // (5 Dec, user: no sitting where there is nothing to sit on - everyone stands easy)
                     for (int k = 0; k < 4; k++) NbashTableSignal(t, kPose[k], k == pick ? 1.0f : 0.0f);
                     NbashTableSignal(t, "SigSIM_CarryBall", 0.0f); NbashTableSignal(t, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(t, "SigSIM_PracticeMode", 0.0f);
                     NbashTableSignal(t, "SigSIM_Relaxed", 1.0f);

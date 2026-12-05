@@ -13,6 +13,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include <windows.h>
 uint64_t NbashMs();
 void Log(const char* fmt, ...);
@@ -253,6 +254,62 @@ static std::string s_roamQueued; static std::mutex s_roamMx;
 bool NbashRoamActive() { return s_roamOn.load(); }
 static std::string s_lastCall;   // the last call the pump made
 static void RoamQueue(const std::string& path) { std::lock_guard lk(s_roamMx); s_roamQueued = path; }
+// 5 Dec 2026, walk-up recruiting. When the story asks for two recruits, the hub's recruit list (player ids, in the menu's order) is
+// caught (GetRecruitList asks sub_8215EC10 for each one's name); the story court loads as free roam with the candidates standing
+// around it; walking up to one and accepting picks him. With two picked, the game is taken back to its own Recruit screen and the
+// picks are made there for you (the same press of A on his name the menu takes), so the roster is the game's own.
+static std::mutex s_recMx; static std::vector<uint32_t> s_recruitList, s_picks; static bool s_inRecruitList = false;
+static std::atomic<int> s_recPhase{0};      // 0 none, 1 recruit roam (pending / on), 2 back on the Recruit screen applying the picks, 3 done
+static std::atomic<bool> s_recruitRoam{false};
+bool NbashRecruitRoam() { return s_recruitRoam.load(); }
+std::vector<uint32_t> NbashRecruitCandidates() { std::lock_guard lk(s_recMx); return s_recruitList; }
+extern "C" PPC_FUNC(__imp__sub_8215EC10);
+PPC_FUNC(sub_8215EC10)
+{
+    if (s_inRecruitList) { std::lock_guard lk(s_recMx); if (s_recruitList.size() < 32) s_recruitList.push_back(ctx.r4.u32); }
+    __imp__sub_8215EC10(ctx, base);
+}
+static void RoamQueue(const std::string& path);
+void NbashScriptPress(const char* keys, int ms, int gap); bool NbashScriptBusy();
+extern "C" PPC_FUNC(__imp__sub_821AB8B0);
+PPC_FUNC(sub_821AB8B0)
+{
+    { std::lock_guard lk(s_recMx); s_recruitList.clear(); }
+    s_inRecruitList = true; __imp__sub_821AB8B0(ctx, base); s_inRecruitList = false;
+    if (!g_storySession.load()) return;
+    std::vector<uint32_t> list, picks; { std::lock_guard lk(s_recMx); list = s_recruitList; picks = s_picks; }
+    std::string l; for (uint32_t id : list) l += " " + std::to_string(id);
+    Log("[recruit] hub recruit list (%zu):%s | phase %d\n", list.size(), l.c_str(), s_recPhase.load());
+    static uint64_t lastAt = 0; uint64_t now = NbashMs(); if (now - lastAt < 2000) return; lastAt = now;
+    if (s_recPhase.load() == 0 && !list.empty())
+    {   // the story wants recruits: the court comes up with them on it
+        s_recPhase = 1; s_recruitRoam = true; s_roamPending = true;
+        Log("[recruit] loading the court - walk up to the recruits\n");
+        RoamQueue("@challenge:0");
+    }
+    else if (s_recPhase.load() == 2)
+    {   // back on the Recruit screen with the picks: each is the A press on his name (the cursor starts on the first name, and the list
+        // closes up after each recruit)
+        std::vector<int> order; std::vector<uint32_t> cur = list;
+        for (uint32_t id : picks) { auto it = std::find(cur.begin(), cur.end(), id); if (it == cur.end()) { Log("[recruit] %u is not on the list any more\n", id); continue; } order.push_back(int(it - cur.begin())); cur.erase(it); }
+        for (int idx : order) { for (int k = 0; k < idx; k++) NbashScriptPress("V", 150, 450); NbashScriptPress("J", 200, 2500); Log("[recruit] recruiting list place %d\n", idx); }
+        NbashScriptPress("J", 200, 1500);      // Team Details: accept
+        { std::lock_guard lk(s_recMx); s_picks.clear(); }
+        s_recPhase = 3;
+    }
+}
+// theblock.cpp: you picked this baller on the court
+void NbashStoryRecruitPick(uint32_t id)
+{
+    size_t n; { std::lock_guard lk(s_recMx); if (std::find(s_picks.begin(), s_picks.end(), id) == s_picks.end()) s_picks.push_back(id); n = s_picks.size(); }
+    Log("[recruit] picked %u (%zu of 2)\n", id, n);
+    if (n >= 2)
+    {
+        s_roamOn = false; g_blockLaunched = false; s_recruitRoam = false; s_recPhase = 2;
+        Log("[recruit] two picked - back to the Recruit screen to sign them\n");
+        RoamQueue("_global.CmdGame.QuitMatch");
+    }
+}
 void NbashRoamHudInit()
 {
     if (!g_storySession.load()) return;
@@ -285,6 +342,7 @@ PPC_FUNC(sub_821AB450)
 {
     s_inChallengeList = true; __imp__sub_821AB450(ctx, base); s_inChallengeList = false;
     if (!g_storySession.load()) return;
+    if (s_recPhase.load() == 1 || s_recPhase.load() == 2 || NbashScriptBusy()) { Log("[roam] hub challenge list while recruiting - left alone\n"); return; }
     uint64_t now = NbashMs(); if (now - s_hubCallAt.load() < 2000) return; s_hubCallAt = now;   // (it lists twice in a row)
     { void NbashStoryPlayersReset(); NbashStoryPlayersReset(); }   // the next world brings its own players
     if (s_roamOn.exchange(false)) { g_blockLaunched = false; }

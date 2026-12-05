@@ -67,6 +67,14 @@ bool NbashOriginalLayout()
     }
     return v == 1;
 }
+#include <deque>
+#include <tuple>
+#include <string>
+// presses the game code queues (keys as in nbash_hold, held ms, then a gap of gap ms before the next)
+static std::mutex g_scriptMx; static std::deque<std::tuple<std::string, int, int>> g_script;
+void NbashScriptPress(const char* keys, int ms, int gap) { std::lock_guard lk(g_scriptMx); g_script.push_back({ keys, ms, gap }); }
+static bool NbashScriptPop(std::string& k, int& ms, int& gap) { std::lock_guard lk(g_scriptMx); if (g_script.empty()) return false; std::tie(k, ms, gap) = g_script.front(); g_script.pop_front(); return true; }
+bool NbashScriptBusy() { std::lock_guard lk(g_scriptMx); return !g_script.empty(); }
 namespace
 {
     bool ReadKeyboard(Pad& p)
@@ -78,6 +86,10 @@ namespace
         {
             static ULONGLONG until = 0, lastCheck = 0; static char keys[32] = {};
             ULONGLONG now = GetTickCount64();
+            {   // 5 Dec 2026: presses queued by the game code itself (story free roam: the hub's recruit screen is worked for you)
+                static ULONGLONG nextAt = 0; std::string k; int ms = 0, gap = 0;
+                if (now >= until && now >= nextAt && NbashScriptPop(k, ms, gap)) { snprintf(keys, sizeof keys, "%s", k.c_str()); until = now + (ULONGLONG)ms; nextAt = until + (ULONGLONG)gap; Log("[input] scripted press %s for %d ms\n", keys, ms); }
+            }
             if (now - lastCheck > 250)
             {
                 lastCheck = now;
@@ -306,6 +318,9 @@ IMPORT(XamInputGetState)
         {   // The Block: Y next to a station / menus (theblock.cpp) take player 1's input
             bool blockMenu = NbashBlockMenuOpen();
             if (NbashBlockMode() && ((pressed && NbashBlockInput(pressed, b)) || blockMenu || NbashBlockMenuOpen())) { p = Pad{}; b = 0; }
+            // 5 Dec 2026, story free roam: no basketball - only walking (the stick), running (RT held) and talking (Y, taken above).
+            // Shoot, pass, jump, steal, tricks and the bumpers never reach the game.
+            { extern bool NbashRoamActive(); if (NbashBlockMode() && NbashRoamActive()) { p.buttons &= ~(0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x0100 | 0x0200 | 0x0040 | 0x0080); p.lt = 0; } }
         }
         bool wasOpen = NbashStatsOpen();
         if ((pressed & 0x000F) && !wasOpen && !NbashInMatch()) NbashMenuMove();   // menu probe: the menus read moves here
