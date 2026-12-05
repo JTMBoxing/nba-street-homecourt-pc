@@ -207,9 +207,21 @@ void NbashFreeRoamLaunch(PPCContext& ctx, uint8_t* base)
     if (venue && courtId) W32(venue + 8, courtId);
     int baller = NbashBlockBaller();
     if (sel && baller > 0) W32(sel + 20, uint32_t(baller));
-    Log("[freeroam] launch: venue %d (court id %u), baller %d, user slot %d\n", idx, courtId, baller, sel ? (int)R32(sel + 20) : -1);
-    static uint32_t path = 0;
-    if (!path) { static const char p[] = "_global.CmdGame.LaunchPractice"; path = AllocSystem(sizeof p + 16, 16); memcpy(base + path, p, sizeof p); }
-    PPCContext c = ctx; c.r3.u64 = path; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0; c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
-    __imp__sub_822DFB10(c, base);
+    // the controller-to-side assignment the Select Sides screen makes (CmdPlayNow.SetDefaultPlayersTeam; LaunchChallengeMatch writes the
+    // same block): *(*(*(0x82721898)+12)+2752) +12..+24 = team of controllers 1..4 - pad 1 on the home side (0), the rest out (-1)
+    uint32_t sides = b ? R32(b + 2752) : 0;
+    if (sides) { W32(sides + 12, 0); W32(sides + 16, 0xFFFFFFFFu); W32(sides + 20, 0xFFFFFFFFu); W32(sides + 24, 0xFFFFFFFFu); }
+    // and each pad's profile (CmdPlayNow.SetPlayersCurrentProfile, same block +32..+44): pad 1 = the active profile (whose created
+    // players include the story baller), the rest none - MountCreatePlayersInDatabases loads the bodies of these profiles' players
+    static const int prof = [] { const char* e = getenv("NBASH_BLOCK_PROFILE"); return e && *e ? atoi(e) : 0; }();
+    if (sides) { W32(sides + 32, uint32_t(prof)); W32(sides + 36, 0xFFFFFFFFu); W32(sides + 40, 0xFFFFFFFFu); W32(sides + 44, 0xFFFFFFFFu); }
+    Log("[freeroam] launch: venue %d (court id %u), baller %d, user slot %d, pad sides %08X\n", idx, courtId, baller, sel ? (int)R32(sel + 20) : -1, sides);
+    // the game's own calls, in the order the Select Sides and court-pick screens make them: created players' bodies into the databases
+    // (without it the story baller was a floating jersey and shorts), then the Practice launch
+    auto call = [&](const char* text) {
+        uint32_t path = AllocSystem(uint32_t(strlen(text)) + 16, 16); memcpy(base + path, text, strlen(text) + 1);
+        PPCContext c = ctx; c.r3.u64 = path; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0; c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+        Log("[freeroam] calling %s\n", text); __imp__sub_822DFB10(c, base); };
+    call("_global.CmdPlayNow.MountCreatePlayersInDatabases");
+    call("_global.CmdGame.LaunchPractice");
 }
