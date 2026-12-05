@@ -69,6 +69,7 @@ namespace
         int points = 0, cash = 300;
         int chapter = 0, step = 0;    // story position; step 0 = talk to Pops, 1 = objective running
         int spentThisChapter = 0, boughtThisChapter = 0, drillsThisChapter = 0, winsThisChapter = 0, tricksThisChapter = 0;
+        int baller = 0;               // the story's created baller (player id, seen as the user in a story match)
         int court = 1;                // Select Playground presses of Right for the next visit (bus stop); 1 = Hometown Park, where the story starts
         bool owned[10] = {}, equip[10] = {};
         int best[4] = {};             // best drill results
@@ -84,7 +85,7 @@ namespace
     void Save()
     {
         FILE* f = fopen(SavePath().c_str(), "w"); if (!f) { Log("[theblock] cannot write %s\n", SavePath().c_str()); return; }
-        fprintf(f, "build %d\nxp %d\nxpBanked %d\npoints %d\ncash %d\nchapter %d\nstep %d\ncourt %d\n", S.build, S.xp, S.xpBanked, S.points, S.cash, S.chapter, S.step, S.court);
+        fprintf(f, "build %d\nxp %d\nxpBanked %d\npoints %d\ncash %d\nchapter %d\nstep %d\ncourt %d\nballer %d\n", S.build, S.xp, S.xpBanked, S.points, S.cash, S.chapter, S.step, S.court, S.baller);
         fprintf(f, "progress %d %d %d %d %d\n", S.spentThisChapter, S.boughtThisChapter, S.drillsThisChapter, S.winsThisChapter, S.tricksThisChapter);
         fprintf(f, "rating"); for (int r : S.rating) fprintf(f, " %d", r); fprintf(f, "\n");
         fprintf(f, "owned"); for (bool b : S.owned) fprintf(f, " %d", b ? 1 : 0); fprintf(f, "\n");
@@ -115,7 +116,7 @@ namespace
             {
                 int v = 0; if (fscanf(f, "%d", &v) != 1) break;
                 if (k == "build") S.build = v; else if (k == "xp") S.xp = v; else if (k == "xpBanked") S.xpBanked = v; else if (k == "points") S.points = v;
-                else if (k == "cash") S.cash = v; else if (k == "chapter") S.chapter = v; else if (k == "step") S.step = v; else if (k == "court") S.court = v; else if (k == "round") S.round = v; else if (k == "identity") S.identity = v; else if (k == "bossWins") S.bossWins = v;
+                else if (k == "cash") S.cash = v; else if (k == "chapter") S.chapter = v; else if (k == "step") S.step = v; else if (k == "court") S.court = v; else if (k == "baller") S.baller = v; else if (k == "round") S.round = v; else if (k == "identity") S.identity = v; else if (k == "bossWins") S.bossWins = v;
             }
         }
         fclose(f);
@@ -717,6 +718,8 @@ bool NbashBlockGetView(BlockView& v)
 }
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
 // saved court choice for the autopilot (bus stop); -1 = no save yet
+int NbashBlockBaller() { const char* e = getenv("NBASH_BLOCK_BALLER"); if (e && *e) return atoi(e); std::lock_guard lk(g_mx); EnsureLoaded(); return S.baller; }
+void NbashBlockSetBaller(int id) { std::lock_guard lk(g_mx); EnsureLoaded(); if (S.baller != id) { S.baller = id; Save(); Log("[theblock] story baller is player %d\n", id); } }
 int NbashBlockSavedCourt() { std::lock_guard lk(g_mx); EnsureLoaded(); FILE* f = fopen(SavePath().c_str(), "r"); if (f) fclose(f); return f ? S.court : -1; }
 
 // every camera frame on the Block court

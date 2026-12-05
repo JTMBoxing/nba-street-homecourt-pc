@@ -40,9 +40,13 @@ PPC_FUNC(sub_821EFF40)
     }
     Log("[block] launch mode %u (manager %08X settings %08X lr %08X)%s\n", mode, ctx.r3.u32, settings, (uint32_t)ctx.lr, swap ? " -> practice (4)" : "");
     if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
-    if (swap)
+    // 5 Dec 2026: free roam launched straight through the game's own Practice (CmdGame.LaunchPractice, mode 4, lr 821A8EE0 path)
+    // counts as The Block too; the user's slot gets the story baller (NbashFreeRoamLaunch sets it before the call)
+    const bool nativePractice = settings && NbashBlockMode() && mode == 4;
+    if (swap || nativePractice)
     {
-        W32(settings + 4, 4); g_blockLaunched = true;
+        if (swap) W32(settings + 4, 4);
+        g_blockLaunched = true;
         // 5 Dec 2026: the other five players become the challengers' leaders (real players standing at their spots): the game's
         // selected-player slots (CmdPlayNow.SetSelectedHome/AwayPlayers store them at *(*(*(0x82721898)+12)+2748): home +20 +24 +28,
         // away +32 +36 +40; +20 is the user's player) are rewritten before the court loads
@@ -181,4 +185,31 @@ PPC_FUNC(sub_821CBC18)
         if (idx == 112 || idx == 113 || idx == 116 || idx == 118 || (idx >= 140 && idx <= 143) || idx == 157)
             Log("[signals] registry %d (%08X): index %u -> id %d\n", r, reg, idx, (int)before);
     }
+}
+
+// 5 Dec 2026: free roam between story moments. "nbash_freeroam" (or NbashFreeRoamRequest) from the main menu: the story court becomes
+// the default venue (what CmdPlayNow.SetDefaultVenue does), the story baller takes the user's selected-player slot (+20), and the game's
+// own Practice launch runs (_global.CmdGame.LaunchPractice - the call the court-pick screen makes). The launch hook above fills the other
+// five slots with the story's people and turns The Block on.
+//   baller: NBASH_BLOCK_BALLER or the id recorded from the story (theblock.cpp NbashBlockBaller); court: the save's story court
+extern "C" PPC_FUNC(__imp__sub_8215EB48);
+int NbashBlockSavedCourt(); int NbashBlockBaller();
+static std::atomic<bool> s_freeRoamRequest{false};
+void NbashFreeRoamRequest() { s_freeRoamRequest = true; }
+void NbashFreeRoamLaunch(PPCContext& ctx, uint8_t* base)
+{
+    if (FILE* f = fopen("nbash_freeroam", "r")) { fclose(f); DeleteFileA("nbash_freeroam"); s_freeRoamRequest = true; }
+    if (!s_freeRoamRequest.exchange(false)) return;
+    uint32_t a = R32(0x82721898), b = a ? R32(a + 12) : 0, venue = b ? R32(b + 2744) : 0, sel = b ? R32(b + 2748) : 0;
+    int idx = NbashBlockSavedCourt(); if (idx < 0) idx = 1;
+    uint32_t m = R32(0x82721844), tb = m ? R32(m + 240) : 0, courtId = 0;
+    if (tb && idx < (int)R32(tb + 16)) { PPCContext q = ctx; q.r3.u64 = tb; q.r4.u64 = uint32_t(idx); __imp__sub_8215EB48(q, base); if (q.r3.u32) courtId = R32(q.r3.u32 + 8); }
+    if (venue && courtId) W32(venue + 8, courtId);
+    int baller = NbashBlockBaller();
+    if (sel && baller > 0) W32(sel + 20, uint32_t(baller));
+    Log("[freeroam] launch: venue %d (court id %u), baller %d, user slot %d\n", idx, courtId, baller, sel ? (int)R32(sel + 20) : -1);
+    static uint32_t path = 0;
+    if (!path) { static const char p[] = "_global.CmdGame.LaunchPractice"; path = AllocSystem(sizeof p + 16, 16); memcpy(base + path, p, sizeof p); }
+    PPCContext c = ctx; c.r3.u64 = path; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0; c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+    __imp__sub_822DFB10(c, base);
 }

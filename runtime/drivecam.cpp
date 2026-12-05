@@ -622,6 +622,11 @@ PPC_FUNC(sub_820F6F48)
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
         {   // NBASH_BLOCK_STORYTEST research: every behaviour the original story match gives (layer, class, player)
             extern std::atomic<bool> g_storyTestLaunched;
+            {   // the story's user (layer 2 class 32 in a story match) is the career baller: remember his player id (character +0x68)
+                extern std::atomic<bool> g_storyTestLaunched; static uint32_t seen = 0;
+                if (g_storyTestLaunched.load() && ctx.r4.u32 == 2 && ctx.r5.u32 == 32 && Guest(ctx.r6.u32) && ctx.r6.u32 != seen && ctx.r6.u32 != g_storyControl.load())
+                { uint32_t ch = R32(ctx.r6.u32 + 0x119B0); if (Guest(ch)) { seen = ctx.r6.u32; void NbashBlockSetBaller(int); NbashBlockSetBaller((int)R32(ch + 0x68)); } }
+            }
             if (g_storyTestLaunched.load() && ctx.r6.u32 == g_storyControl.load() && ctx.r4.u32 == 2 && ctx.r5.u32 != 32)
             { static int n = 0; if (n++ < 20) Log("[story] kept player %08X on class 32 (game wanted %u)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
             if (g_storyTestLaunched.load()) { static int n = 0; if (n < 3000) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); }
@@ -652,7 +657,17 @@ PPC_FUNC(sub_820F6F48)
             // NBASH_BLOCK_KEEPCLASS=0 turns this off.
             {
                 static const bool keep = !(getenv("NBASH_BLOCK_KEEPCLASS") && *getenv("NBASH_BLOCK_KEEPCLASS") == '0');
-                if (keep && ctx.r4.u32 == 7 && (ctx.r5.u32 == 119 || ctx.r5.u32 == 124) && ctx.r6.u32 != g_user.load())
+                // the user is the one the game gives the controller class (layer 2, class 32) - set before layer 7, so he is known here
+                // (5 Dec: in the game's own Practice the user starts WITHOUT the ball and gets 124 like the others)
+                // the user: class 32 on layer 2 (matches), or the player whose character is the story baller (the game's own Practice,
+                // where the user starts as a normal player), or else the first player the game set up
+                static std::atomic<uint32_t> userPl{0}, firstPl{0};
+                if (!firstPl.load() && Guest(ctx.r6.u32)) firstPl = ctx.r6.u32;
+                if (ctx.r4.u32 == 2 && ctx.r5.u32 == 32) userPl = ctx.r6.u32;
+                if (Guest(ctx.r6.u32)) { int NbashBlockBaller(); uint32_t ch = R32(ctx.r6.u32 + 0x119B0); int b = NbashBlockBaller();
+                    if (b > 0 && Guest(ch) && (int)R32(ch + 0x68) == b) userPl = ctx.r6.u32; }
+                if (!userPl.load()) userPl = firstPl.load();
+                if (keep && ctx.r4.u32 == 7 && (ctx.r5.u32 == 119 || ctx.r5.u32 == 124) && ctx.r6.u32 != g_user.load() && ctx.r6.u32 != userPl.load())
                 {
                     // the practice court is still a practice court: note it before the class is changed (the camera / The Block
                     // switch on from seeing 124 - 5 Dec: without this The Block never started and the practice help box came back)
