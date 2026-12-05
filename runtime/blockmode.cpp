@@ -82,6 +82,14 @@ void BlockFlashCall(PPCContext& ctx, uint8_t* base)
             Log("[block] flash call %08X '%s' (args %08X %08X %08X)\n", path, s, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);
         }
     }
+    {   // research (5 Dec 2026): who shows the memory-card / profile messages ("Profiles appears to be damaged"), with what arguments
+        char s[96] = {}; if (path >= 0x82000000 && path < 0x83000000) for (int i = 0; i < 95 && base[path + i]; ++i) s[i] = (char)base[path + i];
+        if (strstr(s, "Memcard"))
+        {
+            auto str = [&](uint32_t a) { std::string t; if (a >= 0x40000000 && a < 0xC0000000) for (int i = 0; i < 80 && base[a + i] >= 32 && base[a + i] < 127; i++) t += (char)base[a + i]; return t; };
+            Log("[save] %s argc %u: r7 %08X '%s' r8 %08X '%s' (lr %08X)\n", s, ctx.r6.u32, ctx.r7.u32, str(ctx.r7.u32).c_str(), ctx.r8.u32, str(ctx.r8.u32).c_str(), (uint32_t)ctx.lr);
+        }
+    }
     if (NbashBlockMode() && g_blockLaunched.load() && path == kShowHud) { Log("[block] HUD show -> hide\n"); ctx.r3.u64 = kHideHud; }
 }
 

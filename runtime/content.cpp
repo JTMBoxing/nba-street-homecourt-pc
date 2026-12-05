@@ -274,3 +274,31 @@ IMPORT(XamUserReadProfileSettings)
     CompleteOverlapped(ov, 0, 0, 0);
     RETURN(ERROR_IO_PENDING);
 }
+
+// Research (5 Dec 2026): why does the game call the profile save "damaged"? The MC02 save container (EA) is checked by
+// sub_8230E6E0: magic, size, then CRCs computed by sub_82315108 (CRC-32, poly 0x04C11DB7, big-endian, init = ~first word).
+// Every CRC the game computes during a load is logged with its length and result, and the load's result (*r27 on return).
+static std::atomic<int> s_mcLoading{0};
+extern "C" PPC_FUNC(__imp__sub_82315108);
+PPC_FUNC(sub_82315108)
+{
+    uint32_t len = ctx.r4.u32, buf = ctx.r3.u32;
+    __imp__sub_82315108(ctx, base);
+    if (s_mcLoading.load()) { static int n = 0; if (n++ < 40) Log("[save] CRC of %u bytes at %08X = %08X\n", len, buf, ctx.r3.u32); }
+}
+extern "C" PPC_FUNC(__imp__sub_8230E6E0);
+PPC_FUNC(sub_8230E6E0)
+{
+    uint32_t status = 0; s_mcLoading++;
+    __imp__sub_8230E6E0(ctx, base);
+    s_mcLoading--;
+    Log("[save] MC02 load (sub_8230E6E0) returned %08X\n", ctx.r3.u32);
+    (void)status;
+}
+// research: who asks for each memory-card message (sub_821A09D8 = show message; its caller made the decision)
+extern "C" PPC_FUNC(__imp__sub_821A09D8);
+PPC_FUNC(sub_821A09D8)
+{
+    Log("[save] show message: r3 %08X r4 %08X r5 %08X r6 %08X (called from %08X)\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, (uint32_t)ctx.lr);
+    __imp__sub_821A09D8(ctx, base);
+}
