@@ -39,6 +39,10 @@ PPC_FUNC(sub_821EFF40)
         Log("%s\n", line);
     }
     Log("[block] launch mode %u (manager %08X settings %08X lr %08X)%s\n", mode, ctx.r3.u32, settings, (uint32_t)ctx.lr, swap ? " -> practice (4)" : "");
+    // NBASH_BLOCK_STORYROAM=1 (5 Dec 2026, user: free roam on the story mode itself, not a practice court): the original Homecourt
+    // Challenge session runs unchanged and The Block's free-roam layer is switched on inside it
+    static const bool storyRoam = [] { const char* v = getenv("NBASH_BLOCK_STORYROAM"); return v && *v == '1'; }();
+    if (storyRoam && mode == 1) { g_blockLaunched = true; Log("[block] STORY ROAM: free roam layer on inside the story session\n"); }
     if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
     // 5 Dec 2026: free roam launched straight through the game's own Practice (CmdGame.LaunchPractice, mode 4, lr 821A8EE0 path)
     // counts as The Block too; the user's slot gets the story baller (NbashFreeRoamLaunch sets it before the call)
