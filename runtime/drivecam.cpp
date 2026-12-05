@@ -471,9 +471,12 @@ namespace
         static const bool hide = !(getenv("NBASH_BLOCK_SOLO") && *getenv("NBASH_BLOCK_SOLO") == '0');
         uint32_t me = g_user.load(); if (!hide || !Guest(me)) return;
         (void)seen;
+        // never the user's own player: the first user seen on the Block court is remembered (g_user can change for a moment - 4 Dec freeze)
+        static uint32_t firstMe = 0; if (!firstMe) firstMe = me;
+        static uint32_t okMgr = 0;      // every hidden player shares one manager; anything else (e.g. fill pattern B5B5B5B5) is refused
         for (auto& a : g_players)
         {
-            uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;
+            uint32_t pl = a.load(); if (!Guest(pl) || pl == me || pl == firstMe) continue;
             bool done = false; for (int k = 0; k < g_hideN; k++) if (g_hideDone[k] == pl) done = true;
             if (done || g_hideN >= 8) continue;
             // the hide function wants the CHARACTER object (index at +100, team at +16 with its manager at +12), not this gameplay
@@ -493,12 +496,13 @@ namespace
             if (ch <= 1) continue;
             uint32_t t = R32(ch + 16); if (!Guest(t)) continue;
             uint32_t mgr = R32(t + 12), l40 = R32(t + 40), l44 = R32(t + 44), l60 = R32(t + 60), l64 = R32(t + 64), l124 = R32(t + 124);
+            if (mgr >= 0xB0000000 || (okMgr && mgr != okMgr)) { g_hideDone[g_hideN++] = pl; Log("[theblock] player %08X skipped (manager %08X)\n", pl, mgr); continue; }
             if (!Guest(mgr) || !Guest(l40) || !Guest(l44) || !Guest(l60) || !Guest(l64) || !Guest(l124))
             {
                 static int n = 0; static uint64_t lastAt = 0; if (n < 12 && NbashMs() - lastAt > 2000) { lastAt = NbashMs(); n++; Log("[theblock] not yet: player %08X team %08X manager %08X lists %08X %08X %08X %08X %08X\n", pl, t, mgr, l40, l44, l60, l64, l124); }
                 continue;
             }
-            g_hideDone[g_hideN++] = pl;
+            g_hideDone[g_hideN++] = pl; if (!okMgr) okMgr = mgr;
             PPCContext c = ctx; c.r3.u64 = ch;
             Log("[theblock] hiding player %08X (manager %08X) ...\n", pl, mgr);
             g_blockHiding = true;
@@ -995,8 +999,19 @@ PPC_FUNC(sub_82164D20)
                 hx += (mx / step - hx) * k; hz += (mz / step - hz) * k; float l = std::hypot(hx, hz); if (l > 0.001f) { hx /= l; hz /= l; }
             }
             static const float PB = Env("NBASH_BLOCK_CAM_BACK", 4.4f), PH = Env("NBASH_BLOCK_CAM_HT", 2.2f), PL = Env("NBASH_BLOCK_CAM_LOOKH", 1.3f), PA = Env("NBASH_BLOCK_CAM_AHEAD", 1.5f);
-            nex = ux - hx * PB; ney = PH; nez = uz - hz * PB;
-            lx = ux + hx * PA; ly = PL; lz = uz + hz * PA;
+            // right stick: orbit round the player (left/right) and tilt (up/down), like the 2K park.  The turn stays where you leave
+            // it while standing; walking slowly brings the camera back behind the player.
+            static float orbit = 0.0f, tilt = 0.0f;
+            { void NbashBlockGetLook(float&, float&); float lkx, lky; NbashBlockGetLook(lkx, lky);
+              static const float INV = Env("NBASH_BLOCK_CAM_INVERT", 0.0f);
+              orbit += lkx * 2.6f * dt; tilt += (INV > 0 ? lky : -lky) * 1.2f * dt;
+              if (tilt > 0.9f) tilt = 0.9f; if (tilt < -0.45f) tilt = -0.45f;
+              if (lkx == 0 && step > 0.004f && step < 1.0f) orbit -= orbit * (1.0f - std::exp(-0.9f * dt));
+              while (orbit > 3.14159265f) orbit -= 6.2831853f; while (orbit < -3.14159265f) orbit += 6.2831853f; }
+            float co = std::cos(orbit), so = std::sin(orbit), ox = hx * co - hz * so, oz = hx * so + hz * co;
+            float back = PB * (1.0f + 0.25f * std::max(0.0f, tilt));
+            nex = ux - ox * back; ney = PH + tilt * 3.0f; nez = uz - oz * back;
+            lx = ux + ox * PA; ly = PL - tilt * 0.4f; lz = uz + oz * PA;
             inbView = false;
         }
     }

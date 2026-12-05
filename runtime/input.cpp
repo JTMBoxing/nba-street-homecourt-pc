@@ -3,6 +3,7 @@
 // On Linux (test builds) NBASH_AUTOPRESS=1 taps Start/A every few seconds to move through menus.
 #include "guest.h"
 #include <vector>
+#include <cmath>
 #include <atomic>
 #include <mutex>
 #include <chrono>
@@ -73,7 +74,7 @@ namespace
         // Test aid (3 Dec 2026): NBASH_AUTONAV="20 4 S S D A D A ..." = from second 20, one press every 4 s, without needing the window in front.
         // S Start, A, B, U D L R = d-pad, . = nothing.
         // 4 Dec 2026, remote test input: a file "nbash_hold" in the game folder with "<keys> <ms>" (keys: W A S D stick,
-        // T turbo, J A-button, X B-button, U V L R d-pad up/down/left/right, G start, Y the Y button, K back) holds them for that long, then the file is deleted.
+        // T turbo, J A-button, X B-button, U V L R d-pad up/down/left/right, G start, Y the Y button, K back, O/P right stick right/left, N/M right stick up/down) holds them for that long, then the file is deleted.
         {
             static ULONGLONG until = 0, lastCheck = 0; static char keys[32] = {};
             ULONGLONG now = GetTickCount64();
@@ -95,7 +96,7 @@ namespace
                         case 'A': p.lx = -32768; break; case 'D': p.lx = 32767; break;
                         case 'T': p.rt = 255; break;    case 'J': p.buttons |= 0x1000; break; case 'X': p.buttons |= 0x2000; break;
                         case 'U': p.buttons |= 0x0001; break; case 'V': p.buttons |= 0x0002; break;
-                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break; case 'Y': p.buttons |= 0x8000; break; case 'K': p.buttons |= 0x0020; break;
+                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break; case 'Y': p.buttons |= 0x8000; break; case 'K': p.buttons |= 0x0020; break; case 'O': p.rx = 32767; break; case 'P': p.rx = -32768; break; case 'N': p.ry = 32767; break; case 'M': p.ry = -32768; break;
                     }
                 return true;
             }
@@ -116,8 +117,15 @@ namespace
                     if (v >= rights * 700LL + 800 && v < rights * 700LL + 1000) { p.buttons |= 0x1000; return true; }
                     return false;
                 }
+                // menu path (4 Dec 2026, story mode): title Start x3, autosave A, profile A, main menu Down + A (Game Modes),
+                // A (Homecourt Challenge), A (Easy) - one press every 2.5 s from second 12, then idle (the launch ends the autopilot)
+                static const char kPath[] = "SSSAAVAAA";
                 long long ms = (long long)(now - t0) - 12000;
-                if (ms >= 0 && ms % 2500 < 200) { long long k = ms / 2500; p.buttons |= (k % 3 == 2) ? 0x0010 : 0x1000; return true; }
+                if (ms >= 0 && ms % 2500 < 200)
+                {
+                    long long k = ms / 2500; if (k >= (long long)sizeof kPath - 1) return false;
+                    char c = kPath[k]; p.buttons |= c == 'S' ? 0x0010 : c == 'V' ? 0x0002 : 0x1000; return true;
+                }
             }
         }
         if (const char* nav = getenv("NBASH_AUTONAV"))
@@ -297,6 +305,17 @@ IMPORT(XamInputGetState)
     //      push up, then rotate to the left/right    -> Spinstep (stutter + spin): X held at least
     //                                                   NBASH_RS_HOLDMS ms (default 600)
     // The stick must come back near the middle before the next move. It is not passed to the game.
+    // The Block (4 Dec 2026): in the free roam the right stick is the camera (look around), except during the handles drill.
+    if (user == 0 && NbashBlockMode() && NbashPracticeOn())
+    {
+        extern bool NbashBlockRightStickIsCamera(); extern void NbashBlockLook(float x, float y);
+        if (NbashBlockRightStickIsCamera())
+        {
+            auto dz = [](int v) { float f = v / 32767.0f; float a = std::fabs(f); return a < 0.18f ? 0.0f : (f > 0 ? 1.0f : -1.0f) * (a - 0.18f) / 0.82f; };
+            NbashBlockLook(dz(p.rx), dz(p.ry)); p.rx = 0; p.ry = 0;
+        }
+        else NbashBlockLook(0, 0);
+    }
     {
         static const bool rsDribble = !NbashOriginalLayout() && !(getenv("NBASH_RSTICK") && !strcmp(getenv("NBASH_RSTICK"), "off"));   // your custom scheme is the default
         extern bool NbashInMatch();

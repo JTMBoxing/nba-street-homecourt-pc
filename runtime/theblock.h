@@ -5,7 +5,7 @@
 #include <cstdint>
 
 struct BlockRow { std::string left, right; bool dim = false; };
-struct BlockMarker { float x, y, scale; std::string name, sub; bool isNear; std::vector<float> ring; bool edge = false; };   // screen 1280x720; ring = x,y pairs (closed)
+struct BlockMarker { float x, y, scale; std::string name, sub; bool isNear; std::vector<float> ring; bool edge = false; int tint = 0; };   // tint: 0 gold station, 1 red crew, 2 boss, 3 blue recruit   // screen 1280x720; ring = x,y pairs (closed)
 struct BlockView
 {
     // always-on strip (top left) while on the court

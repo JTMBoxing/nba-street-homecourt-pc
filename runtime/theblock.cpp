@@ -63,6 +63,9 @@ namespace
         int court = 2;                // Select Playground presses of Right for the next visit (bus stop)
         bool owned[10] = {}, equip[10] = {};
         int best[4] = {};             // best drill results
+        int round = 0;                // Homecourt Challenge round on this court (0..2), then the court is done
+        int bossWins = 0;             // boss crews beaten this chapter
+        std::string beaten;           // one char per roster line of this court: '1' = crew beaten
     } S;
     std::string SavePath() { return "saves/theblock.txt"; }
     void Save()
@@ -74,6 +77,7 @@ namespace
         fprintf(f, "owned"); for (bool b : S.owned) fprintf(f, " %d", b ? 1 : 0); fprintf(f, "\n");
         fprintf(f, "equip"); for (bool b : S.equip) fprintf(f, " %d", b ? 1 : 0); fprintf(f, "\n");
         fprintf(f, "best"); for (int b : S.best) fprintf(f, " %d", b); fprintf(f, "\n");
+        fprintf(f, "round %d\nbossWins %d\nbeaten %s\n", S.round, S.bossWins, S.beaten.empty() ? "-" : S.beaten.c_str());
         fclose(f);
     }
     void Load()
@@ -85,13 +89,14 @@ namespace
             std::string k = key; int b[10] = {};
             if (k == "rating") { for (int i = 0; i < 8; i++) if (fscanf(f, "%d", &S.rating[i]) != 1) break; }
             else if (k == "owned" || k == "equip") { for (int i = 0; i < 10; i++) { if (fscanf(f, "%d", &b[i]) != 1) break; (k == "owned" ? S.owned : S.equip)[i] = b[i] != 0; } }
+            else if (k == "beaten") { char bb[600] = {}; if (fscanf(f, "%599s", bb) != 1) break; S.beaten = strcmp(bb, "-") ? bb : ""; }
             else if (k == "best") { for (int i = 0; i < 4; i++) if (fscanf(f, "%d", &S.best[i]) != 1) break; }
             else if (k == "progress") { if (fscanf(f, "%d %d %d %d %d", &S.spentThisChapter, &S.boughtThisChapter, &S.drillsThisChapter, &S.winsThisChapter, &S.tricksThisChapter) != 5) break; }
             else
             {
                 int v = 0; if (fscanf(f, "%d", &v) != 1) break;
                 if (k == "build") S.build = v; else if (k == "xp") S.xp = v; else if (k == "xpBanked") S.xpBanked = v; else if (k == "points") S.points = v;
-                else if (k == "cash") S.cash = v; else if (k == "chapter") S.chapter = v; else if (k == "step") S.step = v; else if (k == "court") S.court = v;
+                else if (k == "cash") S.cash = v; else if (k == "chapter") S.chapter = v; else if (k == "step") S.step = v; else if (k == "court") S.court = v; else if (k == "round") S.round = v; else if (k == "bossWins") S.bossWins = v;
             }
         }
         fclose(f);
@@ -113,11 +118,11 @@ namespace
         { "Nobody From Nowhere", "Pops: Every name on this block started as nobody. Coach Reggie is by the fence - show him you can shoot. Make 5 in his shooting drill.", "Finish Coach Reggie's shooting drill", 150, 100 },
         { "Know Your Game", "Pops: Lou keeps the Build Board. Pick who you are and spend what you earned. Put 3 points into your game.", "Spend 3 attribute points at the Build Board", 120, 150 },
         { "Look The Part", "Pops: Nobody respects a plain tee. Mo has threads and ice. Buy something.", "Buy an item at Mo's shop", 120, 0 },
-        { "Ace Of The Block", "Pops: Ace runs this court. He says nobody outshoots him. Beat him in a shootout.", "Beat Ace in a shootout", 250, 250 },
+        { "Next Up", "Pops: Crews are waiting on the court for somebody to run with. Walk up, take one of their challenges and win it.", "Beat a crew on the court", 250, 250 },
         { "Hands", "Pops: Big men will take it from you if your handle is soft. Show Reggie 10 moves in the handles drill.", "Finish the handles drill", 200, 150 },
         { "Finish Strong", "Pops: Shooters get respect, finishers get fear. Finish 3 at the rim in Reggie's inside drill.", "Finish the inside drill", 200, 150 },
         { "Respect", "Pops: The city's courts don't let just anybody in. Get your overall to 60.", "Reach 60 overall", 300, 300 },
-        { "Ace's Rematch", "Pops: Ace wants another shot, and this time he brought his best. Beat his harder shootout.", "Beat Ace's harder shootout", 400, 400 },
+        { "Run The Court", "Pops: Every round on this court has one crew that runs it. Clear the court and beat them.", "Beat a round's boss crew", 400, 400 },
         { "Take The Bus", "Pops: You've outgrown this block. The bus stop is open - next time you come out, it's a new court.", "Story continues on the next court", 500, 500 },
     };
     const int kChapters = int(sizeof kStory / sizeof kStory[0]);
@@ -132,7 +137,7 @@ namespace
             case 4: return S.drillsThisChapter > 0 && S.tricksThisChapter >= 10;
             case 5: return S.drillsThisChapter > 0 && S.best[1] >= 3;
             case 6: return Overall() >= 60;
-            case 7: return S.winsThisChapter > 0;
+            case 7: return S.bossWins > 0;
             default: return false;
         }
     }
@@ -142,7 +147,7 @@ namespace
         {
             const Chapter& c = kStory[S.chapter];
             GiveXp(c.xp, c.cash, (std::string("Chapter done: ") + c.title).c_str());
-            S.chapter++; S.step = 0; S.spentThisChapter = S.boughtThisChapter = S.drillsThisChapter = S.winsThisChapter = S.tricksThisChapter = 0;
+            S.chapter++; S.step = 0; S.spentThisChapter = S.boughtThisChapter = S.drillsThisChapter = S.winsThisChapter = S.tricksThisChapter = S.bossWins = 0;
             if (S.chapter == kChapters - 1) S.court = (S.court + 1) % 6;     // the bus: the next visit opens on the next court
             Save();
         }
@@ -181,6 +186,51 @@ namespace
         fclose(f);
     }
     const float kReach = 2.0f;
+    const int kParkStations = 4;     // 0..3 live in the park; the court belongs to the challengers below
+
+    // ------------------------------------------------------------------ challengers on the court (the Homecourt Challenge roster)
+    // game\mods\theblock\story_<court>.txt, made by _tools\block\blockstory.py from the installed database: "round|kind|names|title|desc|xp".
+    // The crews of the current round who are not beaten yet stand on the court ("got next", up to 5 at a time); recruits (1 on 1) with them;
+    // the round's boss crew shows up at centre court once every crew of the round is beaten.  Walk up, press Y, take the challenge.
+    struct Crew { int round; std::string kind, names, title, desc; int xp; };
+    std::vector<Crew> g_crews; std::string g_crewsFor;
+    struct Spot { float x, z; };
+    Spot kCourtSpots[5] = { { -6.5f, -3.6f }, { -6.5f, 3.6f }, { 0.0f, -4.6f }, { 6.5f, -3.6f }, { 6.5f, 3.6f } };
+    std::vector<std::pair<int, Spot>> g_onCourt;    // (roster line, spot)
+    int g_nearCrew = -1;
+    bool Beaten(int i) { return i < (int)S.beaten.size() && S.beaten[i] == '1'; }
+    void LoadCrews(const std::string& court)
+    {
+        if (court.empty() || court == g_crewsFor) return;
+        g_crewsFor = court; g_crews.clear();
+        FILE* f = fopen(("game/mods/theblock/story_" + court + ".txt").c_str(), "r");
+        if (!f) { Log("[theblock] court '%s': no challenger roster (game/mods/theblock/story_%s.txt)\n", court.c_str(), court.c_str()); return; }
+        char line[1024];
+        while (fgets(line, sizeof line, f))
+        {
+            if (line[0] == '#') continue;
+            std::string l = line; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+            std::vector<std::string> p; size_t a = 0; for (size_t b; (b = l.find('|', a)) != std::string::npos; a = b + 1) p.push_back(l.substr(a, b - a)); p.push_back(l.substr(a));
+            if (p.size() < 6) continue;
+            g_crews.push_back({ atoi(p[0].c_str()), p[1], p[2], p[3], p[4], atoi(p[5].c_str()) });
+        }
+        fclose(f);
+        if (S.beaten.size() < g_crews.size()) S.beaten.resize(g_crews.size(), '0');
+        Log("[theblock] court '%s': %zu challengers in the roster, round %d\n", court.c_str(), g_crews.size(), S.round + 1);
+    }
+    void PlaceCrews()
+    {
+        g_onCourt.clear(); int slot = 0; bool crewsLeft = false;
+        for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].round == S.round && g_crews[i].kind == "crew" && !Beaten(i)) crewsLeft = true;
+        for (int i = 0; i < (int)g_crews.size() && slot < 5; i++)
+        {
+            const Crew& c = g_crews[i]; if (c.round != S.round || Beaten(i)) continue;
+            if (c.kind == "boss") continue;
+            g_onCourt.push_back({ i, kCourtSpots[slot++] });
+        }
+        if (!crewsLeft) for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].round == S.round && g_crews[i].kind == "boss" && !Beaten(i)) g_onCourt.push_back({ i, { 0.0f, 0.0f } });
+    }
+    std::string Lead(const Crew& c) { size_t k = c.names.find(','); return k == std::string::npos ? c.names : c.names.substr(0, k); }
     // the park camera (court metres) for the station markers
     float g_cam[7] = {}; uint64_t g_camAt = 0;
     bool Project(float px, float py, float pz, float& sx, float& sy, float& depth)
@@ -201,8 +251,18 @@ namespace
     float g_ux = 0, g_uz = 0; int g_near = -1; uint64_t g_posAt = 0;
 
     // ------------------------------------------------------------------ activities (drills / shootouts)
-    enum Act { None, DrillShoot, DrillInside, DrillHandles, Shootout, ShootoutHard };
+    enum Act { None, DrillShoot, DrillInside, DrillHandles, Shootout, ShootoutHard, CrewGame };
     Act g_act = None; uint64_t g_actStart = 0; int g_actCount = 0, g_actGoal = 0, g_actSecs = 0;
+    int g_actCrew = -1, g_actMode = 0;      // CrewGame: roster line; mode 0 every basket, 1 dunks only, 2 shots only
+    void StartCrewGame(int i)
+    {
+        const Crew& c = g_crews[i]; int n = 7; const char* num = strrchr(c.title.c_str(), ' '); if (num && atoi(num + 1) > 0) n = atoi(num + 1);
+        if (c.kind == "boss") n = 15; if (c.kind == "recruit") n = 7;
+        g_actMode = c.title.rfind("Dunks", 0) == 0 ? 1 : c.title.rfind("Shots", 0) == 0 ? 2 : 0;
+        g_act = CrewGame; g_actCrew = i; g_actStart = NbashMs(); g_actCount = 0; g_actGoal = n; g_actSecs = std::min(180, 30 + 6 * n);
+        Toast(c.title + " vs " + Lead(c) + "'s crew - go!");
+        Bump();
+    }
     void StartAct(Act a)
     {
         g_act = a; g_actStart = NbashMs(); g_actCount = 0;
@@ -217,7 +277,8 @@ namespace
         }
         Bump();
     }
-    const char* ActName(Act a) { return a == DrillShoot ? "SHOOTING DRILL" : a == DrillInside ? "INSIDE DRILL" : a == DrillHandles ? "HANDLES DRILL" : a == Shootout ? "SHOOTOUT VS ACE" : "ACE'S REMATCH"; }
+    std::string g_actName;
+    const char* ActName(Act a) { if (a == CrewGame && g_actCrew >= 0) { { std::string ld = Lead(g_crews[g_actCrew]); size_t sp = ld.rfind(' '); g_actName = g_crews[g_actCrew].title + " VS " + (sp == std::string::npos ? ld : ld.substr(sp + 1)); } for (char& ch : g_actName) ch = (char)toupper((unsigned char)ch); return g_actName.c_str(); } return a == DrillShoot ? "SHOOTING DRILL" : a == DrillInside ? "INSIDE DRILL" : a == DrillHandles ? "HANDLES DRILL" : a == Shootout ? "SHOOTOUT VS ACE" : "ACE'S REMATCH"; }
     void Raise(int attr, int by)
     {
         int before = S.rating[attr]; S.rating[attr] = std::min(Cap(attr), S.rating[attr] + by);
@@ -230,12 +291,27 @@ namespace
         if (a == DrillShoot) { S.best[0] = std::max(S.best[0], g_actCount); S.drillsThisChapter++; GiveXp(80, 40, "shooting drill"); Raise(0, 1); }
         if (a == DrillInside) { S.best[1] = std::max(S.best[1], g_actCount); S.drillsThisChapter++; GiveXp(80, 40, "inside drill"); Raise(2, 1); }
         if (a == DrillHandles) { S.best[2] = std::max(S.best[2], g_actCount); S.drillsThisChapter++; S.tricksThisChapter = std::max(S.tricksThisChapter, g_actCount); GiveXp(80, 40, "handles drill"); Raise(4, 1); }
+        if (a == CrewGame && g_actCrew >= 0)
+        {
+            const Crew& c = g_crews[g_actCrew];
+            if (S.beaten.size() < g_crews.size()) S.beaten.resize(g_crews.size(), '0');
+            S.beaten[g_actCrew] = '1'; S.winsThisChapter++;
+            GiveXp(c.xp, c.xp / 2, (c.kind == "recruit" ? "recruited " + Lead(c) : "beat " + Lead(c) + "'s crew").c_str());
+            if (c.kind == "recruit") Raise(5, 1);
+            if (c.kind == "boss")
+            {
+                S.bossWins++; S.round++;
+                if (S.round > 2) { Toast("You ran this court! The bus is waiting for the next one."); S.court = (S.court + 1) % 6; }
+                else Toast("Round " + std::to_string(S.round + 1) + " - new crews on the court");
+            }
+            PlaceCrews();
+        }
         if (a == Shootout || a == ShootoutHard) { S.best[3] = std::max(S.best[3], g_actCount); S.winsThisChapter++; GiveXp(a == Shootout ? 150 : 250, a == Shootout ? 150 : 250, "beat Ace"); }
         CheckStory(); Save(); Bump();
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk };
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk;
     void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; Bump(); }
     void Close() { g_menu = Closed; Bump(); }
@@ -248,6 +324,7 @@ namespace
             case Shop: return 10;
             case Coach: return 3;
             case Challenger: return 2;
+            case CrewTalk: return 2;
             default: return 1;
         }
     }
@@ -282,6 +359,9 @@ namespace
             case Challenger:
                 if (g_sel == 0) { Close(); StartAct(S.chapter >= 7 ? ShootoutHard : Shootout); return; }
                 Close(); return;
+            case CrewTalk:
+                if (g_sel == 0 && g_station >= 0) { int i = g_station; Close(); StartCrewGame(i); return; }
+                Close(); return;
             case StoryTalk:
                 if (S.step == 0 && S.chapter < kChapters - 1) { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); }
                 Close(); return;
@@ -315,7 +395,7 @@ namespace
         }
         if (!g_toast.empty() && now - g_toastAt < 3500) v.toast = g_toast;
         if (now - g_camAt < 500 && g_menu == Closed)
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < kParkStations; i++)
             {
                 float sx, sy, d; BlockMarker m; m.isNear = i == g_near; m.name = kSt[i].place;
                 if (!Project(kSt[i].x, 2.5f, kSt[i].z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680)
@@ -333,7 +413,19 @@ namespace
                 for (int k = 0; k < 24; k++) { float a = k * 0.2618f, qx, qy, qd; if (Project(kSt[i].x + 1.3f * std::cos(a), 0.03f, kSt[i].z + 1.3f * std::sin(a), qx, qy, qd)) { m.ring.push_back(qx); m.ring.push_back(qy); } }
                 v.markers.push_back(m);
             }
-        if (g_menu == Closed && g_near >= 0 && g_act == None) v.prompt = std::string("Y   Talk to ") + kSt[g_near].npc + "  -  " + kSt[g_near].place;
+        if (now - g_camAt < 500 && g_menu == Closed && g_act == None)
+            for (auto& oc : g_onCourt)
+            {   // challengers on the court: a red star for crews, blue for 1-on-1 recruits, gold for the boss; only drawn when on screen
+                const Crew& c = g_crews[oc.first]; float sx, sy, d;
+                if (!Project(oc.second.x, 2.3f, oc.second.z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680) continue;
+                BlockMarker m; m.isNear = oc.first == g_nearCrew; m.x = sx; m.y = sy; m.scale = std::clamp(9.0f / d, 0.45f, 1.3f);
+                m.name = c.kind == "boss" ? "BOSS: " + c.title : c.title; m.sub = c.kind == "recruit" ? Lead(c) + "  -  1 on 1" : Lead(c) + "'s crew";
+                m.tint = c.kind == "boss" ? 2 : c.kind == "recruit" ? 3 : 1;
+                for (int k = 0; k < 24; k++) { float a = k * 0.2618f, qx, qy, qd; if (Project(oc.second.x + 1.1f * std::cos(a), 0.03f, oc.second.z + 1.1f * std::sin(a), qx, qy, qd)) { m.ring.push_back(qx); m.ring.push_back(qy); } }
+                v.markers.push_back(m);
+            }
+        if (g_menu == Closed && g_act == None && g_nearCrew >= 0) v.prompt = "Y   Talk to " + Lead(g_crews[g_nearCrew]) + "  -  " + g_crews[g_nearCrew].title;
+        else if (g_menu == Closed && g_near >= 0 && g_act == None) v.prompt = std::string("Y   Talk to ") + kSt[g_near].npc + "  -  " + kSt[g_near].place;
         if (g_menu == Closed) return;
         v.menu = true; v.sel = g_sel; v.rows.clear();
         auto row = [&](const std::string& l, const std::string& r, bool dim = false) { v.rows.push_back({ l, r, dim }); };
@@ -364,6 +456,17 @@ namespace
                 v.body = S.chapter >= 7 ? "Rematch. I made 8 in a minute. You need 9." : "I made 5 in a minute. Make 6 and you got my respect.";
                 row("Take the shootout", S.chapter >= 7 ? "9 makes in 60 s" : "6 makes in 60 s"); row("Not now", "");
                 v.footer = "A choose   B leave"; break;
+            case CrewTalk:
+            {
+                const Crew& c = g_crews[g_station];
+                v.title = c.kind == "boss" ? "BOSS CREW" : c.kind == "recruit" ? "1 ON 1" : "CHALLENGE"; v.speaker = Lead(c);
+                v.body = c.desc;
+                snprintf(b, sizeof b, "Round %d of 3 on this court", c.round + 1); v.body += std::string("  ") + b + ".";
+                int n = 7; const char* num = strrchr(c.title.c_str(), ' '); if (num && atoi(num + 1) > 0) n = atoi(num + 1); if (c.kind == "boss") n = 15;
+                snprintf(b, sizeof b, "+%d XP  +$%d", c.xp, c.xp / 2); row("Run it: " + c.title, b);
+                row("Not now", "");
+                v.footer = "A choose   B leave"; break;
+            }
             case StoryTalk:
             {
                 v.title = "STORY"; v.speaker = "Pops";
@@ -412,12 +515,17 @@ void NbashBlockTick(float ux, float uz)
                 int i = -1; if (fscanf(f, "%d", &i) != 1) i = -1; fclose(f); DeleteFileA("nbash_setstation");
                 if (i >= 0 && i < 5) { kSt[i].x = ux; kSt[i].z = uz; SaveStations(); Toast(std::string(kSt[i].place) + " moved here"); Log("[theblock] station %d (%s) set to %.2f %.2f\n", i, kSt[i].place, ux, uz); }
             }
+            if (FILE* f = fopen("nbash_crewhere", "r")) { fclose(f); DeleteFileA("nbash_crewhere"); kCourtSpots[0] = { ux, uz }; PlaceCrews(); Bump(); Log("[theblock] test: first court spot moved to %.2f %.2f\n", ux, uz); }
             if (FILE* f = fopen("nbash_where", "r")) { fclose(f); DeleteFileA("nbash_where"); Log("[theblock] player at court %.2f %.2f\n", ux, uz); }
         }
     }
     int nearIdx = -1; float best = kReach;
-    for (int i = 0; i < 5; i++) { float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
+    for (int i = 0; i < kParkStations; i++) { float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
     if (nearIdx != g_near) { g_near = nearIdx; Bump(); }
+    { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
+    int nc = -1; float bc = 1.8f;
+    for (auto& oc : g_onCourt) { float d = std::hypot(ux - oc.second.x, uz - oc.second.z); if (d < bc) { bc = d; nc = oc.first; } }
+    if (nc != g_nearCrew) { g_nearCrew = nc; Bump(); }
     if (g_act != None)
     {
         static int lastLeft = -1; int left = g_actSecs - int((NbashMs() - g_actStart) / 1000);
@@ -432,6 +540,17 @@ void NbashBlockMade(float bx)
     std::lock_guard lk(g_mx);
     if (!g_blockActive || g_act == None) return;
     if (g_act == DrillHandles) return;
+    if (g_act == CrewGame)
+    {   // street scoring: 1 inside the arc, 2 from outside (7.2 m); dunks-only counts finishes within 2.5 m, shots-only counts jumpers from 4 m out
+        float rx = bx > 0 ? 10.3f : -10.3f, dist = std::hypot(g_ux - rx, g_uz);
+        int pts = dist > 7.2f ? 2 : 1;
+        if (g_actMode == 1 && dist > 2.5f) { Toast("Dunks only - take it to the rim"); return; }
+        if (g_actMode == 1) pts = 1;
+        if (g_actMode == 2 && dist < 4.0f) { Toast("Shots only - pull up from outside"); return; }
+        g_actCount += pts; Bump();
+        if (g_actCount >= g_actGoal) EndAct(true);
+        return;
+    }
     if (g_act == DrillInside)
     {   // the shooter must be within 2.5 m of the rim he scored on
         float rx = bx > 0 ? 10.3f : -10.3f;
@@ -467,6 +586,7 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         return true;
     }
     if (g_act != None && (pressed & BACK)) { EndAct(false); return true; }
+    if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
     return false;
 }
@@ -494,3 +614,9 @@ void NbashNoteEnvironment(const std::string& name)
     if (a == std::string::npos || b == std::string::npos || b <= a + 13) return;
     std::lock_guard lk(g_envMx); g_env = n.substr(a + 13, b - a - 13);
 }
+
+// right stick in the free roam: camera look (drivecam reads it); the handles drill keeps the stick for dribble moves
+std::atomic<float> g_lookX{0}, g_lookY{0};
+bool NbashBlockRightStickIsCamera() { return g_act != DrillHandles; }
+void NbashBlockLook(float x, float y) { g_lookX = x; g_lookY = y; }
+void NbashBlockGetLook(float& x, float& y) { x = g_lookX.load(); y = g_lookY.load(); }

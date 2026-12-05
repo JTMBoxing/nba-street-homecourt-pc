@@ -222,7 +222,8 @@ namespace
         std::vector<std::pair<int, int>> usedTags;     // off-screen tags already placed (x0, y0): the next one goes below an overlapping one
         for (const BlockMarker& m : v.markers)
         {   // a glowing ring on the ground, a gold star floating above it and the station's name
-            const uint32_t ring = m.isNear ? goldHi : gold;
+            const uint32_t tc = m.tint == 1 ? Rgb(230, 70, 60) : m.tint == 3 ? Rgb(70, 150, 255) : m.tint == 2 ? Rgb(255, 120, 30) : gold;
+            const uint32_t ring = m.isNear ? goldHi : tc;
             for (size_t k = 0; k + 1 < m.ring.size(); k += 2)
             {
                 size_t n = (k + 2) % m.ring.size(); float x0 = m.ring[k], y0 = m.ring[k + 1], x1 = m.ring[n], y1 = m.ring[n + 1];
@@ -244,7 +245,7 @@ namespace
             if (sy - int(R) - 66 < 132) sy = 132 + int(R) + 66;      // never under the info strip
             RRect(sx - 2, sy, sx + 2, sy + int(60 * m.scale), 2, ring, 0.55f);
             Star(float(sx), float(sy), R + 4, Rgb(40, 30, 10), Rgb(40, 30, 10));
-            Star(float(sx), float(sy), R, m.isNear ? goldHi : gold, goldHi);
+            Star(float(sx), float(sy), R, m.isNear ? goldHi : tc, goldHi);
             int w = std::max(TextW(M26, m.name), TextW(S20, m.sub)) + 30;
             RRect(sx - w / 2, sy - int(R) - 66, sx + w / 2, sy - int(R) - 8, 10, ink, 0.78f);
             Text(M26, sx, sy - int(R) - 36, m.name, m.isNear ? goldHi : cream, 1);
@@ -268,7 +269,7 @@ namespace
         }
         if (v.menu)
         {
-            const int X0 = 250, X1 = 1030, Y0 = 130; int rows = int(v.rows.size()); const int Y1 = Y0 + 150 + rows * 38 + 50;
+            const int X0 = 250, X1 = 1030, Y0 = 130; int rows = int(v.rows.size()); const int Y1 = Y0 + 180 + rows * 38 + 50;
             RRect(X0 - 10, Y0 - 10, X1 + 10, Y1 + 10, 24, Rgb(8, 8, 8), 0.92f);
             RRect(X0, Y0, X1, Y1, 18, Rgb(36, 30, 26), 0.97f);
             Text(M40, X0 + 30, Y0 + 50, v.title, goldHi);
@@ -283,7 +284,7 @@ namespace
                 word.clear();
             }
             if (!line.empty()) { Text(S20, X0 + 30, y, line, cream); y += 24; }
-            y = std::max(y + 14, Y0 + 150);
+            y = std::max(y + 44, Y0 + 150);
             for (int i = 0; i < rows; i++)
             {
                 bool sel = i == v.sel;

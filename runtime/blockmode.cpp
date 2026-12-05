@@ -4,8 +4,8 @@
 // gets other calls whose settings+4 is a pointer, not a mode (seen from lr 821EE584 / 821EA274 / 821DD7A8 / 821A8264), and mode 5
 // (lr 821A0D58, the demo loop). Only the quick-match call (lr 821A8EC8, mode 2) is changed.
 //   NBASH_PRACTICE=1   a pick-up game picked in the menus starts as PRACTICE on that court instead (mode 2 -> 4).
-//   NBASH_BLOCK=1      The Block test: practice as above, the menus are walked automatically (input.cpp) and on the court the
-//                      left stick walks, turbo runs.
+//   NBASH_BLOCK=1      The Block: Game Modes -> Homecourt Challenge starts The Block (practice on the story court) instead of the
+//                      original Homecourt Challenge match; the test launcher walks the menus there automatically (input.cpp).
 #include "guest.h"
 #include <atomic>
 #include <cstdlib>
@@ -21,8 +21,16 @@ extern "C" PPC_FUNC(__imp__sub_821EFF40);
 PPC_FUNC(sub_821EFF40)
 {
     uint32_t settings = ctx.r4.u32, mode = settings ? R32(settings + 4) : 0xFFFFFFFF;
-    static const bool practice = NbashBlockMode() || [] { const char* v = getenv("NBASH_PRACTICE"); return v && *v == '1'; }();
-    const bool swap = practice && settings && mode == 2;
+    // The Block replaces the HOMECOURT CHALLENGE (story mode, launch mode 1 from Game Modes -> Homecourt Challenge); Pick Up Game (mode 2)
+    // stays a normal match.  NBASH_PRACTICE=1 (old test) still turns a pick-up game into practice.
+    static const bool pickupPractice = [] { const char* v = getenv("NBASH_PRACTICE"); return v && *v == '1'; }();
+    const bool swap = settings && ((NbashBlockMode() && mode == 1) || (pickupPractice && mode == 2));
+    if (settings && (mode == 1 || mode == 2))
+    {   // research: the launch settings (to find the court field)
+        char line[1200]; int n = snprintf(line, sizeof line, "[block] settings mode %u:", mode);
+        for (uint32_t o = 0; o < 0x100 && n < 1150; o += 4) n += snprintf(line + n, sizeof line - n, " %X=%X", o, R32(settings + o));
+        Log("%s\n", line);
+    }
     Log("[block] launch mode %u (manager %08X settings %08X lr %08X)%s\n", mode, ctx.r3.u32, settings, (uint32_t)ctx.lr, swap ? " -> practice (4)" : "");
     if (swap)
     {
