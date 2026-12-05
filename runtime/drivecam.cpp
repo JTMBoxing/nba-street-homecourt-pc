@@ -636,6 +636,17 @@ PPC_FUNC(sub_820F6F48)
                 static std::atomic<uint32_t> roamUser{0};
                 if (ctx.r4.u32 == 2 && ctx.r5.u32 == 32) roamUser = ctx.r6.u32;
                 if (NbashRoamActive() && Guest(ctx.r6.u32))
+                {   // the story baller is you even when the game gives him no controller class (alone on his team at the recruit step it
+                    // makes him the inbounder): he gets the controller class, and the camera and free roam follow him
+                    int NbashBlockBaller(); uint32_t ch = R32(ctx.r6.u32 + 0x119B0); int b = NbashBlockBaller();
+                    if (b > 0 && Guest(ch) && (int)R32(ch + 0x68) == b)
+                    {
+                        roamUser = ctx.r6.u32; g_user = ctx.r6.u32; g_userSeen = NbashMs();
+                        if (ctx.r4.u32 == 2 && ctx.r5.u32 != 32) { static int n = 0; if (n++ < 10) Log("[roam] you (%08X): class %u -> 32 (you control him)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
+                        if (ctx.r4.u32 == 7 && ctx.r5.u32 != 118) ctx.r5.u64 = 118;      // no ball carrier / inbound gameplay for you either
+                    }
+                }
+                if (NbashRoamActive() && Guest(ctx.r6.u32))
                 {   // research: what the story itself asks for in the free-roam world, before anything is changed
                     static int n = 0; uint32_t tm = R32(ctx.r6.u32 + kTeam); uint32_t ch = R32(ctx.r6.u32 + 0x119B0);
                     if (n < 400) { n++; Log("[roamcls] t=%llu layer %u class %u player %08X id %d team %X%s\n", (unsigned long long)NbashMs(), ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, Guest(ch) ? (int)R32(ch + 0x68) : -1, tm, ctx.r6.u32 == roamUser.load() ? " (you)" : ""); }

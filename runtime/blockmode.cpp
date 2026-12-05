@@ -285,6 +285,9 @@ PPC_FUNC(sub_821AB8B0)
     {   // the story wants recruits: the court comes up with them on it
         s_recPhase = 1; s_recruitRoam = true; s_roamPending = true;
         Log("[recruit] loading the court - walk up to the recruits\n");
+        // the story's "Pick two recruits" note is up over the hub: it is closed first (A), or the court loads behind it and stays black
+        NbashScriptPress("J", 200, 600);
+        { void NbashStoryPlayersReset(); NbashStoryPlayersReset(); }
         RoamQueue("@challenge:0");
     }
     else if (s_recPhase.load() == 2)
@@ -314,6 +317,9 @@ void NbashRoamHudInit()
 {
     if (!g_storySession.load()) return;
     if (s_roamPending.exchange(false)) { s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
+    // at the recruit step you are alone on your team, so the match starts with YOU inbounding - holding the ball, locked in place. The
+    // ball is let go once (the game's own shot) so you can walk; nobody plays it after that
+    { static uint64_t once = 0; if (s_roamOn.load() && s_recruitRoam.load() && NbashMs() - once > 20000) { once = NbashMs(); Log("[recruit] court up (you are inbounding)\n"); } }
 }
 static std::atomic<int> s_wantIdx{0};
 void NbashStoryRoamAccept(int hubIdx)

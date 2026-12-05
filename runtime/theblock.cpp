@@ -815,6 +815,7 @@ bool NbashBlockGetView(BlockView& v)
     std::lock_guard lk(g_mx);
     if (!g_blockActive || NbashMs() - g_posAt > 1500) return false;
     Fill(v);
+    if (NbashRoamActive()) { v.markers.clear(); v.hud = false; v.talkName.clear(); }   // 5 Dec (user): story free roam - no name tags, no info strip
     if (v.menu && v.bubble)
     {   // 4 Dec 2026: the line is spoken, not dumped: the bubble pops in (180 ms), the words come in at talking pace (about 16 characters
         // a second faster than speech so it never drags), the replies fade in when he is done. A skips to the end of the line.

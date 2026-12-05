@@ -68,6 +68,7 @@ bool NbashOriginalLayout()
     return v == 1;
 }
 #include <deque>
+uint64_t NbashMs(); extern std::atomic<uint64_t> g_roamButtonsUntil;
 #include <tuple>
 #include <string>
 // presses the game code queues (keys as in nbash_hold, held ms, then a gap of gap ms before the next)
@@ -88,7 +89,7 @@ namespace
             ULONGLONG now = GetTickCount64();
             {   // 5 Dec 2026: presses queued by the game code itself (story free roam: the hub's recruit screen is worked for you)
                 static ULONGLONG nextAt = 0; std::string k; int ms = 0, gap = 0;
-                if (now >= until && now >= nextAt && NbashScriptPop(k, ms, gap)) { snprintf(keys, sizeof keys, "%s", k.c_str()); until = now + (ULONGLONG)ms; nextAt = until + (ULONGLONG)gap; Log("[input] scripted press %s for %d ms\n", keys, ms); }
+                if (now >= until && now >= nextAt && NbashScriptPop(k, ms, gap)) { g_roamButtonsUntil = NbashMs() + ms + 100; snprintf(keys, sizeof keys, "%s", k.c_str()); until = now + (ULONGLONG)ms; nextAt = until + (ULONGLONG)gap; Log("[input] scripted press %s for %d ms\n", keys, ms); }
             }
             if (now - lastCheck > 250)
             {
@@ -96,6 +97,7 @@ namespace
                 if (FILE* f = fopen("nbash_hold", "r"))
                 {
                     char k[32] = {}; int ms = 0; int n = fscanf(f, "%31s %d", k, &ms); fclose(f); DeleteFileA("nbash_hold");
+                    if (n == 2 && ms > 0 && k[0] == '!') { memmove(k, k + 1, strlen(k)); g_roamButtonsUntil = NbashMs() + ms + 100; }   // "!keys": test press that reaches the game in free roam too
                     if (n == 2 && ms > 0) { memcpy(keys, k, sizeof keys); until = now + (ULONGLONG)ms; Log("[input] remote hold %s for %d ms\n", keys, ms); }
                 }
             }
@@ -236,6 +238,7 @@ namespace
 
 static std::atomic<uint32_t> g_lastPad1{0};
 std::atomic<uint64_t> g_lastStickAt{0};
+std::atomic<uint64_t> g_roamButtonsUntil{0};   // story free roam: buttons pass to the game until then (a scripted press of the game's own)
 uint32_t NbashPadButtons() { return g_lastPad1.load(); }
 
 uint64_t NbashMs()
@@ -320,7 +323,7 @@ IMPORT(XamInputGetState)
             if (NbashBlockMode() && ((pressed && NbashBlockInput(pressed, b)) || blockMenu || NbashBlockMenuOpen())) { p = Pad{}; b = 0; }
             // 5 Dec 2026, story free roam: no basketball - only walking (the stick), running (RT held) and talking (Y, taken above).
             // Shoot, pass, jump, steal, tricks and the bumpers never reach the game.
-            { extern bool NbashRoamActive(); if (NbashBlockMode() && NbashRoamActive()) { p.buttons &= ~(0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x0100 | 0x0200 | 0x0040 | 0x0080); p.lt = 0; } }
+            { extern bool NbashRoamActive(); extern std::atomic<uint64_t> g_roamButtonsUntil; if (NbashBlockMode() && NbashRoamActive() && NbashMs() >= g_roamButtonsUntil.load()) { p.buttons &= ~(0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x0100 | 0x0200 | 0x0040 | 0x0080); p.lt = 0; } }
         }
         bool wasOpen = NbashStatsOpen();
         if ((pressed & 0x000F) && !wasOpen && !NbashInMatch()) NbashMenuMove();   // menu probe: the menus read moves here
