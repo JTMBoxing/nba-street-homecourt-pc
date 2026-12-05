@@ -730,12 +730,17 @@ void NbashBlockTick(float ux, float uz)
     { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); Log("[theblock] chapter %d goal up: %s\n", S.chapter + 1, kStory[S.chapter].goal); }
     if (S.identity == 0 && g_menu == Closed) { Open(Intro, -1); Log("[theblock] first visit: Create a Baller / Select a Superstar\n"); }
     { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
-    int nc = -1; float bc = 1.8f;
+    int nc = -1; float bc = 2.2f;
     for (auto& oc : g_onCourt) { float d = std::hypot(ux - oc.second.x, uz - oc.second.z); if (d < bc) { bc = d; nc = oc.first; } }
     if (nc != g_nearCrew) { g_nearCrew = nc; Bump(); }
     // 5 Dec 2026 (user): conversations are never opened for you - walk up to a person and press Y to talk to him; walking off
     // ends a conversation that is open
-    if (g_menu == CrewTalk && g_station != g_nearCrew) Close();
+    // (hysteresis: you can open a talk within 2.2 m; it stays open until you are 3.5 m away - the baller's position moves a little)
+    if (g_menu == CrewTalk)
+    {
+        float d = 99; for (auto& oc : g_onCourt) if (oc.first == g_station) d = std::hypot(ux - oc.second.x, uz - oc.second.z);
+        if (d > 3.5f) Close();
+    }
     if ((g_menu == Coach || g_menu == Challenger) && g_station != g_near) Close();
     if (g_act != None)
     {
@@ -804,6 +809,15 @@ bool NbashBlockSpotOfPlayer(uint32_t id, float& x, float& z)
     std::lock_guard lk(g_mx);
     for (auto& oc : g_onCourt) if (!g_crews[oc.first].ids.empty() && g_crews[oc.first].ids[0] == id) { x = oc.second.x; z = oc.second.z; return true; }
     return false;
+}
+// 5 Dec 2026: the challengers cannot be walked anywhere on the practice court (the game holds their position), so each crew's spot
+// is wherever its leader really stands - his name, the talk tag and the conversation all go to him (drivecam.cpp reports positions)
+void NbashBlockChallengerAt(uint32_t id, float x, float z)
+{
+    std::lock_guard lk(g_mx);
+    for (auto& oc : g_onCourt)
+        if (!g_crews[oc.first].ids.empty() && g_crews[oc.first].ids[0] == id)
+        { if (std::fabs(oc.second.x - x) > 0.05f || std::fabs(oc.second.z - z) > 0.05f) { oc.second.x = x; oc.second.z = z; Bump(); } }
 }
 int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }
 // player 1's buttons (pressed this read). true = the Block used them (the game must not see them)

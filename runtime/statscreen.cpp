@@ -227,8 +227,11 @@ namespace
             float a = std::clamp((13.0f - m.dist) / 6.0f, 0.0f, 1.0f); if (a <= 0.01f) continue;
             const uint32_t tc = m.tint == 1 ? Rgb(255, 120, 100) : m.tint == 3 ? Rgb(120, 190, 255) : m.tint == 2 ? Rgb(255, 160, 60) : goldHi;
             int sx = int(m.x), sy = int(m.y);
-            if (sy - 44 < 132 && sx < 330) continue;          // would sit under the info strip (top left)
-            sy = std::max(110, sy);
+            {   // never over the info strip (top left, 24..~700 x 20..124): a name that would land on it drops just below it
+                int w = TextW(M26, Upper(m.name)) / 2 + 8;
+                if (sy - 44 < 130 && sx + w > 24 && sx - w < 700) sy = 130 + 44;
+                sy = std::max(110, sy);
+            }
             auto Outlined = [&](const Font& f, int x, int y, const std::string& t, uint32_t col, float al) {
                 for (int oy = -2; oy <= 2; oy++) for (int ox = -2; ox <= 2; ox++) if (ox || oy) Text(f, x + ox, y + oy, t, Rgb(0, 0, 0), 1, al * 0.55f);
                 Text(f, x, y, t, col, 1, al); };
@@ -240,7 +243,9 @@ namespace
         if (v.talkHint && !v.menu)
         {   // standing with somebody: a small "Y  Talk" tag under his name (no box over the whole screen, nothing opens by itself)
             const uint32_t yel = Rgb(236, 190, 40);
-            int w = TextW(S20, "Talk") + 58, x0 = int(v.tx) - w / 2, y0 = std::max(120, int(v.ty) + 22);
+            int w = TextW(S20, "Talk") + 58, x0 = int(v.tx) - w / 2, y0 = int(v.ty) + 24;
+            if (y0 < 186 && x0 + w > 24 && x0 < 700) y0 = 186;      // under his name, below the info strip
+            y0 = std::max(140, y0);
             RRect(x0, y0, x0 + w, y0 + 34, 17, Rgb(14, 13, 12), 0.80f);
             RRect(x0 + 6, y0 + 5, x0 + 30, y0 + 29, 12, yel, 1); Text(S20, x0 + 18, y0 + 7, "Y", Rgb(20, 18, 16), 1);
             Text(S20, x0 + 38, y0 + 7, "Talk", cream);

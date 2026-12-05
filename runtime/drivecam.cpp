@@ -560,7 +560,12 @@ PPC_FUNC(sub_820F6F48)
             {
                 static const bool keep = !(getenv("NBASH_BLOCK_KEEPCLASS") && *getenv("NBASH_BLOCK_KEEPCLASS") == '0');
                 if (keep && ctx.r4.u32 == 7 && (ctx.r5.u32 == 119 || ctx.r5.u32 == 124) && ctx.r6.u32 != g_user.load())
-                { static int n = 0; if (n++ < 10) Log("[theblock] player %08X: practice class %u -> 118 (stays free for his spot)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 118; }
+                {
+                    // the practice court is still a practice court: note it before the class is changed (the camera / The Block
+                    // switch on from seeing 124 - 5 Dec: without this The Block never started and the practice help box came back)
+                    if (ctx.r5.u32 == 124 && !g_practice.exchange(true)) Log("[drivecam] practice mode: the camera keeps facing the rim (no flip)\n");
+                    static int n = 0; if (n++ < 10) Log("[theblock] player %08X: practice class %u -> 118 (stays free for his spot)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 118;
+                }
             }
             static const bool noBall = getenv("NBASH_BLOCK_NOBALL") && *getenv("NBASH_BLOCK_NOBALL") == '1';
             if (noBall && ctx.r4.u32 == 7 && ctx.r5.u32 == 125) { ctx.r5.u64 = 124; Log("[block] carrier class 125 -> 124\n"); }
@@ -1235,27 +1240,15 @@ extern "C" PPC_FUNC(__imp__sub_821896D0);
 void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
 {
     BlockHidePending(ctx, base, me);
-    {   // 5 Dec 2026: the challengers go to their crew's spot and STAY there. The practice set-up lines them up on the sideline and
-        // gives each only one walk order, so anyone more than 0.8 m from his spot gets the walk order again (every 0.7 s), with the
-        // speed arguments the game itself used for him (saved from his first order in the sub_820EDBE8 hook).
-        static uint64_t last = 0; uint64_t now = NbashMs();
-        if (now - last >= 700)
+    {   // 5 Dec 2026: where each challenger really stands goes to theblock.cpp (his crew's spot follows him). Walk orders do not move
+        // anyone but the user on the practice court (tested: re-sent every 0.7 s with the game's own arguments, nobody moved).
+        void NbashBlockChallengerAt(uint32_t id, float x, float z);
+        for (auto& a : g_players)
         {
-            last = now; int slot = 0;
-            for (auto& a : g_players)
-            {
-                uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;
-                int sl = slot++; if (sl >= 5 || !g_npcOrderHave[sl]) continue;
-                uint32_t cid = CachedChallengerId(pl); float sx, sz; if (!cid || !NbashBlockSpotOfPlayer(cid, sx, sz)) continue;
-                float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8); uint32_t court = CourtOf(pl);
-                if (!Convert(ctx, base, court, true, px, py, pz)) continue;
-                if (std::hypot(px - sx, pz - sz) < 0.8f) continue;
-                float wx = sx, wy = 0, wz = sz; if (!Convert(ctx, base, court, false, wx, wy, wz)) continue;
-                PPCContext c = ctx; c.r3.u64 = pl; c.r4.u64 = pl; c.f1.f64 = wx; c.f2.f64 = wz; c.f3.f64 = g_npcF3[sl]; c.f4.f64 = g_npcF4[sl];
-                c.r5.u64 = g_npcR5[sl]; c.r6.u64 = g_npcR6[sl]; c.r7.u64 = g_npcR7[sl];
-                static int n = 0; if (n < 15) { n++; Log("[theblock] challenger %u at court %.1f %.1f -> walk to his spot %.1f %.1f\n", cid, px, pz, sx, sz); }
-                __imp__sub_820EDBE8(c, base);
-            }
+            uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;
+            uint32_t cid = CachedChallengerId(pl); if (!cid) continue;
+            float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8);
+            if (Convert(ctx, base, CourtOf(pl), true, px, py, pz)) NbashBlockChallengerAt(cid, px, pz);
         }
     }
     static uint32_t hidden[8] = {}; static int nHidden = 0;
