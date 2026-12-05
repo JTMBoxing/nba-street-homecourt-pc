@@ -12,6 +12,8 @@
 //                     of a computer player (sub_820EDBE8(player, player, x, z)) is kept in the half they defend.
 //  NBASH_DRIVECAM=log  only writes what it sees to nbash_log.txt ([drivecam] lines).
 #include "guest.h"
+#include <map>
+#include <mutex>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -54,6 +56,9 @@ static std::atomic<uint64_t> g_trickMs{0}; static const char* g_trickName = "";
 // ms since the last right-stick SIGNATURE dribble flick (gameplay.cpp: the ball-pin hooks), -1 if the last gesture was something else
 int NbashSigDribbleMs() { uint64_t t = g_trickMs.load(); if (!t || strncmp(g_trickName, "signature", 9)) return -1; uint64_t n = NbashMs(); return n >= t && n - t < 5000 ? int(n - t) : -1; }
 int NbashAnyTrickMs(const char** name) { uint64_t t = g_trickMs.load(); if (!t) return -1; if (name) *name = g_trickName; uint64_t n = NbashMs(); return n >= t && n - t < 5000 ? int(n - t) : -1; }
+// story free roam: each person's pose at his spot (pl -> 1 leaning back on the fence, 0 standing), set where he is placed
+static std::mutex g_roamPoseMx; static std::map<uint32_t, int> g_roamPose; static std::map<uint32_t, int> g_roamPoseAge;   // passes since the pose was given
+
 namespace render { extern std::atomic<int> g_shotBurstFrames; }
 void NbashTrickMark(const char* name)
 {
@@ -777,6 +782,7 @@ PPC_FUNC(sub_82164D20)
     if (!Guest(u)) return;
     float ux, uy, uz;
     if (!CourtPos(ctx, base, u, ux, uy, uz)) return;
+    const float meX = ux, meZ = uz;   // the user himself (free roam: the camera always follows him, never the ball)
     { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); void NbashBlockTick(float, float);
       if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive()))
       {
@@ -1196,6 +1202,9 @@ PPC_FUNC(sub_82164D20)
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
         if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive()))
         {
+            // (5 Dec, user: the player must be the focus, not the ball) - in story free roam the loose ball, the inbound and the made-basket
+            // views never take the camera: it stays on you
+            if (NbashRoamActive()) { ux = meX; uz = meZ; }
             static float hx = 1.0f, hz = 0.0f, px = ux, pz = uz; static bool init = false;
             if (!init) { init = true; px = ux; pz = uz; hx = ux > 0 ? 1.0f : -1.0f; hz = 0.0f; }
             float mx = ux - px, mz = uz - pz, step = std::hypot(mx, mz); px = ux; pz = uz;
@@ -1490,11 +1499,17 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     uint32_t ch = R32(pl + 0x119B0); uint32_t id = Guest(ch) ? R32(ch + 0x68) : pl >> 4;
                     // (tested 5 Dec: standing easy and arms folded play on every player; the two lean poses did not take on all of them,
                     //  so they are kept for when they do: NBASH_ROAM_LEANS=1)
-                    static const bool leans = getenv("NBASH_ROAM_LEANS") && *getenv("NBASH_ROAM_LEANS") == '1';
-                    int pick = leans ? int((id * 2654435761u) >> 30) & 3 : 0;   // (5 Dec, user: no sitting where there is nothing to sit on - everyone stands easy)
-                    for (int k = 0; k < 4; k++) NbashTableSignal(t, kPose[k], k == pick ? 1.0f : 0.0f);
+                    // (5 Dec, research: the story's own recruit scene has SigSIM_CreateBaller_Idle + SigSIM_Idle + SigSIM_Relaxed on every
+                    //  recruit, and SigSIM_Crowd_LeanBack on top for the one leaning on the fence - the lean needs the idle with it)
+                    // The idle only picks its pose when it starts, so for the first passes after a person gets his pose the idles are off
+                    // (tested 5 Dec: then the lean plays)
+                    (void)id; int pose = 0, age = 99;
+                    { std::lock_guard lk(g_roamPoseMx); auto it = g_roamPose.find(pl); if (it != g_roamPose.end()) { pose = it->second; age = g_roamPoseAge[pl]++; } }
+                    const float on = age < 12 ? 0.0f : 1.0f;
+                    NbashTableSignal(t, kPose[0], on); NbashTableSignal(t, kPose[1], 0.0f); NbashTableSignal(t, kPose[2], pose == 1 ? 1.0f : 0.0f); NbashTableSignal(t, kPose[3], 0.0f);
+                    NbashTableSignal(t, "SigSIM_Idle", on);
                     NbashTableSignal(t, "SigSIM_CarryBall", 0.0f); NbashTableSignal(t, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(t, "SigSIM_PracticeMode", 0.0f);
-                    NbashTableSignal(t, "SigSIM_Relaxed", 1.0f);
+                    NbashTableSignal(t, "SigSIM_Relaxed", on);
                 }
                 static int logged = 0; if (logNow && logged < 60) { logged++; char tag[48]; snprintf(tag, sizeof tag, "player %08X", pl); NbashTableSignalsLog(t, tag); }
             }
@@ -1553,7 +1568,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
             // courtside spots of the court's own crowd data (just outside the lines, 2.5 m apart), facing the court. Placed by writing every
             // copy of his position (the practice-era placement, see below), again whenever he drifts more than 1.5 m off his spot.
-            bool NbashBlockSideSpot(int, float&, float&);
+            bool NbashBlockSideSpot(int, float&, float&, int&);
             std::vector<StoryPl> list; { std::lock_guard lk(g_storyMx); list = g_storyPl; }
             std::sort(list.begin(), list.end(), [&](const StoryPl& a2, const StoryPl& b2) { return (R32(a2.pl + kTeam) == 0) > (R32(b2.pl + kTeam) == 0); });
             int slot = 0;
@@ -1562,7 +1577,11 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
                 uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
                 { bool NbashRecruitStandIn(uint32_t); if (NbashRecruitStandIn(R32(ch + 0x68))) continue; }
-                float hx, hz; if (!NbashBlockSideSpot(slot++, hx, hz)) break;
+                float hx, hz; int pose = 0; if (!NbashBlockSideSpot(slot++, hx, hz, pose)) break;
+                { std::lock_guard lk(g_roamPoseMx); auto it = g_roamPose.find(pl); if (it == g_roamPose.end() || it->second != pose) { g_roamPose[pl] = pose; g_roamPoseAge[pl] = 0; } }
+                // facing the court, every pass (5 Dec: the heading at +0x74 points the other way round from the walking direction's
+                // atan2 - the story's own fence leaner at the left baseline has 270, facing the court)
+                { float deg0 = std::atan2(hx, hz) * 57.29578f; if (deg0 < 0) deg0 += 360.0f; uint32_t u0; memcpy(&u0, &deg0, 4); W32(ch + 0x74, u0); }
                 uint32_t court = CourtOf(R32(pl + kTeam) ? pl : me);
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), cx = px, cy = py, cz = pz;
                 if (!Convert(ctx, base, court, true, cx, cy, cz) || std::hypot(cx - hx, cz - hz) < 1.5f) continue;
@@ -1579,7 +1598,6 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
                 for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(pl + k);
                 // facing the middle of the court (heading in degrees at character +0x74)
-                float deg = std::atan2(-hx, -hz) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u2; memcpy(&u2, &deg, 4); W32(ch + 0x74, u2);
                 static int n = 0; if (n++ < 30) Log("[roam] player %u to the court's edge %.1f %.1f (was %.1f %.1f)\n", R32(ch + 0x68), hx, hz, cx, cz);
             }
             {   // research: where your body really is (character +A0) against the gameplay position, on nbash_where
@@ -1597,6 +1615,9 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
                 uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
                 uint32_t id = R32(ch + 0x68); if (id > 100000) continue;
+                // (5 Dec, research: on the recruit court the players who are not in the match - team 0, the story's recruit-scene people
+                //  left in memory - are not drawn: talking to them would be talking to nobody)
+                { bool NbashRecruitRoam(); if (NbashRecruitRoam() && R32(pl + kTeam) == 0) continue; }
                 { bool NbashRecruitStandIn(uint32_t); if (NbashRecruitStandIn(id)) continue; }
                 uint32_t team = R32(pl + kTeam); int rel = team == myTeam ? 2 : team == 0 ? 0 : 1;
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), rx = px, rz = pz;

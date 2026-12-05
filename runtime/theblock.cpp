@@ -313,14 +313,15 @@ namespace
     // game/mods/theblock/crowd_<court>.txt in world coordinates by _tools\block\blockspots.py). drivecam.cpp converts them to the court
     // frame with the game's own conversion; the courtside ones (0.3 - 1.8 m outside the lines, at least 4 m apart, facing the court as
     // the data says) become the crews' home spots - the 6th, if there is one, is the boss's.
-    std::vector<float> g_crowdWorld; std::string g_crowdFor; bool g_crowdPending = false; float g_crowdHead[6] = {}; Spot g_bossSpot{ 0.0f, 0.0f }; int g_nSpots = 5;
+    std::vector<float> g_crowdWorld; std::vector<int> g_crowdKind; std::string g_crowdFor; bool g_crowdPending = false; float g_crowdHead[6] = {}; Spot g_bossSpot{ 0.0f, 0.0f }; int g_nSpots = 5;
     void LoadCrowd(const std::string& court)
     {
         if (court == g_crowdFor) return;
-        g_crowdFor = court; g_crowdWorld.clear(); g_crowdPending = false;
+        g_crowdFor = court; g_crowdWorld.clear(); g_crowdKind.clear(); g_crowdPending = false;
         std::string path = "game/mods/theblock/crowd_" + court + ".txt"; FILE* f = fopen(path.c_str(), "r"); if (!f) return;
-        char line[128]; float x, z, h;
-        while (fgets(line, sizeof line, f)) if (line[0] != '#' && sscanf(line, "%f %f %f", &x, &z, &h) == 3) { g_crowdWorld.push_back(x); g_crowdWorld.push_back(z); g_crowdWorld.push_back(h); }
+        char line[128]; float x, z, h; int kind;
+        while (fgets(line, sizeof line, f)) if (line[0] != '#') { int n = sscanf(line, "%f %f %f %d", &x, &z, &h, &kind); if (n < 3) continue; if (n < 4) kind = 8;
+            g_crowdWorld.push_back(x); g_crowdWorld.push_back(z); g_crowdWorld.push_back(h); g_crowdKind.push_back(kind); }
         fclose(f); g_crowdPending = !g_crowdWorld.empty();
         Log("[theblock] %s: %zu crowd spots from %s\n", court.c_str(), g_crowdWorld.size() / 3, path.c_str());
     }
@@ -1012,8 +1013,8 @@ void NbashBlockDumpImage(uint8_t* base)
     if (FILE* f = fopen("capture/image.bin", "wb")) { fwrite(base + 0x82000000u, 1, 0x800000, f); fclose(f); Log("[theblock] program image written to capture/image.bin\n"); }
 }
 bool NbashBlockCrowdPending(std::vector<float>& world) { std::lock_guard lk(g_mx); if (!g_crowdPending) return false; world = g_crowdWorld; return true; }
-static std::vector<std::array<float, 3>> g_side;     // courtside spots (court x, z, heading)
-bool NbashBlockSideSpot(int i, float& x, float& z) { std::lock_guard lk(g_mx); if (i < 0 || i >= (int)g_side.size()) return false; x = g_side[i][0]; z = g_side[i][1]; return true; }
+static std::vector<std::array<float, 4>> g_side;     // courtside spots (court x, z, heading, pose: 1 = leaning back on the fence, 0 = standing)
+bool NbashBlockSideSpot(int i, float& x, float& z, int& pose) { std::lock_guard lk(g_mx); if (i < 0 || i >= (int)g_side.size()) return false; x = g_side[i][0]; z = g_side[i][1]; pose = (int)g_side[i][3]; return true; }
 void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, heading per spot (same order as the world list)
 {
     std::lock_guard lk(g_mx); g_crowdPending = false;
@@ -1028,19 +1029,33 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         g_side.clear();
         // (5 Dec, user: someone under the basket still looked like he was on the court) - only the sidelines, 1 to 3.5 m off the line
         // and not past the baselines; never behind a basket
-        std::vector<Cand> side;
+        // (5 Dec, user: the story has some of them leaning against the fence, in different positions) - research on the story's own
+        // recruit scene (the hub, "chars" scan): its five recruits stand on the crowd data's kind-2 spots, and the one on the kind-2 spot
+        // behind a baseline leans back against the end fence (SigSIM_Crowd_LeanBack). So: kind-2 spots along the court first (standing),
+        // kind-2 spots behind the baselines (leaning back on the fence), then the other courtside spots (standing). Kind 1 is outside
+        // the fence (not drawn) and kind 3 a seat - neither is used.
+        std::vector<Cand> recruitSpot, lean, side;
         for (size_t i = 0; i + 2 < c.size(); i += 3)
-        { float x = c[i], z = c[i + 1], off = std::fabs(z) - 7.355f; if (off > 1.0f && off < 3.5f && std::fabs(x) < 10.5f) side.push_back({ off, x, z, c[i + 2] }); }
+        {
+            float x = c[i], z = c[i + 1], off = std::fabs(z) - 7.355f; int kind = i / 3 < g_crowdKind.size() ? g_crowdKind[i / 3] : 8;
+            if (kind == 2 && std::fabs(x) > 11.33f && std::fabs(x) < 14.5f && std::fabs(z) < 9.0f) lean.push_back({ std::fabs(x) - 11.33f, x, z, c[i + 2] });
+            else if (std::fabs(x) >= 11.0f || off <= 0.5f) continue;
+            else if (kind == 2 && off < 4.0f) recruitSpot.push_back({ off, x, z, c[i + 2] });
+            else if (kind != 1 && kind != 3 && off > 1.0f && off < 3.5f && std::fabs(x) < 10.5f) side.push_back({ off, x, z, c[i + 2] });
+        }
         std::sort(side.begin(), side.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
-        for (auto& k : side) { bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 1.8f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h }); if (g_side.size() == 12) break; }
+        auto add = [&](const std::vector<Cand>& v, float pose, size_t upTo) { for (auto& k : v) { if (g_side.size() >= upTo) break; bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 1.8f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h, pose }); } };
+        // (the fence spots first: the people who are not in the match take the first spots, and only they hold a pose - the match's
+        //  own players are moved by the game)
+        add(lean, 1.0f, 2); add(recruitSpot, 0.0f, 7); add(side, 0.0f, 12);
         // not enough of the crowd's own spots on the sidelines: the rest just off the sidelines (1.4 m), 2 m apart, near side first
         for (int i = 0; g_side.size() < 12 && i < 20; i++)
         {
             float x = -8.0f + (i % 10) * 1.8f, z = (i < 10 ? 1.0f : -1.0f) * (7.355f + 1.4f); bool ok = true;
             for (auto& q : g_side) if (std::hypot(x - q[0], z - q[1]) < 1.8f) ok = false;
-            if (ok) g_side.push_back({ x, z, 0.0f });
+            if (ok) g_side.push_back({ x, z, 0.0f, 0.0f });
         }
-        Log("[theblock] %zu courtside spots for the people around the court\n", g_side.size());
+        { int nl = 0; for (auto& q : g_side) if (q[3] > 0.5f) nl++; Log("[theblock] %zu courtside spots for the people around the court (%d against the fence)\n", g_side.size(), nl); }
     }
     std::vector<Cand> pick;
     for (auto& k : cand) { bool ok = true; for (auto& p : pick) if (std::hypot(k.x - p.x, k.z - p.z) < 4.0f) ok = false; if (ok) pick.push_back(k); if (pick.size() == 6) break; }

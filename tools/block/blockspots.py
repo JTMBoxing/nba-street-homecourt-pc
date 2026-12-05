@@ -42,7 +42,9 @@ if __name__ == '__main__':
         fs = big_files(os.path.join(env, court, 'environment.big'), ['crowdlocator.bin'])
         d = fs.get('crowdlocator.bin', b''); n = 0
         with open(os.path.join(out, 'crowd_%s.txt' % court), 'w', newline='\r\n') as f:
-            f.write("# crowd spots of %s in world coordinates (x z heading) - made by _tools\\block\\blockspots.py from the court's crowdlocator.bin\n" % court)
+            f.write("# crowd spots of %s in world coordinates (x z heading type) - made by _tools\\block\\blockspots.py from the court's crowdlocator.bin\n" % court)
+            f.write("# type = the record's first word: the kind of spot (1 = leaning back against the fence, as the story's own recruits do; 3 = a seat; 8 = standing)\n")
             for i in range(len(d) // 56):
-                fl = struct.unpack('>14f', d[i*56:i*56+56]); f.write('%.3f %.3f %.1f\n' % (fl[2], fl[4], fl[7])); n += 1
+                kind = struct.unpack('>I', d[i*56:i*56+4])[0]
+                fl = struct.unpack('>14f', d[i*56:i*56+56]); f.write('%.3f %.3f %.1f %d\n' % (fl[2], fl[4], fl[7], kind)); n += 1
         print(court, n, 'spots')

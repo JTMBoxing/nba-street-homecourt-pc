@@ -650,6 +650,14 @@ float NbashTableSignal(uint32_t table, const char* name, float value)
     if (value == value) { uint32_t nv; memcpy(&nv, &value, 4); *(uint32_t*)(g_base + inst + 4) = __builtin_bswap32(nv); }
     return f;
 }
+// research: a signal's key by name, and a table's signal instance for a key (blockmode.cpp's signal scan)
+uint32_t NbashSignalKey(const char* name)
+{
+    std::lock_guard lk(g_lock);
+    auto k = g_allKeys.find(name); if (k != g_allKeys.end()) return k->second;
+    auto k2 = g_keysByName.find(name); return k2 != g_keysByName.end() ? k2->second : 0;
+}
+uint32_t NbashFindSignalInst(uint32_t table, uint32_t key) { return FindSignal(table, key); }
 // every known signal of a table that is not zero (and, once, every SigSIM_ name the game knows)
 void NbashTableSignalsLog(uint32_t table, const char* tag)
 {

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <set>
 #include <windows.h>
 uint64_t NbashMs();
 void Log(const char* fmt, ...);
@@ -319,7 +320,9 @@ PPC_FUNC(sub_821AB8B0)
         s_recPhase = 7; BlackOn(30000); Log("[recruit] Team Details closed - on to free roam\n"); return;   // (the pump closes the message)
     }
     static uint64_t lastAt = 0; uint64_t now = NbashMs(); if (now - lastAt < 2000) return; lastAt = now;
-    static const bool recruitRoam = !(getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '0');   // walk-up recruiting (0 = the game's menu)
+    static const bool recruitRoamEnv = !(getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '0');   // walk-up recruiting (0 = the game's menu)
+    // research: a file "nbash_recruitmenu" in the game folder = the game's own recruit menu this time (to compare with the original)
+    const bool recruitRoam = recruitRoamEnv && GetFileAttributesA("nbash_recruitmenu") == INVALID_FILE_ATTRIBUTES;
     if (recruitRoam && s_recPhase.load() == 0 && !list.empty())
     {   // the story wants recruits: the court comes up with them on it
         s_recPhase = 1; s_recruitRoam = true; s_roamPending = true; { std::lock_guard lk(s_recMx); s_candidates = list; }
@@ -574,6 +577,60 @@ void NbashMemGrep(uint8_t* base)
     char want[128] = {}; if (!fgets(want, sizeof want, f)) want[0] = 0; fclose(f); DeleteFileA("nbash_memgrep");
     size_t n = strlen(want); while (n && (want[n - 1] == '\n' || want[n - 1] == '\r')) want[--n] = 0;
     if (!n) return;
+    if (!strcmp(want, "chars"))
+    {   // research: every character object (+68 a database id 900..1100, +350 a sub-object, +A0 a position) with its position, heading
+        // and pose signals (table = *(*(*(ch+350)+o)+18), o searched) - where the story's own scenes stand their people
+        uint32_t NbashSignalKey(const char*); uint32_t NbashFindSignalInst(uint32_t, uint32_t);
+        const uint32_t kLean = NbashSignalKey("SigSIM_Crowd_LeanBack"), kLeft = NbashSignalKey("SigSIM_Crowd_LeanLeft"), kSit = NbashSignalKey("SigSIM_Crowd_Sitting"), kCh = NbashSignalKey("SigSIM_Challenge");
+        auto sig = [&](uint32_t t, uint32_t k) -> float { uint32_t q = k ? NbashFindSignalInst(t, k) : 0; if (q < 0x40000000 || q >= 0xC0000000) return -1; uint32_t v = R32(q + 4); float f; memcpy(&f, &v, 4); return f; };
+        int n = 0;
+        for (uint64_t a = 0x40000000; a < 0xC0000000 && n < 200; )
+        {
+            MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+            uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+            if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && re - rb > 0x400)
+                for (uint64_t c = (std::max(rb, a) + 15) & ~15ull; c + 0x400 <= re && n < 200; c += 16)
+                {
+                    uint32_t id = R32((uint32_t)c + 0x68); if (id < 900 || id > 1100) continue;
+                    uint32_t q = R32((uint32_t)c + 0x350); if (q < 0x40000000 || q >= 0xC0000000 || (q & 3)) continue;
+                    float x, y, z, h; uint32_t w; w = R32((uint32_t)c + 0xA0); memcpy(&x, &w, 4); w = R32((uint32_t)c + 0xA4); memcpy(&y, &w, 4); w = R32((uint32_t)c + 0xA8); memcpy(&z, &w, 4); w = R32((uint32_t)c + 0x74); memcpy(&h, &w, 4);
+                    if (!(std::fabs(x) < 300 && std::fabs(z) < 300 && std::fabs(y) < 20) || std::fabs(x) + std::fabs(z) < 0.5f) continue;
+                    uint32_t tbl = 0; for (uint32_t o = 0; o < 0x400 && !tbl; o += 4) { uint32_t q2 = R32(q + o); if (q2 >= 0x40000000 && q2 < 0xC0000000 && !(q2 & 3)) { uint32_t t = R32(q2 + 0x18); if (t >= 0x40000000 && t < 0xC0000000 && sig(t, kLean) >= 0) tbl = t; } }
+                    n++; Log("[chars] %08X id %u at %.2f %.2f %.2f heading %.0f | table %08X lean back %g lean left %g sitting %g challenge %g\n", (uint32_t)c, id, x, y, z, h, tbl,
+                        tbl ? sig(tbl, kLean) : -1, tbl ? sig(tbl, kLeft) : -1, tbl ? sig(tbl, kSit) : -1, tbl ? sig(tbl, kCh) : -1);
+                }
+            a = re;
+        }
+        Log("[chars] %d character objects\n", n); return;
+    }
+    if (!strncmp(want, "sig:", 4))
+    {   // "sig:<signal name>": every character signal table holding that signal with a value that is not 0 (each table's signals logged)
+        uint32_t NbashSignalKey(const char*); uint32_t NbashFindSignalInst(uint32_t, uint32_t); void NbashTableSignalsLog(uint32_t, const char*);
+        uint32_t key = NbashSignalKey(want + 4); if (!key) { Log("[sigscan] %s: unknown signal\n", want + 4); return; }
+        uint32_t b = (key & 0x7FFFFFFF) % 305, be = __builtin_bswap32(key); int found = 0, tables = 0; std::set<uint32_t> seen;
+        for (uint64_t a = 0x40000000; a < 0xC0000000 && tables < 200; )
+        {
+            MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+            uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+            if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                for (uint64_t p2 = (std::max(rb, a) + 3) & ~3ull; p2 + 4 <= re; p2 += 4)
+                    if (*(uint32_t*)(base + p2) == be)
+                        for (uint32_t i = 0; i < 8; i++)
+                        {
+                            uint64_t t = p2 - 1240 - b * 64 - i * 8; if (t < 0x40000000 || seen.count((uint32_t)t)) continue;
+                            if (NbashFindSignalInst((uint32_t)t, key) == 0) continue;
+                            uint32_t inst = NbashFindSignalInst((uint32_t)t, key); if (inst < 0x40000000 || inst >= 0xC0000000) continue;
+                            seen.insert((uint32_t)t); tables++;
+                            uint32_t v = R32(inst + 4); float f; memcpy(&f, &v, 4);
+                            static const uint32_t kIdle = NbashSignalKey("SigSIM_Idle"), kRel = NbashSignalKey("SigSIM_Relaxed");
+                            auto okInst = [&](uint32_t k) { uint32_t q = k ? NbashFindSignalInst((uint32_t)t, k) : 0; return q >= 0x40000000 && q < 0xC0000000; };
+                            if (!okInst(kIdle) || !okInst(kRel)) continue;   // a real character table has the common signals too
+                            if (std::fabs(f) >= 0.5f && std::fabs(f) < 1000.0f) { found++; char tag[64]; snprintf(tag, sizeof tag, "%s=%g", want + 4, f); NbashTableSignalsLog((uint32_t)t, tag); }
+                        }
+            a = re;
+        }
+        Log("[sigscan] %s: %d tables, %d with it set\n", want + 4, tables, found); return;
+    }
     if (!strncmp(want, "0x", 2))
     {   // "0xADDR": every aligned big-endian word holding that value (who points at this object), with the 16 words before it
         uint32_t v = (uint32_t)strtoul(want + 2, nullptr, 16), be = __builtin_bswap32(v); int hits2 = 0;
