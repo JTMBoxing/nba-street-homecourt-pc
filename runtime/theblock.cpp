@@ -29,6 +29,7 @@
 #include <windows.h>
 void Log(const char* fmt, ...);
 uint64_t NbashMs();
+std::string GameRoot();   // kernel.cpp
 bool NbashBlockMode();
 
 namespace
@@ -66,6 +67,10 @@ namespace
         int round = 0;                // Homecourt Challenge round on this court (0..2), then the court is done
         int bossWins = 0;             // boss crews beaten this chapter
         std::string beaten;           // one char per roster line of this court: '1' = crew beaten
+        int identity = 0;             // 0 = not chosen yet (the first screen asks), 1 = created baller, 2 = NBA superstar
+        std::string star;             // superstar's name (identity 2)
+        int capOv[8] = {};            // superstar potential per attribute (identity 2)
+        uint32_t jumper = 0;          // character hash whose jump shot your player uses (0 = the game's standard jumper)
     } S;
     std::string SavePath() { return "saves/theblock.txt"; }
     void Save()
@@ -78,6 +83,9 @@ namespace
         fprintf(f, "equip"); for (bool b : S.equip) fprintf(f, " %d", b ? 1 : 0); fprintf(f, "\n");
         fprintf(f, "best"); for (int b : S.best) fprintf(f, " %d", b); fprintf(f, "\n");
         fprintf(f, "round %d\nbossWins %d\nbeaten %s\n", S.round, S.bossWins, S.beaten.empty() ? "-" : S.beaten.c_str());
+        fprintf(f, "identity %d\njumper %08x\n", S.identity, S.jumper);
+        { std::string st = S.star; for (char& c : st) if (c == ' ') c = '_'; fprintf(f, "star %s\n", st.empty() ? "-" : st.c_str()); }
+        fprintf(f, "capov"); for (int c : S.capOv) fprintf(f, " %d", c); fprintf(f, "\n");
         fclose(f);
     }
     void Load()
@@ -89,6 +97,9 @@ namespace
             std::string k = key; int b[10] = {};
             if (k == "rating") { for (int i = 0; i < 8; i++) if (fscanf(f, "%d", &S.rating[i]) != 1) break; }
             else if (k == "owned" || k == "equip") { for (int i = 0; i < 10; i++) { if (fscanf(f, "%d", &b[i]) != 1) break; (k == "owned" ? S.owned : S.equip)[i] = b[i] != 0; } }
+            else if (k == "star") { char bb[96] = {}; if (fscanf(f, "%95s", bb) != 1) break; S.star = strcmp(bb, "-") ? bb : ""; for (char& c : S.star) if (c == '_') c = ' '; }
+            else if (k == "jumper") { unsigned j = 0; if (fscanf(f, "%x", &j) != 1) break; S.jumper = j; }
+            else if (k == "capov") { for (int i = 0; i < 8; i++) if (fscanf(f, "%d", &S.capOv[i]) != 1) break; }
             else if (k == "beaten") { char bb[600] = {}; if (fscanf(f, "%599s", bb) != 1) break; S.beaten = strcmp(bb, "-") ? bb : ""; }
             else if (k == "best") { for (int i = 0; i < 4; i++) if (fscanf(f, "%d", &S.best[i]) != 1) break; }
             else if (k == "progress") { if (fscanf(f, "%d %d %d %d %d", &S.spentThisChapter, &S.boughtThisChapter, &S.drillsThisChapter, &S.winsThisChapter, &S.tricksThisChapter) != 5) break; }
@@ -96,15 +107,72 @@ namespace
             {
                 int v = 0; if (fscanf(f, "%d", &v) != 1) break;
                 if (k == "build") S.build = v; else if (k == "xp") S.xp = v; else if (k == "xpBanked") S.xpBanked = v; else if (k == "points") S.points = v;
-                else if (k == "cash") S.cash = v; else if (k == "chapter") S.chapter = v; else if (k == "step") S.step = v; else if (k == "court") S.court = v; else if (k == "round") S.round = v; else if (k == "bossWins") S.bossWins = v;
+                else if (k == "cash") S.cash = v; else if (k == "chapter") S.chapter = v; else if (k == "step") S.step = v; else if (k == "court") S.court = v; else if (k == "round") S.round = v; else if (k == "identity") S.identity = v; else if (k == "bossWins") S.bossWins = v;
             }
         }
         fclose(f);
         Log("[theblock] loaded: build %d, chapter %d step %d, xp %d, points %d, cash %d\n", S.build, S.chapter, S.step, S.xp, S.points, S.cash);
     }
     int Overall() { int s = 0; for (int r : S.rating) s += r; return (s + 4) / 8; }
-    int Potential() { if (S.build < 0) return 0; int s = 0; for (int c : kBuilds[S.build].cap) s += c; return (s + 4) / 8; }
-    int Cap(int a) { return S.build < 0 ? 60 : kBuilds[S.build].cap[a]; }
+    int Cap(int a) { if (S.identity == 2 && S.capOv[a] > 0) return S.capOv[a]; return S.build < 0 ? 60 : kBuilds[S.build].cap[a]; }
+    int Potential() { if (S.build < 0 && S.identity != 2) return 0; int s = 0; for (int a = 0; a < 8; a++) s += Cap(a); return (s + 4) / 8; }
+    std::string WhoAmI() { return S.identity == 2 ? S.star : S.build < 0 ? std::string("No build yet") : std::string(kBuilds[S.build].name); }
+
+    // ------------------------------------------------------------------ NBA superstars (Select a Superstar): every player on an NBA roster
+    struct Star { std::string name, team; int rating[8]; int ovr; uint32_t hash = 0; };
+    std::vector<Star> g_stars;
+    struct Jumper { uint32_t hash; std::string name; };
+    std::vector<Jumper> g_jumpers;
+    std::string JumperName() { for (auto& j : g_jumpers) if (j.hash == S.jumper) return j.name; return S.jumper ? "custom" : "Standard jumper"; }
+    void LoadStars()
+    {
+        if (!g_stars.empty()) return;
+        auto rd = [](const std::string& p) { std::vector<uint8_t> d; if (FILE* f = fopen(p.c_str(), "rb")) { fseek(f, 0, SEEK_END); d.resize(size_t(ftell(f))); fseek(f, 0, SEEK_SET); if (fread(d.data(), 1, d.size(), f) != d.size()) d.clear(); fclose(f); } return d; };
+        auto be = [](const uint8_t* q) { return uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3]; };
+        auto str = [](const uint8_t* q, size_t n) { std::string t; for (size_t i = 0; i < n && q[i]; i++) t += char(q[i]); while (!t.empty() && !isalpha((unsigned char)t[0])) t.erase(0, 1); return t; };
+        std::string db = GameRoot() + "/data/database/";
+        auto ps = rd(db + "playerstats.bin"), ts = rd(db + "teams.bin");
+        for (size_t r = 0; r + 128 <= ts.size(); r += 128)
+        {
+            const uint8_t* q = &ts[r]; std::string city = str(q + 36, 32), name; for (int c = 0; c < 32 && q[4 + c]; c++) name += char(q[4 + c]);
+            if (city.empty() || city[0] == '~' || name.find("All-Star") != std::string::npos || city == "Home" || city == "Away") continue;
+            for (int k = 0; k < 6; k++)
+            {
+                uint32_t pid = be(q + 68 + 4 * k); if (!pid) continue;
+                for (size_t i = 0; i + 288 <= ps.size(); i += 288)
+                {
+                    if (be(&ps[i]) != pid) continue;
+                    Star st; st.name = str(&ps[i] + 40, 32) + " " + str(&ps[i] + 8, 32); st.team = name; int sum = 0;
+                    for (int a = 0; a < 8; a++) { st.rating[a] = int(be(&ps[i] + 188 + 4 * a)); sum += st.rating[a]; }
+                    st.hash = be(&ps[i] + 4);
+                    st.ovr = (sum + 4) / 8;
+                    bool dup = false; for (auto& o : g_stars) if (o.name == st.name) dup = true;
+                    if (!dup && st.ovr > 0 && st.ovr <= 100) g_stars.push_back(st);
+                    break;
+                }
+            }
+        }
+        // jump shots: every signature jumper installed in game\mods\shots (<character hash>_shot_reg_peak.ebo), named from playerstats (+4 = hash)
+        {
+            WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA((GameRoot() + "/mods/shots/????????_shot_reg_peak.ebo").c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                do
+                {
+                    uint32_t hsh = (uint32_t)strtoul(std::string(fd.cFileName, 8).c_str(), nullptr, 16); std::string nm;
+                    for (size_t i = 0; i + 288 <= ps.size(); i += 288) if (be(&ps[i] + 4) == hsh) { nm = str(&ps[i] + 40, 32) + " " + str(&ps[i] + 8, 32); break; }
+                    if (nm.empty()) { char hb[16]; snprintf(hb, sizeof hb, "%08X", hsh); nm = hb; }
+                    g_jumpers.push_back({ hsh, nm });
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
+            std::sort(g_jumpers.begin(), g_jumpers.end(), [](const Jumper& a, const Jumper& b) { return a.name < b.name; });
+            g_jumpers.insert(g_jumpers.begin(), { 0u, std::string("Standard jumper") });
+            Log("[theblock] %zu jump shots to pick from\n", g_jumpers.size());
+        }
+        std::sort(g_stars.begin(), g_stars.end(), [](const Star& a, const Star& b) { return a.ovr != b.ovr ? a.ovr > b.ovr : a.name < b.name; });
+        Log("[theblock] %zu NBA superstars to pick from\n", g_stars.size());
+    }
     int Cost(int a) { int r = S.rating[a]; return r < 60 ? 1 : r < 75 ? 2 : r < 85 ? 3 : 4; }     // points per +1, rising like 2K's badge-tier costs
     int Unbanked() { return S.xp - S.xpBanked; }
 
@@ -311,7 +379,7 @@ namespace
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick };
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk;
     void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; Bump(); }
     void Close() { g_menu = Closed; Bump(); }
@@ -320,11 +388,14 @@ namespace
         switch (g_menu)
         {
             case BuildPick: return 4;
-            case BuildBoard: return 9;          // 8 attributes + cash in XP
+            case BuildBoard: return 10;         // 8 attributes + cash in XP + jumpshot
             case Shop: return 10;
             case Coach: return 3;
             case Challenger: return 2;
             case CrewTalk: return 2;
+            case Intro: return 2;
+            case StarPick: return std::max(1, (int)g_stars.size());
+            case JumpPick: return std::max(1, (int)g_jumpers.size());
             default: return 1;
         }
     }
@@ -334,12 +405,13 @@ namespace
         {
             case BuildPick:
             {
-                S.build = g_sel; for (int i = 0; i < 8; i++) S.rating[i] = kBuilds[g_sel].start[i];
+                S.build = g_sel; S.identity = 1; S.star.clear(); for (int i = 0; i < 8; i++) { S.rating[i] = kBuilds[g_sel].start[i]; S.capOv[i] = 0; }
                 S.points += 10; Save(); Toast(std::string("You are a ") + kBuilds[g_sel].name + ". 10 attribute points to start.");
-                Open(BuildBoard, 0); return;
+                LoadStars(); Open(JumpPick, 1); return;      // next screen: the jumpshot (then the Build Board)
             }
             case BuildBoard:
             {
+                if (g_sel == 9) { LoadStars(); Open(JumpPick, 0); for (int i = 0; i < (int)g_jumpers.size(); i++) if (g_jumpers[i].hash == S.jumper) g_sel = i; return; }
                 if (g_sel == 8) { int n = Unbanked() / 100; if (n <= 0) { Toast("Earn 100 XP for every attribute point."); return; } S.points += n; S.xpBanked += n * 100; Save(); Toast("+" + std::to_string(n) + " attribute points"); return; }
                 int a = g_sel, c = Cost(a);
                 if (S.rating[a] >= Cap(a)) { Toast(std::string(kAttr[a]) + " is at your potential (" + std::to_string(Cap(a)) + ")"); return; }
@@ -359,6 +431,25 @@ namespace
             case Challenger:
                 if (g_sel == 0) { Close(); StartAct(S.chapter >= 7 ? ShootoutHard : Shootout); return; }
                 Close(); return;
+            case Intro:
+                if (g_sel == 0) { Open(BuildPick, 0); return; }
+                LoadStars(); Open(StarPick, -1); return;
+            case StarPick:
+            {
+                if (g_stars.empty()) { Toast("No player database found"); return; }
+                const Star& st = g_stars[std::clamp(g_sel, 0, (int)g_stars.size() - 1)];
+                S.identity = 2; S.star = st.name; S.build = -1;
+                for (int a = 0; a < 8; a++) { S.rating[a] = std::clamp(st.rating[a], 1, 99); S.capOv[a] = std::min(99, S.rating[a] + 10); }
+                S.points += 5; S.jumper = 0; for (auto& j : g_jumpers) if (j.hash == st.hash) S.jumper = st.hash;      // his own jumper when there is one
+                Save(); Toast("You are " + st.name + ". 5 attribute points to start.");
+                Open(BuildBoard, 0); return;
+            }
+            case JumpPick:
+            {
+                if (!g_jumpers.empty()) S.jumper = g_jumpers[std::clamp(g_sel, 0, (int)g_jumpers.size() - 1)].hash;
+                Save(); Toast("Jumpshot: " + JumperName());
+                Open(BuildBoard, 0); return;
+            }
             case CrewTalk:
                 if (g_sel == 0 && g_station >= 0) { int i = g_station; Close(); StartCrewGame(i); return; }
                 Close(); return;
@@ -372,7 +463,7 @@ namespace
     {
         switch (st)
         {
-            case 0: Open(S.build < 0 ? BuildPick : BuildBoard, 0); break;
+            case 0: Open(S.identity == 0 ? Intro : BuildBoard, 0); break;
             case 1: Open(Shop, 1); break;
             case 2: Open(Coach, 2); break;
             case 3: CheckStory(); Open(StoryTalk, 3); break;
@@ -385,7 +476,7 @@ namespace
         v.hud = true;
         v.hudTitle = "THE BLOCK";
         char b[200];
-        snprintf(b, sizeof b, "%s  OVR %d  POT %d  |  XP %d  |  $%d  |  %d pts", S.build < 0 ? "No build yet" : kBuilds[S.build].name, Overall(), Potential(), S.xp, S.cash, S.points);
+        snprintf(b, sizeof b, "%s  OVR %d  POT %d  |  XP %d  |  $%d  |  %d pts", WhoAmI().c_str(), Overall(), Potential(), S.xp, S.cash, S.points);
         v.hudLine1 = b;
         if (S.chapter < kChapters) { snprintf(b, sizeof b, "Ch.%d %s: %s", S.chapter + 1, kStory[S.chapter].title, S.step == 0 ? "talk to Pops" : kStory[S.chapter].goal); v.hudLine2 = b; }
         if (g_act != None)
@@ -437,9 +528,10 @@ namespace
                 v.footer = "A choose   B leave"; break;
             case BuildBoard:
                 v.title = "BUILD BOARD"; v.speaker = "Old Man Lou";
-                snprintf(b, sizeof b, "%s  -  overall %d, potential %d.  %d attribute points.  %d XP waiting.", kBuilds[S.build].name, Overall(), Potential(), S.points, Unbanked()); v.body = b;
+                snprintf(b, sizeof b, "%s  -  overall %d, potential %d.  %d attribute points.  %d XP waiting.", WhoAmI().c_str(), Overall(), Potential(), S.points, Unbanked()); v.body = b;
                 for (int a = 0; a < 8; a++) { snprintf(b, sizeof b, "%d / %d   (+1 = %d pt)", S.rating[a], Cap(a), Cost(a)); row(kAttr[a], b, S.rating[a] >= Cap(a)); }
                 snprintf(b, sizeof b, "%d points", Unbanked() / 100); row("Cash in XP (100 XP = 1 point)", b, Unbanked() < 100);
+                row("Jumpshot", JumperName());
                 v.footer = "A spend / cash in   B leave"; break;
             case Shop:
                 v.title = "THE SHOP"; v.speaker = "Mo Threads"; snprintf(b, sizeof b, "Fresh gear for the block. You have $%d.", S.cash); v.body = b;
@@ -456,6 +548,30 @@ namespace
                 v.body = S.chapter >= 7 ? "Rematch. I made 8 in a minute. You need 9." : "I made 5 in a minute. Make 6 and you got my respect.";
                 row("Take the shootout", S.chapter >= 7 ? "9 makes in 60 s" : "6 makes in 60 s"); row("Not now", "");
                 v.footer = "A choose   B leave"; break;
+            case Intro:
+                v.title = "THE BLOCK"; v.speaker = "Pops";
+                v.body = "Every name on this block started somewhere. Who are you going to be? Make your own baller from scratch, or step in as an NBA superstar and take him higher than he has ever been.";
+                row("Create a Baller", "pick a build, spend your points");
+                row("Select a Superstar", "start as an NBA star, grow past his ratings");
+                v.footer = "A choose"; break;
+            case StarPick:
+            {
+                v.title = "SELECT A SUPERSTAR"; v.speaker = "Pops";
+                v.body = "You keep his ratings. His potential is 10 more on every attribute (up to 99).";
+                int n = (int)g_stars.size(), first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
+                for (int i = first; i < std::min(n, first + 8); i++) { snprintf(b, sizeof b, "%s   OVR %d", g_stars[i].team.c_str(), g_stars[i].ovr); row(g_stars[i].name, b); }
+                v.sel = g_sel - first;
+                snprintf(b, sizeof b, "%d of %d   A choose   B back", g_sel + 1, n); v.footer = b; break;
+            }
+            case JumpPick:
+            {
+                v.title = "PICK A JUMPSHOT"; v.speaker = "Coach Reggie";
+                v.body = "Every shooter has a signature. Pick the jumper your player shoots with - you can change it any time at the Build Board.";
+                int n = (int)g_jumpers.size(), first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
+                for (int i = first; i < std::min(n, first + 8); i++) row(g_jumpers[i].name, g_jumpers[i].hash == S.jumper ? "CURRENT" : (g_jumpers[i].hash ? "signature jumper" : "the game's own"));
+                v.sel = g_sel - first;
+                snprintf(b, sizeof b, "%d of %d   A choose   B back", g_sel + 1, n); v.footer = b; break;
+            }
             case CrewTalk:
             {
                 const Crew& c = g_crews[g_station];
@@ -522,6 +638,7 @@ void NbashBlockTick(float ux, float uz)
     int nearIdx = -1; float best = kReach;
     for (int i = 0; i < kParkStations; i++) { float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
     if (nearIdx != g_near) { g_near = nearIdx; Bump(); }
+    if (S.identity == 0 && g_menu == Closed) { Open(Intro, -1); Log("[theblock] first visit: Create a Baller / Select a Superstar\n"); }
     { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
     int nc = -1; float bc = 1.8f;
     for (auto& oc : g_onCourt) { float d = std::hypot(ux - oc.second.x, uz - oc.second.z); if (d < bc) { bc = d; nc = oc.first; } }
@@ -582,7 +699,14 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         if (pressed & UP) { g_sel = (g_sel + n - 1) % n; Bump(); }
         if (pressed & DOWN) { g_sel = (g_sel + 1) % n; Bump(); }
         if (pressed & A) Activate();
-        if (pressed & (B | BACK)) Close();
+        if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0004)) { g_sel = std::max(0, g_sel - 8); Bump(); }       // left / right: a page of 8
+        if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0008)) { g_sel = std::min(n - 1, g_sel + 8); Bump(); }
+        if (pressed & (B | BACK))
+        {   // the first choice has to be made: from the build list / superstar list B goes back to it, the choice screen itself stays
+            if (S.identity == 0 && (g_menu == StarPick || g_menu == BuildPick)) Open(Intro, -1);
+            else if (g_menu == JumpPick) Open(BuildBoard, 0);
+            else if (g_menu != Intro) Close();
+        }
         return true;
     }
     if (g_act != None && (pressed & BACK)) { EndAct(false); return true; }
@@ -620,3 +744,6 @@ std::atomic<float> g_lookX{0}, g_lookY{0};
 bool NbashBlockRightStickIsCamera() { return g_act != DrillHandles; }
 void NbashBlockLook(float x, float y) { g_lookX = x; g_lookY = y; }
 void NbashBlockGetLook(float& x, float& y) { x = g_lookX.load(); y = g_lookY.load(); }
+
+// shotswap.cpp: on the Block court your player shoots with the jumper picked at the Build Board (0 = his own / the standard one)
+uint32_t NbashBlockJumper() { return g_blockActive ? S.jumper : 0; }

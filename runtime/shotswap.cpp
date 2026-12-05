@@ -413,7 +413,9 @@ void NbashShotSwapTick()
     // The speed always belongs to whoever holds the ball NOW (written at once, also back to 100% for a player without an entry), so one
     // player's slow shot can never carry over to the next ball handler.  Only the clip exchange below waits half a second.
     {
-        holder = HashOf(pl); g_holderHash = holder; float sp = SpeedOf(holder), fs = FadeOf(holder);
+        holder = HashOf(pl);
+        { extern uint32_t NbashBlockJumper(); uint32_t bj = NbashBlockJumper(); if (bj) holder = bj; }   // The Block: the jumpshot you picked (only you are on that court)
+        g_holderHash = holder; float sp = SpeedOf(holder), fs = FadeOf(holder);
         static float curTag = 16.0f; float tg = MarkerOf(holder);
         if (tg != curTag) { WriteMarker(tg); curTag = tg; static int m2 = 0; if (m2++ < 40) Log("[shots] ball handler %08X: release marker %.0f\n", pl, tg); }
         if (g_ratePhase || sp != curRate || fs != curFade) { WriteRates(sp, fs); curFade = fs; static int m = 0; if (sp != curRate && m++ < 40) Log("[shots] ball handler %08X: standing-shot sequences at %.0f%% speed\n", pl, sp * 100); curRate = sp; g_ratePhase = 0; }

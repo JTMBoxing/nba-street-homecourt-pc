@@ -119,6 +119,14 @@ namespace
                 }
                 // menu path (4 Dec 2026, story mode): title Start x3, autosave A, profile A, main menu Down + A (Game Modes),
                 // A (Homecourt Challenge), A (Easy) - one press every 2.5 s from second 12, then idle (the launch ends the autopilot)
+                // NBASH_PRACTICE=1 (test only): the old route through Pick Up Game (A, A, Start ... until the launch), which has players
+                static const bool viaPickup = getenv("NBASH_PRACTICE") && *getenv("NBASH_PRACTICE") == '1';
+                if (viaPickup)
+                {
+                    long long m2 = (long long)(now - t0) - 12000;
+                    if (m2 >= 0 && m2 % 2500 < 200) { long long k = m2 / 2500; p.buttons |= (k % 3 == 2) ? 0x0010 : 0x1000; return true; }
+                    return false;
+                }
                 static const char kPath[] = "SSSAAVAAA";
                 long long ms = (long long)(now - t0) - 12000;
                 if (ms >= 0 && ms % 2500 < 200)

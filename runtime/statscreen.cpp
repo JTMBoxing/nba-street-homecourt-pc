@@ -288,7 +288,7 @@ namespace
             for (int i = 0; i < rows; i++)
             {
                 bool sel = i == v.sel;
-                if (sel) RRect(X0 + 16, y - 27, X1 - 16, y + 9, 8, gold, 0.9f);
+                if (sel) RRect(X0 + 16, y - 6, X1 - 16, y + 30, 8, gold, 0.9f);   // the text is drawn from its top at y
                 uint32_t c = sel ? ink : v.rows[i].dim ? dim : cream;
                 Text(M26, X0 + 30, y, v.rows[i].left, c);
                 Text(S20, X1 - 30, y - 2, v.rows[i].right, sel ? ink : v.rows[i].dim ? dim : gold, 2);
