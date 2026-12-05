@@ -245,46 +245,73 @@ static std::atomic<bool> s_roamOn{false}, s_roamPending{false}, s_wantMatch{fals
 static std::atomic<uint64_t> s_hubCallAt{0};
 static std::string s_roamQueued; static std::mutex s_roamMx;
 bool NbashRoamActive() { return s_roamOn.load(); }
-static void RoamQueue(const char* path) { std::lock_guard lk(s_roamMx); s_roamQueued = path; }
+static std::string s_lastCall;   // the last call the pump made
+static void RoamQueue(const std::string& path) { std::lock_guard lk(s_roamMx); s_roamQueued = path; }
 void NbashRoamHudInit()
 {
     if (!g_storySession.load()) return;
     if (s_roamPending.exchange(false)) { s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
 }
-void NbashStoryRoamAccept()
+static std::atomic<int> s_wantIdx{0};
+void NbashStoryRoamAccept(int hubIdx)
 {
     if (!s_roamOn.load()) return;
-    s_roamOn = false; g_blockLaunched = false; s_wantMatch = true;
-    Log("[roam] challenge accepted - back to the story for the real match\n");
+    s_roamOn = false; g_blockLaunched = false; s_wantMatch = true; s_wantIdx = hubIdx < 0 ? 0 : hubIdx;
+    Log("[roam] challenge %d accepted - back to the story for the real match\n", s_wantIdx.load());
     RoamQueue("_global.CmdGame.QuitMatch");
+}
+// the hub's challenge ids: GetChallengeList asks sub_821DF6C8(list, ids out, count out) for them
+static bool s_inChallengeList = false;
+extern "C" PPC_FUNC(__imp__sub_821DF6C8);
+PPC_FUNC(sub_821DF6C8)
+{
+    uint32_t idsAt = ctx.r4.u32, cntAt = ctx.r5.u32;
+    __imp__sub_821DF6C8(ctx, base);
+    if (!s_inChallengeList) return;
+    int n = (int)PPC_LOAD_U32(cntAt); if (n < 0 || n > 64) return;
+    int ids[64]; std::string l; for (int i = 0; i < n; i++) { ids[i] = (int)PPC_LOAD_U32(idsAt + 4 * i); l += " " + std::to_string(ids[i]); }
+    void NbashBlockSetHubList(const int*, int); NbashBlockSetHubList(ids, n);
+    Log("[roam] hub challenge list (%d):%s\n", n, l.c_str());
 }
 // CmdPlayground.GetChallengeList (sub_821AB450): the Playground hub is building its challenge list
 extern "C" PPC_FUNC(__imp__sub_821AB450);
 PPC_FUNC(sub_821AB450)
 {
-    __imp__sub_821AB450(ctx, base);
+    s_inChallengeList = true; __imp__sub_821AB450(ctx, base); s_inChallengeList = false;
     if (!g_storySession.load()) return;
-    uint64_t now = NbashMs(); if (now - s_hubCallAt.load() < 4000) return; s_hubCallAt = now;
+    uint64_t now = NbashMs(); if (now - s_hubCallAt.load() < 2000) return; s_hubCallAt = now;   // (it lists twice in a row)
+    { void NbashStoryPlayersReset(); NbashStoryPlayersReset(); }   // the next world brings its own players
     if (s_roamOn.exchange(false)) { g_blockLaunched = false; }
     if (s_wantMatch.exchange(false)) { s_inMatch = true; Log("[roam] hub: starting the real match\n"); }
-    else { s_inMatch = false; s_roamPending = true; Log("[roam] hub: loading the court for free roam\n"); }
-    RoamQueue("@challenge");
+    else { s_inMatch = false; s_roamPending = true; s_wantIdx = 0; Log("[roam] hub: loading the court for free roam\n"); }
+    RoamQueue("@challenge:" + std::to_string(s_wantIdx.load()));
 }
 // runs on the pad poll (XamInputGetState): queued story calls, 1.5 s after they were queued so the hub has finished building
 void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
     static uint64_t queuedAt = 0; static std::string last;
     std::string q; { std::lock_guard lk(s_roamMx); q = s_roamQueued; }
-    if (q.empty()) { queuedAt = 0; return; }
+    if (q.empty())
+    {   // (retry kept but off: a call made while Team Details is up is ignored, and the hub lists again once it closes)
+        static uint64_t calledAt = 0; static int tries = 0;
+        if (s_roamPending.load() && s_lastCall.rfind("@challenge:", 0) == 0)
+        {
+            uint64_t t = NbashMs(); if (!calledAt) calledAt = t;
+            if (t - calledAt > 8000 && tries < 0) { tries++; calledAt = 0; Log("[roam] the court did not come up - asking the hub again (%d)\n", tries); std::lock_guard lk(s_roamMx); s_roamQueued = s_lastCall; }
+        }
+        else { calledAt = 0; tries = 0; }
+        queuedAt = 0; return;
+    }
     uint64_t now = NbashMs(); if (!queuedAt || q != last) { queuedAt = now; last = q; return; }
     if (now - queuedAt < 1500) return;
-    { std::lock_guard lk(s_roamMx); s_roamQueued.clear(); }
-    std::string path = q == "@challenge" ? "_global.playgroundmenu.mThis.ChallengeAccepted" : q;
+    { std::lock_guard lk(s_roamMx); s_roamQueued.clear(); } s_lastCall = q;
+    bool chal = q.rfind("@challenge:", 0) == 0; std::string idx = chal ? q.substr(11) : "";
+    std::string path = chal ? "_global.playgroundmenu.mThis.ChallengeAccepted" : q;
     static uint32_t buf = 0; if (!buf) buf = AllocSystem(256, 16);
     memset(base + buf, 0, 256); memcpy(base + buf, path.c_str(), path.size() + 1);
     PPCContext c = ctx; c.r3.u64 = buf; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0; c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
-    if (q == "@challenge") { memcpy(base + buf + 128, "0", 2); c.r6.u64 = 1; c.r7.u64 = buf + 128; }
-    Log("[roam] calling %s%s\n", path.c_str(), q == "@challenge" ? "(0)" : "");
+    if (chal) { memcpy(base + buf + 128, idx.c_str(), idx.size() + 1); c.r6.u64 = 1; c.r7.u64 = buf + 128; }
+    Log("[roam] calling %s%s\n", path.c_str(), chal ? ("(" + idx + ")").c_str() : "");
     __imp__sub_822DFB10(c, base);
 }
 

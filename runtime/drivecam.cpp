@@ -550,6 +550,7 @@ extern "C" PPC_FUNC(__imp__sub_820F6F48);
 // layer; NbashStoryDump (called from the pad poll, which runs in menus and the hub too) logs their positions and classes every 4 s
 struct StoryPl { uint32_t pl; uint32_t cls[8] = {}; uint32_t table = 0; };
 static std::mutex g_storyMx; static std::vector<StoryPl> g_storyPl;
+void NbashStoryPlayersReset() { std::lock_guard lk(g_storyMx); g_storyPl.clear(); }   // a new match world (blockmode.cpp)
 static std::atomic<uint32_t> g_storyControl{0};      // research: this player keeps the user's controller class on layer 2
 void NbashStoryDump(PPCContext& ctx, uint8_t* base)
 {
@@ -609,10 +610,13 @@ void NbashStoryDump(PPCContext& ctx, uint8_t* base)
     extern std::atomic<bool> g_storyTestLaunched; if (!g_storyTestLaunched.load()) return;
     static uint64_t last = 0; uint64_t now = NbashMs(); if (now - last < 4000) return; last = now;
     std::lock_guard lk(g_storyMx); if (g_storyPl.empty()) return;
-    char line[1600]; int n = snprintf(line, sizeof line, "[story] players:");
+    char line[2400]; int n = snprintf(line, sizeof line, "[story] players:");
     for (auto& q : g_storyPl)
-        n += snprintf(line + n, sizeof line - n, " | %08X team %X at %.1f %.1f %.1f cls %u/%u/%u/%u/%u", q.pl, R32(q.pl + kTeam), RF(q.pl + kPos), RF(q.pl + kPos + 4), RF(q.pl + kPos + 8),
+    {
+        uint32_t ch = R32(q.pl + 0x119B0); int pid = Guest(ch) ? (int)R32(ch + 0x68) : -1;
+        n += snprintf(line + n, sizeof line - n, " | %08X id %d team %X at %.1f %.1f %.1f cls %u/%u/%u/%u/%u", q.pl, pid, R32(q.pl + kTeam), RF(q.pl + kPos), RF(q.pl + kPos + 4), RF(q.pl + kPos + 8),
                       q.cls[2], q.cls[3], q.cls[4], q.cls[5], q.cls[7]);
+    }
     Log("%s\n", line);
 }
 PPC_FUNC(sub_820F6F48)
@@ -639,7 +643,8 @@ PPC_FUNC(sub_820F6F48)
             }
             if (g_storyTestLaunched.load() && ctx.r6.u32 == g_storyControl.load() && ctx.r4.u32 == 2 && ctx.r5.u32 != 32)
             { static int n = 0; if (n++ < 20) Log("[story] kept player %08X on class 32 (game wanted %u)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
-            if (g_storyTestLaunched.load()) { static int n = 0; if (n < 3000) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); }
+            extern std::atomic<bool> g_storySession;
+            if (g_storyTestLaunched.load() || g_storySession.load()) { static int n = 0; if (n < 3000 && g_storyTestLaunched.load()) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); }
                 if (Guest(ctx.r6.u32)) { std::lock_guard lk(g_storyMx); bool have = false; for (auto& q : g_storyPl) if (q.pl == ctx.r6.u32) { have = true; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; q.table = ctx.r3.u32; }
                     if (!have && g_storyPl.size() < 16) { StoryPl q{ ctx.r6.u32 }; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; q.table = ctx.r3.u32; g_storyPl.push_back(q); } } }
         }
@@ -1385,6 +1390,26 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
     {   // 5 Dec 2026: where each challenger really stands goes to theblock.cpp (his crew's spot follows him). Walk orders do not move
         // anyone but the user on the practice court (tested: re-sent every 0.7 s with the game's own arguments, nobody moved).
         void NbashBlockChallengerAt(uint32_t id, float x, float z);
+        if (NbashRoamActive())
+        {   // story free roam: every player on the court with his database id and who he is to you
+            void NbashBlockPersonAt(uint32_t id, int rel, float x, float z);
+            std::vector<StoryPl> list; { std::lock_guard lk(g_storyMx); list = g_storyPl; }
+            uint32_t myTeam = R32(me + kTeam);
+            for (auto& q : list)
+            {
+                uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
+                uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
+                uint32_t id = R32(ch + 0x68); if (id > 100000) continue;
+                uint32_t team = R32(pl + kTeam); int rel = team == myTeam ? 2 : team == 0 ? 0 : 1;
+                float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), rx = px, rz = pz;
+                // (the ballers hanging around have no team: the court is found through yours)
+                bool ok = Convert(ctx, base, CourtOf(team ? pl : me), true, px, py, pz);
+                static uint32_t logged[16]; static int nl = 0; bool seen = false; for (int i = 0; i < nl; i++) if (logged[i] == id) seen = true;
+                if (!seen && nl < 16) { logged[nl++] = id; Log("[roam] player %u team %X raw %.1f %.1f -> court %s %.1f %.1f\n", id, team, rx, rz, ok ? "ok" : "FAILED", px, pz); }
+                if (ok) NbashBlockPersonAt(id, rel, px, pz);
+            }
+        }
+        else
         for (auto& a : g_players)
         {
             uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;

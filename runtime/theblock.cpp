@@ -24,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <map>
 #include <algorithm>
 #include "theblock.h"
 #ifndef NOMINMAX
@@ -32,7 +33,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <windows.h>
-bool NbashRoamActive(); void NbashStoryRoamAccept();   // blockmode.cpp: story free roam
+bool NbashRoamActive(); void NbashStoryRoamAccept(int hubIdx);   // blockmode.cpp: story free roam
 void Log(const char* fmt, ...);
 uint64_t NbashMs();
 std::string GameRoot();   // kernel.cpp
@@ -272,7 +273,7 @@ namespace
     // game\mods\theblock\story_<court>.txt, made by _tools\block\blockstory.py from the installed database: "round|kind|names|title|desc|xp".
     // The crews of the current round who are not beaten yet stand on the court ("got next", up to 5 at a time); recruits (1 on 1) with them;
     // the round's boss crew shows up at centre court once every crew of the round is beaten.  Walk up, press Y, take the challenge.
-    struct Crew { int round; std::string kind, names, title, desc; int xp; std::vector<uint32_t> ids; };   // ids: the players (database ids), lead first
+    struct Crew { int round; std::string kind, names, title, desc; int xp; std::vector<uint32_t> ids; int hubIdx = -1; int chId = 0; uint32_t speaker = 0; };   // hubIdx: place in the story hub's challenge list (story free roam)   // ids: the players (database ids), lead first
     std::vector<Crew> g_crews; std::string g_crewsFor;
     struct Spot { float x, z; };
     Spot kCourtSpots[5] = { { -6.5f, -3.6f }, { -6.5f, 3.6f }, { 0.0f, -4.6f }, { 6.5f, -3.6f }, { 6.5f, 3.6f } };
@@ -334,7 +335,86 @@ namespace
         if (!crewsLeft) for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].round == S.round && g_crews[i].kind == "boss" && !Beaten(i)) g_onCourt.push_back({ i, g_bossSpot });
     }
     std::string Lead(const Crew& c) { size_t k = c.names.find(','); return k == std::string::npos ? c.names : c.names.substr(0, k); }
-    // the park camera (court metres) for the station markers
+    // 5 Dec 2026, story free roam: the people on the court are the original story's. The hub hands its challenge list (challenge ids,
+    // blockmode.cpp catches it); each id is looked up in game/mods/theblock/challenges.txt (_tools\block\blockchallenges.py, made from
+    // the installed playerchallenges.bin / challenges.bin / locale - LOCAL ONLY) and the names come from the installed playerstats.bin.
+    std::vector<int> g_hubList;
+    struct StoryChal { std::string kind, title, rules; std::vector<uint32_t> ids; };
+    std::map<int, StoryChal> g_storyChal; std::map<uint32_t, std::string> g_names; bool g_storyLoaded = false;
+    void LoadStoryData()
+    {
+        if (g_storyLoaded) return; g_storyLoaded = true;
+        if (FILE* f = fopen("game/data/database/playerstats.bin", "rb"))
+        {
+            unsigned char r[288];
+            while (fread(r, 1, 288, f) == 288)
+            {
+                uint32_t id = (r[0] << 24) | (r[1] << 16) | (r[2] << 8) | r[3];
+                std::string first((char*)r + 40, strnlen((char*)r + 40, 32)), last((char*)r + 8, strnlen((char*)r + 8, 32));
+                std::string nm = first.empty() ? last : last.empty() ? first : first + " " + last; if (!nm.empty()) g_names[id] = nm;
+            }
+            fclose(f);
+        }
+        if (FILE* f = fopen("game/mods/theblock/challenges.txt", "r"))
+        {
+            char line[1024];
+            while (fgets(line, sizeof line, f))
+            {
+                if (line[0] == '#') continue;
+                std::string l = line; while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+                std::vector<std::string> p; size_t a = 0; for (size_t b; (b = l.find('|', a)) != std::string::npos; a = b + 1) p.push_back(l.substr(a, b - a)); p.push_back(l.substr(a));
+                if (p.size() < 7) continue;
+                StoryChal c{ p[3], p[4], p[5], {} };
+                size_t q = 0; std::string v = p[6] + ","; for (size_t e; (e = v.find(',', q)) != std::string::npos; q = e + 1) if (e > q) c.ids.push_back(uint32_t(atoi(v.substr(q, e - q).c_str())));
+                g_storyChal[atoi(p[0].c_str())] = c;
+            }
+            fclose(f);
+        }
+        Log("[theblock] story data: %zu challenges, %zu names\n", g_storyChal.size(), g_names.size());
+    }
+    // the crews of the story free roam: one per challenge on the hub's list, in the hub's order
+    void BuildStoryCrews()
+    {
+        LoadStoryData(); g_crews.clear(); g_onCourt.clear(); g_live.clear(); g_crewsFor = "@story";
+        for (int k = 0; k < (int)g_hubList.size(); k++)
+        {
+            auto it = g_storyChal.find(g_hubList[k]); if (it == g_storyChal.end()) { Log("[theblock] story: challenge %d not in challenges.txt\n", g_hubList[k]); continue; }
+            Crew c{ 0, it->second.kind, "", it->second.title, it->second.rules, 0, it->second.ids };
+            for (uint32_t id : c.ids) { auto n = g_names.find(id); std::string nm = n != g_names.end() ? n->second : "Baller " + std::to_string(id); c.names += (c.names.empty() ? "" : ", ") + nm; }
+            c.hubIdx = k; c.chId = g_hubList[k];
+            g_crews.push_back(c); g_onCourt.push_back({ (int)g_crews.size() - 1, kCourtSpots[k % 5] });
+            Log("[theblock] story: challenge %d (%d) %s - %s: %s\n", k, c.chId, c.title.c_str(), c.names.c_str(), c.desc.c_str());
+        }
+    }
+    // 5 Dec 2026, story free roam: everyone really on the court (drivecam.cpp reports each player: database id, 1 = the challenge's
+    // crew, 2 = your teammate, 0 = a baller hanging around the court). Each challenge is spoken for by a real person: the loaded
+    // challenge by the nearest of its crew, the others by a baller on the court who plays in it.
+    float g_ux = 0, g_uz = 0;   // where you stand (court metres)
+    struct Person { uint32_t id; int rel; Spot at; uint64_t seen; };
+    std::vector<Person> g_people;
+    std::string NameOf(uint32_t id) { auto n = g_names.find(id); return n != g_names.end() ? n->second : std::string(); }
+    int CrewOfPerson(const Person& p)
+    {
+        if (p.rel == 2) return -1;
+        if (p.rel == 1) { for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].hubIdx == 0) return i; return -1; }
+        for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].hubIdx != 0 && std::find(g_crews[i].ids.begin(), g_crews[i].ids.end(), p.id) != g_crews[i].ids.end()) return i;
+        return -1;
+    }
+    void RoamAssign()
+    {
+        uint64_t now = NbashMs(); g_people.erase(std::remove_if(g_people.begin(), g_people.end(), [&](const Person& p) { return now - p.seen > 3000; }), g_people.end());
+        std::vector<std::pair<int, Spot>> live;
+        for (int i = 0; i < (int)g_crews.size(); i++)
+        {
+            float best = 1e9f; const Person* who = nullptr;
+            for (auto& p : g_people) if (CrewOfPerson(p) == i) { float d = std::hypot(g_ux - p.at.x, g_uz - p.at.z); if (d < best) { best = d; who = &p; } }
+            if (who) { live.push_back({ i, who->at }); g_crews[i].speaker = who->id; } else g_crews[i].speaker = 0;
+        }
+        { std::string names; for (auto& p : g_people) if (p.rel == 1) { std::string n = NameOf(p.id); if (!n.empty()) names += (names.empty() ? "" : ", ") + n; }
+          for (auto& c : g_crews) if (c.hubIdx == 0 && !names.empty()) c.names = names; }     // the loaded challenge: the crew the game really put out
+        g_live = live;
+    }
+    std::string Speaker(const Crew& c) { if (NbashRoamActive() && c.speaker) { std::string n = NameOf(c.speaker); if (!n.empty()) return n; } return Lead(c); }
     float g_cam[7] = {}; uint64_t g_camAt = 0;
     bool Project(float px, float py, float pz, float& sx, float& sy, float& depth)
     {
@@ -351,7 +431,7 @@ namespace
         sy = 360.0f - (dx * ux + dy * uy + dz * uz) / depth / t * 360.0f;
         return sx > -200 && sx < 1480 && sy > -200 && sy < 920;
     }
-    float g_ux = 0, g_uz = 0; int g_near = -1; uint64_t g_posAt = 0;
+    int g_near = -1; uint64_t g_posAt = 0;
 
     // ------------------------------------------------------------------ activities (drills / shootouts)
     enum Act { None, DrillShoot, DrillInside, DrillHandles, Shootout, ShootoutHard, CrewGame };
@@ -491,7 +571,7 @@ namespace
             case CrewTalk:
                 if (g_sel == 0 && g_station >= 0)
                 {   // story free roam: the real match through the story; practice court: the old timed game
-                    if (NbashRoamActive()) { Close(); NbashStoryRoamAccept(); return; }
+                    if (NbashRoamActive()) { int hub = g_crews[g_station].hubIdx; Close(); NbashStoryRoamAccept(hub); return; }
                     int i = g_station; Close(); StartCrewGame(i); return;
                 }
                 Close(); return;
@@ -521,6 +601,13 @@ namespace
         snprintf(b, sizeof b, "%s  OVR %d  POT %d  |  XP %d  |  $%d  |  %d pts", WhoAmI().c_str(), Overall(), Potential(), S.xp, S.cash, S.points);
         v.hudLine1 = b;
         if (S.chapter < kChapters) { snprintf(b, sizeof b, "Ch.%d %s: %s", S.chapter + 1, kStory[S.chapter].title, kStory[S.chapter].goal); v.hudLine2 = b; }
+        if (NbashRoamActive())
+        {   // story free roam: the Homecourt Challenge, nothing of The Block's own progress
+            int here = 0; for (auto& oc : g_onCourt) if (Present(oc)) here++;
+            v.hudTitle = "HOMECOURT CHALLENGE";
+            snprintf(b, sizeof b, "%d challenges open  |  %d on the court", (int)g_crews.size(), here); v.hudLine1 = b;
+            v.hudLine2 = "Walk up to a baller and press Y";
+        }
         if (g_act != None)
         {
             int left = std::max(0, g_actSecs - int((now - g_actStart) / 1000));
@@ -531,7 +618,7 @@ namespace
             for (int i = 0; i < kParkStations; i++)
             {
                 if (i == kStoryStation) continue;      // no "Story" spot: the whole mode is the story
-                if (NbashRoamActive() && (i == 2 || i == 4)) continue;   // story free roam: no name over a spot where nobody stands
+                if (NbashRoamActive()) continue;   // story free roam: none of The Block's own stations - only the story's people
                 float sx, sy, d; BlockMarker m; m.isNear = i == g_near; m.name = kSt[i].place;
                 if (!Project(kSt[i].x, 2.5f, kSt[i].z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680)
                 {   // off screen: a pointer on the edge of the screen in its direction (behind = bottom)
@@ -556,16 +643,31 @@ namespace
                 if (!Project(Live(oc).x, 2.3f, Live(oc).z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680) continue;
                 BlockMarker m; m.isNear = oc.first == g_nearCrew; m.x = sx; m.y = sy; m.scale = std::clamp(9.0f / d, 0.45f, 1.3f);
                 m.dist = std::hypot(g_ux - Live(oc).x, g_uz - Live(oc).z);
-                m.name = Lead(c); m.sub = c.kind == "boss" ? "Court boss  -  " + c.title : c.kind == "recruit" ? "1 on 1  -  " + c.title : c.title;
+                m.name = Speaker(c); m.sub = c.kind == "boss" ? "Court boss  -  " + c.title : c.kind == "recruit" ? "1 on 1  -  " + c.title : c.title;
                 m.tint = c.kind == "boss" ? 2 : c.kind == "recruit" ? 3 : 1;
                 for (int k = 0; k < 24; k++) { float a = k * 0.2618f, qx, qy, qd; if (Project(Live(oc).x + 1.1f * std::cos(a), 0.03f, Live(oc).z + 1.1f * std::sin(a), qx, qy, qd)) { m.ring.push_back(qx); m.ring.push_back(qy); } }
+                v.markers.push_back(m);
+            }
+        if (getenv("NBASH_BLOCK_TAGME") && now - g_camAt < 500)
+        {   // test: a tag over your own player (checks the name tags line up with the picture)
+            float sx, sy, d; if (Project(g_ux, 2.3f, g_uz, sx, sy, d)) { BlockMarker m; m.isNear = false; m.x = sx; m.y = sy; m.scale = 1; m.name = "ME"; v.markers.push_back(m); }
+        }
+        if (NbashRoamActive() && now - g_camAt < 500 && g_menu == Closed && g_act == None)
+            for (auto& p : g_people)
+            {   // story free roam: a name over everyone else on the court (teammates, crew mates, the ballers hanging around)
+                bool speaks = false; for (auto& c : g_crews) if (c.speaker == p.id) speaks = true;
+                if (speaks) continue;
+                std::string n = NameOf(p.id); if (n.empty()) continue;
+                float sx, sy, d; if (!Project(p.at.x, 2.3f, p.at.z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680) continue;
+                BlockMarker m; m.isNear = false; m.x = sx; m.y = sy; m.scale = std::clamp(9.0f / d, 0.45f, 1.3f); m.dist = std::hypot(g_ux - p.at.x, g_uz - p.at.z);
+                m.name = n; m.sub = p.rel == 2 ? "Your teammate" : ""; m.tint = p.rel == 2 ? 3 : 0;
                 v.markers.push_back(m);
             }
         if (g_menu == Closed && g_near >= 0 && g_near <= 1 && g_act == None && g_nearCrew < 0) v.prompt = std::string("Y   ") + (g_near == 0 ? "Build Board" : "The Shop");
         if (g_menu == Closed && g_act == None && (g_nearCrew >= 0 || g_near == 2 || g_near == 4))
         {   // standing with a person: "Y Talk" over his head
             float hx, hz; std::string who;
-            if (g_nearCrew >= 0) { for (auto& oc : g_onCourt) if (oc.first == g_nearCrew) { hx = Live(oc).x; hz = Live(oc).z; } who = Lead(g_crews[g_nearCrew]); }
+            if (g_nearCrew >= 0) { for (auto& oc : g_onCourt) if (oc.first == g_nearCrew) { hx = Live(oc).x; hz = Live(oc).z; } who = Speaker(g_crews[g_nearCrew]); }
             else { hx = kSt[g_near].x; hz = kSt[g_near].z; who = kSt[g_near].npc; }
             float sx, sy, d; if (Project(hx, 2.4f, hz, sx, sy, d)) { v.talkHint = true; v.tx = sx; v.ty = sy; v.talkName = who; }
         }
@@ -637,7 +739,7 @@ namespace
             case CrewTalk:
             {
                 const Crew& c = g_crews[g_station];
-                v.title = c.kind == "boss" ? "BOSS CREW" : c.kind == "recruit" ? "1 ON 1" : "CHALLENGE"; v.speaker = Lead(c);
+                v.title = c.kind == "boss" ? "BOSS CREW" : c.kind == "recruit" ? "1 ON 1" : "CHALLENGE"; v.speaker = Speaker(c);
                 // he says it: a greeting that fits who he is, then the challenge in his words
                 static const char* kHiCrew[] = { "You new around here? This is our run.", "Yo, you lost? Nah, I know - you want a game.", "We got next. Unless you think you can take it." };
                 static const char* kHiRec[] = { "Heard you got a little game. Show me, one on one.", "Everybody talks. Let's see it - you and me." };
@@ -645,6 +747,11 @@ namespace
                 int h = int(c.title.size() + c.names.size());
                 std::string hi = c.kind == "boss" ? kHiBoss[h % 2] : c.kind == "recruit" ? kHiRec[h % 2] : kHiCrew[h % 3];
                 v.body = hi + " " + c.desc + " You in?";
+                if (NbashRoamActive())
+                {   // story free roam: the original challenge, its title and the game's own rules text
+                    v.title = c.title; v.body = c.desc.empty() ? c.title : c.desc;
+                    row("Accept challenge", ""); row("Not right now", ""); v.footer = "A choose   B leave"; break;
+                }
                 int n = 7; const char* num = strrchr(c.title.c_str(), ' '); if (num && atoi(num + 1) > 0) n = atoi(num + 1); if (c.kind == "boss") n = 15;
                 snprintf(b, sizeof b, "+%d XP  +$%d", c.xp, c.xp / 2); row("Let's run it", b);
                 row("Not right now", "");
@@ -754,13 +861,13 @@ void NbashBlockTick(float ux, float uz)
         }
     }
     int nearIdx = -1; float best = kReach;
-    for (int i = 0; i < kParkStations; i++) { if (i == kStoryStation || (NbashRoamActive() && (i == 2 || i == 4))) continue; float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
+    for (int i = 0; i < kParkStations; i++) { if (i == kStoryStation || NbashRoamActive()) continue; float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
     if (nearIdx != g_near) { g_near = nearIdx; Bump(); }
     // a new chapter starts on its own: its goal goes up on the info strip with a short notice (no story stop to walk to)
-    if (S.identity != 0 && S.step == 0 && S.chapter < kChapters - 1 && g_menu == Closed && g_act == None)
+    if (!NbashRoamActive() && S.identity != 0 && S.step == 0 && S.chapter < kChapters - 1 && g_menu == Closed && g_act == None)
     { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); Log("[theblock] chapter %d goal up: %s\n", S.chapter + 1, kStory[S.chapter].goal); }
-    if (S.identity == 0 && g_menu == Closed) { Open(Intro, -1); Log("[theblock] first visit: Create a Baller / Select a Superstar\n"); }
-    { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
+    if (!NbashRoamActive() && S.identity == 0 && g_menu == Closed) { Open(Intro, -1); Log("[theblock] first visit: Create a Baller / Select a Superstar\n"); }
+    if (!NbashRoamActive()) { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
     int nc = -1; float bc = 2.2f;
     for (auto& oc : g_onCourt) { if (!Present(oc)) continue; float d = std::hypot(ux - Live(oc).x, uz - Live(oc).z); if (d < bc) { bc = d; nc = oc.first; } }
     if (nc != g_nearCrew) { g_nearCrew = nc; Bump(); }
@@ -846,9 +953,15 @@ bool NbashBlockSpotOfPlayer(uint32_t id, float& x, float& z)
 void NbashBlockChallengerAt(uint32_t id, float x, float z)
 {
     std::lock_guard lk(g_mx);
+    if (NbashRoamActive()) return;     // story free roam: NbashBlockPersonAt
+    // a baller who leads a challenge stands for that challenge; one who only plays in others stands for the first of them
+    bool leads = false; for (auto& oc : g_onCourt) if (!g_crews[oc.first].ids.empty() && g_crews[oc.first].ids[0] == id) leads = true;
+    bool taken = false;
     for (auto& oc : g_onCourt)
-        if (std::find(g_crews[oc.first].ids.begin(), g_crews[oc.first].ids.end(), id) != g_crews[oc.first].ids.end())
+        if (std::find(g_crews[oc.first].ids.begin(), g_crews[oc.first].ids.end(), id) != g_crews[oc.first].ids.end()
+            && (leads ? g_crews[oc.first].ids[0] == id : !taken))
         {
+            taken = true;
             bool have = false;
             for (auto& l : g_live) if (l.first == oc.first) { have = true; if (std::fabs(l.second.x - x) > 0.05f || std::fabs(l.second.z - z) > 0.05f) { l.second = { x, z }; Bump(); } }
             if (!have) { g_live.push_back({ oc.first, { x, z } }); Bump(); }
@@ -883,7 +996,19 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
     PlaceCrews(); Bump();
 }
 // story free roam begins: this court's crews (the challenge's people are recognised by their player ids)
-void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); LoadCrews(CourtFolder(S.court)); PlaceCrews(); Bump(); Log("[theblock] free roam: %zu crews on %s\n", g_onCourt.size(), CourtFolder(S.court)); }
+void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); g_people.clear(); BuildStoryCrews(); Bump(); Log("[theblock] free roam: %zu story challenges\n", g_onCourt.size()); }
+// drivecam.cpp, story free roam: a player on the court (database id; rel 1 crew of the loaded challenge, 2 teammate, 0 hanging around)
+void NbashBlockPersonAt(uint32_t id, int rel, float x, float z)
+{
+    std::lock_guard lk(g_mx);
+    if (!NbashRoamActive()) return;
+    bool have = false; uint64_t now = NbashMs();
+    for (auto& p : g_people) if (p.id == id) { have = true; if (std::fabs(p.at.x - x) > 0.05f || std::fabs(p.at.z - z) > 0.05f) Bump(); p.at = { x, z }; p.rel = rel; p.seen = now; }
+    if (!have) { g_people.push_back({ id, rel, { x, z }, now }); Bump(); Log("[theblock] on the court: %s (%u) %s\n", NameOf(id).c_str(), id, rel == 1 ? "crew of the loaded challenge" : rel == 2 ? "your teammate" : "hanging around"); }
+    RoamAssign();
+}
+// blockmode.cpp: the challenge ids the story hub just listed (in its order)
+void NbashBlockSetHubList(const int* ids, int n) { std::lock_guard lk(g_mx); g_hubList.assign(ids, ids + n); }
 int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }
 // player 1's buttons (pressed this read). true = the Block used them (the game must not see them)
 bool NbashBlockInput(uint16_t pressed, uint16_t held)
