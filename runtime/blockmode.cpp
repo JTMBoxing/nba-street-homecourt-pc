@@ -68,3 +68,11 @@ PPC_FUNC(sub_822DC0E8)
     }
     __imp__sub_822DC0E8(ctx, base);
 }
+
+// Research (4 Dec): where does the game's HidePlayer (sub_821833A8 -> sub_82198B00, sub_821896D0 -> sub_8224B0E8) stop?
+// Entry / exit of each is logged while The Block hides somebody.
+std::atomic<bool> g_blockHiding{false};
+#define BLOCK_TRACE(fn) extern "C" PPC_FUNC(__imp__##fn); PPC_FUNC(fn) { bool t = g_blockHiding.load(); if (t) Log("[theblock] > " #fn " r3 %08X r4 %08X\n", ctx.r3.u32, ctx.r4.u32); __imp__##fn(ctx, base); if (t) Log("[theblock] < " #fn "\n"); }
+BLOCK_TRACE(sub_82198B00)
+BLOCK_TRACE(sub_821896D0)
+BLOCK_TRACE(sub_8224B0E8)

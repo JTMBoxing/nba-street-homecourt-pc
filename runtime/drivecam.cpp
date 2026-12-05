@@ -45,6 +45,7 @@ void NbashCamSet(int v)
 }
 bool NbashCamAvailable() { const char* v = getenv("NBASH_DRIVECAM"); return v && *v && *v != '0'; }
 uint64_t NbashMs();
+bool NbashBlockMode();   // blockmode.cpp
 int NbashHumanOnDefense();
 uint64_t NbashShotPressMs(); uint32_t NbashShotHolderHash(); uint32_t NbashShotHoldMs();
 static std::atomic<uint64_t> g_trickMs{0}; static const char* g_trickName = "";
@@ -159,7 +160,9 @@ namespace
     bool CourtPos(PPCContext& ctx, uint8_t* base, uint32_t player, float& x, float& y, float& z)
     {
         x = RF(player + kPos); y = RF(player + kPos + 4); z = RF(player + kPos + 8);
-        return Convert(ctx, base, CourtOf(player), true, x, y, z) && std::fabs(x) < 40 && std::fabs(z) < 30;
+        // The Block opens the whole park (see NbashBlockWalkPeople): positions far from the court are real there
+        const float lim = NbashBlockMode() ? 400.0f : 40.0f;
+        return Convert(ctx, base, CourtOf(player), true, x, y, z) && std::fabs(x) < lim && std::fabs(z) < (NbashBlockMode() ? 400.0f : 30.0f);
     }
 }
 
@@ -458,6 +461,53 @@ PPC_FUNC(sub_82133240)
 }
 
 // ---------------------------------------------------------------- user-controlled player
+extern "C" PPC_FUNC(__imp__sub_821833A8);
+extern std::atomic<bool> g_blockHiding;   // blockmode.cpp
+namespace
+{
+    uint32_t g_hideDone[8]; int g_hideN = 0;
+    void BlockHidePending(PPCContext& ctx, uint8_t* base, uint32_t seen)
+    {
+        static const bool hide = !(getenv("NBASH_BLOCK_SOLO") && *getenv("NBASH_BLOCK_SOLO") == '0');
+        uint32_t me = g_user.load(); if (!hide || !Guest(me)) return;
+        (void)seen;
+        for (auto& a : g_players)
+        {
+            uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;
+            bool done = false; for (int k = 0; k < g_hideN; k++) if (g_hideDone[k] == pl) done = true;
+            if (done || g_hideN >= 8) continue;
+            // the hide function wants the CHARACTER object (index at +100, team at +16 with its manager at +12), not this gameplay
+            // player: look for a pointer to one in the gameplay player (once per player, logged)
+            static uint32_t charOf[8][2]; static int nChar = 0;
+            uint32_t ch = 0; for (int k = 0; k < nChar; k++) if (charOf[k][0] == pl) ch = charOf[k][1];
+            if (!ch && nChar < 8)
+            {
+                for (uint32_t o = 0; o < 0x14000 && !ch; o += 4)
+                {
+                    uint32_t q = R32(pl + o); if (!Guest(q) || (q >= pl && q < pl + 0x14000)) continue;
+                    uint32_t idx = R32(q + 100), qt = R32(q + 16);
+                    if (idx < 8 && Guest(qt) && Guest(R32(qt + 12)) && Guest(R32(qt + 40)) && Guest(R32(qt + 124))) { ch = q; Log("[theblock] player %08X: character object %08X at +%X (index %u)\n", pl, q, o, idx); }
+                }
+                charOf[nChar][0] = pl; charOf[nChar][1] = ch ? ch : 1; nChar++;
+            }
+            if (ch <= 1) continue;
+            uint32_t t = R32(ch + 16); if (!Guest(t)) continue;
+            uint32_t mgr = R32(t + 12), l40 = R32(t + 40), l44 = R32(t + 44), l60 = R32(t + 60), l64 = R32(t + 64), l124 = R32(t + 124);
+            if (!Guest(mgr) || !Guest(l40) || !Guest(l44) || !Guest(l60) || !Guest(l64) || !Guest(l124))
+            {
+                static int n = 0; static uint64_t lastAt = 0; if (n < 12 && NbashMs() - lastAt > 2000) { lastAt = NbashMs(); n++; Log("[theblock] not yet: player %08X team %08X manager %08X lists %08X %08X %08X %08X %08X\n", pl, t, mgr, l40, l44, l60, l64, l124); }
+                continue;
+            }
+            g_hideDone[g_hideN++] = pl;
+            PPCContext c = ctx; c.r3.u64 = ch;
+            Log("[theblock] hiding player %08X (manager %08X) ...\n", pl, mgr);
+            g_blockHiding = true;
+            __imp__sub_821833A8(c, base);
+            g_blockHiding = false;
+            Log("[theblock] player %08X hidden\n", pl);
+        }
+    }
+}
 extern "C" PPC_FUNC(__imp__sub_820F6F48);
 PPC_FUNC(sub_820F6F48)
 {
@@ -470,6 +520,10 @@ PPC_FUNC(sub_820F6F48)
             static int n = 0; if (n < 400) { n++; Log("[block] behaviour layer %u class %u player %08X%s\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r6.u32 == g_user.load() ? " (user)" : ""); }
             static const bool noBall = getenv("NBASH_BLOCK_NOBALL") && *getenv("NBASH_BLOCK_NOBALL") == '1';
             if (noBall && ctx.r4.u32 == 7 && ctx.r5.u32 == 125) { ctx.r5.u64 = 124; Log("[block] carrier class 125 -> 124\n"); }
+            // The Block: every other player is taken out of the scene with the game's own HidePlayer (sub_821833A8 = sub_82198B00(manager,
+            // player) + sub_821896D0(player, 1)), in the game-logic thread.  Not before his manager (*(*(player+16)+12)) exists: at set-up
+            // it is still 0 and the list walk then never ends (4 Dec trace).  Pending players are retried on every behaviour call.
+            BlockHidePending(ctx, base, ctx.r6.u32);
         }
     }
     if (Any() && ctx.r4.u32 == 2 && ctx.r5.u32 == 32 && Guest(ctx.r6.u32))
@@ -1041,6 +1095,7 @@ PPC_FUNC(sub_820EDBE8)
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); bool NbashBlockNpcSpot(int, float&, float&);
         static const bool people = !(getenv("NBASH_BLOCK_SOLO") && *getenv("NBASH_BLOCK_SOLO") == '0');
         uint32_t p = ctx.r4.u32, me = g_user.load();
+        if (NbashBlockMode() && NbashBlockLaunched()) BlockHidePending(ctx, base, p);
         if (people && NbashBlockMode() && NbashBlockLaunched() && Guest(p) && Guest(me) && p != me)
         {
             int i = 0, slot = -1;
@@ -1096,25 +1151,50 @@ PPC_FUNC(sub_820EDBE8)
 // 4 Dec 2026, The Block: lets input.cpp know when the practice court is up
 bool NbashPracticeOn() { return g_practice.load(); }
 
-// The Block: send the people of the block to their stations with the game's own walk order (sub_820EDBE8), using the extra
-// arguments captured from the order the game gave them first.  Called from the camera frame.
-extern "C" PPC_FUNC(__imp__sub_820EDBE8);
+// The Block: nobody but the user's player on the court (now done in the sub_820F6F48 hook with sub_821833A8).  The game's own hide function sub_821896D0(player, hide) (it logs
+// "Player is already Hidden" / "Expose the hidden Player"; flag byte at player+0x13DD8) takes a player out of the scene lists.
+// Called once for each of the other five players when the Block court is up.  Also (research) logs every float in the court
+// object that looks like a court half-size, to find the walking boundary.
+extern "C" PPC_FUNC(__imp__sub_821896D0);
 void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
 {
-    bool NbashBlockNpcSpot(int, float&, float&);
-    static uint64_t last[5] = {}; uint64_t now = NbashMs(); int i = 0;
+    BlockHidePending(ctx, base, me);
+    static uint32_t hidden[8] = {}; static int nHidden = 0;
     for (auto& a : g_players)
     {
         uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue;
-        int slot = i++; if (slot >= 5 || !g_npcOrderHave[slot] || now - last[slot] < 700) continue;
-        float sx, sz, px, py, pz; if (!NbashBlockNpcSpot(slot, sx, sz) || !CourtPos(ctx, base, pl, px, py, pz)) continue;
-        if (std::hypot(px - sx, pz - sz) < 0.8f) continue;
-        float wx = sx, wy = 0, wz = sz; if (!Convert(ctx, base, CourtOf(pl), false, wx, wy, wz)) continue;
-        last[slot] = now;
-        PPCContext c = ctx;     // current stack, the captured arguments
-        c.r3.u64 = pl; c.r4.u64 = pl; c.f1.f64 = wx; c.f2.f64 = wz; c.f3.f64 = g_npcF3[slot]; c.f4.f64 = g_npcF4[slot];
-        c.r5.u64 = g_npcR5[slot]; c.r6.u64 = g_npcR6[slot]; c.r7.u64 = g_npcR7[slot];
-        static int n = 0; if (n < 10) { n++; Log("[theblock] person %d at court %.1f %.1f -> walking to station %.1f %.1f\n", slot, px, pz, sx, sz); }
-        __imp__sub_820EDBE8(c, base);
+        bool done = false; for (int k = 0; k < nHidden; k++) if (hidden[k] == pl) done = true;
+        if (done || nHidden >= 8) continue;
+        hidden[nHidden++] = pl;
+        // calling sub_821896D0 from the camera frame froze the game, and setting only its flag bytes does not hide anybody (4 Dec tests);
+        // it is now called from the behaviour setter hook (sub_820F6F48, game logic) - see NbashBlockHideFromLogic
+        (void)base;
+    }
+    // the walking boundary: the court object keeps the court's size (half length 11.33, half width 7.35 / 7.36, full 22.66 x 14.71,
+    // 4 Dec scan) and the player stopped exactly at that corner.  The Block makes them big so the whole park is open.
+    // NBASH_BLOCK_OPEN=0 keeps the court limits.
+    {
+        static uint32_t opened = 0; uint32_t court = CourtOf(me);
+        static const bool open = !(getenv("NBASH_BLOCK_OPEN") && *getenv("NBASH_BLOCK_OPEN") == '0');
+        if (open && Guest(court) && opened != court)
+        {
+            opened = court; int n = 0;
+            for (uint32_t o = 0; o < 0x1000; o += 4)
+            {
+                float f = RF(court + o), nf = 0;
+                if (std::fabs(f - 11.33f) < 0.02f) nf = 70.0f; else if (std::fabs(f - 7.355f) < 0.015f) nf = 60.0f;
+                else if (std::fabs(f - 22.66f) < 0.02f) nf = 140.0f; else if (std::fabs(f - 14.71f) < 0.02f) nf = 120.0f;
+                if (nf != 0) { WF(court + o, nf); n++; }
+            }
+            Log("[theblock] court %08X: %d size values opened up (walk anywhere)\n", court, n);
+        }
+    }
+    static bool scanned = true;
+    if (!scanned)
+    {
+        scanned = true; uint32_t court = CourtOf(me);
+        Log("[theblock] court object %08X - half-size candidates:", court);
+        if (Guest(court)) for (uint32_t o = 0; o < 0x1000; o += 4) { float f = RF(court + o); if ((f > 6.5f && f < 8.5f) || (f > 10.8f && f < 12.6f) || (f > 13.5f && f < 16.5f) || (f > 21.5f && f < 25.0f)) Log(" +%X=%.2f", o, f); }
+        Log("\n");
     }
 }
