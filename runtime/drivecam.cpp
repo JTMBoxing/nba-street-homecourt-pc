@@ -547,10 +547,29 @@ namespace
 extern "C" PPC_FUNC(__imp__sub_820F6F48);
 // NBASH_BLOCK_STORYTEST research (5 Dec 2026): every player object the original story gives behaviours to, with its latest class per
 // layer; NbashStoryDump (called from the pad poll, which runs in menus and the hub too) logs their positions and classes every 4 s
-struct StoryPl { uint32_t pl; uint32_t cls[8] = {}; };
+struct StoryPl { uint32_t pl; uint32_t cls[8] = {}; uint32_t table = 0; };
 static std::mutex g_storyMx; static std::vector<StoryPl> g_storyPl;
-void NbashStoryDump(uint8_t* base)
+static std::atomic<uint32_t> g_storyControl{0};      // research: this player keeps the user's controller class on layer 2
+void NbashStoryDump(PPCContext& ctx, uint8_t* base)
 {
+    {   // research: "nbash_takecontrol" holding N gives story player N (dump order) the user's controller class (layer 2, class 32)
+        // through the game's own behaviour setter sub_820F6F48(table, layer, class, player)
+        extern std::atomic<bool> g_storyTestLaunched;
+        FILE* f = g_storyTestLaunched.load() ? fopen("nbash_takecontrol", "r") : nullptr;
+        if (f)
+        {
+            int k = -1, layer = 2, cls = 32; if (fscanf(f, "%d %d %d", &k, &layer, &cls) < 1) k = -1; fclose(f); DeleteFileA("nbash_takecontrol");
+            StoryPl q{}; { std::lock_guard lk(g_storyMx); if (k >= 0 && k < (int)g_storyPl.size()) q = g_storyPl[k]; }
+            if (q.pl && q.table)
+            {
+                PPCContext c = ctx; c.r3.u64 = q.table; c.r4.u64 = uint32_t(layer); c.r5.u64 = uint32_t(cls); c.r6.u64 = q.pl;
+                Log("[story] take control: player %d (%08X) layer %d class %d (table %08X)\n", k, q.pl, layer, cls, q.table);
+                if (layer == 2 && cls == 32) g_storyControl = q.pl;
+                sub_820F6F48(c, base);
+            }
+            else Log("[story] take control: no player %d yet\n", k);
+        }
+    }
     extern std::atomic<bool> g_storyTestLaunched; if (!g_storyTestLaunched.load()) return;
     static uint64_t last = 0; uint64_t now = NbashMs(); if (now - last < 4000) return; last = now;
     std::lock_guard lk(g_storyMx); if (g_storyPl.empty()) return;
@@ -568,9 +587,11 @@ PPC_FUNC(sub_820F6F48)
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
         {   // NBASH_BLOCK_STORYTEST research: every behaviour the original story match gives (layer, class, player)
             extern std::atomic<bool> g_storyTestLaunched;
+            if (g_storyTestLaunched.load() && ctx.r6.u32 == g_storyControl.load() && ctx.r4.u32 == 2 && ctx.r5.u32 != 32)
+            { static int n = 0; if (n++ < 20) Log("[story] kept player %08X on class 32 (game wanted %u)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
             if (g_storyTestLaunched.load()) { static int n = 0; if (n < 3000) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); }
-                if (Guest(ctx.r6.u32)) { std::lock_guard lk(g_storyMx); bool have = false; for (auto& q : g_storyPl) if (q.pl == ctx.r6.u32) { have = true; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; }
-                    if (!have && g_storyPl.size() < 16) { StoryPl q{ ctx.r6.u32 }; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; g_storyPl.push_back(q); } } }
+                if (Guest(ctx.r6.u32)) { std::lock_guard lk(g_storyMx); bool have = false; for (auto& q : g_storyPl) if (q.pl == ctx.r6.u32) { have = true; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; q.table = ctx.r3.u32; }
+                    if (!have && g_storyPl.size() < 16) { StoryPl q{ ctx.r6.u32 }; q.cls[ctx.r4.u32 & 7] = ctx.r5.u32; q.table = ctx.r3.u32; g_storyPl.push_back(q); } } }
         }
         if (NbashBlockMode() && NbashBlockLaunched() && Guest(ctx.r6.u32))
         {

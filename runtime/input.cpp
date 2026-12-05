@@ -96,7 +96,7 @@ namespace
                         case 'A': p.lx = -32768; break; case 'D': p.lx = 32767; break;
                         case 'T': p.rt = 255; break;    case 'J': p.buttons |= 0x1000; break; case 'X': p.buttons |= 0x2000; break;
                         case 'U': p.buttons |= 0x0001; break; case 'V': p.buttons |= 0x0002; break;
-                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break; case 'Y': p.buttons |= 0x8000; break; case 'K': p.buttons |= 0x0020; break; case 'O': p.rx = 32767; break; case 'P': p.rx = -32768; break; case 'N': p.ry = 32767; break; case 'M': p.ry = -32768; break;
+                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break; case 'Y': p.buttons |= 0x8000; break; case 'K': p.buttons |= 0x0020; break; case 'Z': p.buttons |= 0x4000; break;   /* Z = the pad's X, which the custom layout hands the game as B (back) */ case 'O': p.rx = 32767; break; case 'P': p.rx = -32768; break; case 'N': p.ry = 32767; break; case 'M': p.ry = -32768; break;
                     }
                 return true;
             }
@@ -239,7 +239,7 @@ IMPORT(XamInputGetState)
     uint32_t user = ARG(3).u32 & 0xFF, out = ARG(5).u32;
     // 5 Dec 2026: the game polls the pad every frame on its own thread, menus included - the native script-call test (nbash_prompttest:
     // "<flash path>|args") runs from here too, so it works in the front end (e.g. the Playground hub's ChallengeAccepted)
-    if (user == 0) { extern bool NbashBlockMode(); if (NbashBlockMode()) { NbashBlockPromptTest(ctx, base); void NbashStoryDump(uint8_t*); NbashStoryDump(base); } }
+    if (user == 0) { extern bool NbashBlockMode(); if (NbashBlockMode()) { NbashBlockPromptTest(ctx, base); void NbashStoryDump(PPCContext&, uint8_t*); NbashStoryDump(ctx, base); } }
     static const bool trace = getenv("NBASH_INPUTTRACE") != nullptr;
     if (trace)
     {
