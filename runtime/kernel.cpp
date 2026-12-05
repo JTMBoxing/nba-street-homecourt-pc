@@ -1013,6 +1013,9 @@ static uint32_t OpenCommon(uint32_t handlePtr, uint32_t objAttr, uint32_t iosb, 
             }
     }
     Log("[file] open %s%s (thread %u)\n", name.c_str(), of->dir ? " (folder)" : "", t_thread ? t_thread->id : 0);
+    {   // The Block: remember which court's environment was opened last (data\environment\<court>\environment.big)
+        extern void NbashNoteEnvironment(const std::string&); NbashNoteEnvironment(name);
+    }
     uint32_t h = NewHandle(0);
     { std::lock_guard lock(g_fileLock); g_files[h] = of; }
     W32(handlePtr, h);

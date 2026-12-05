@@ -26,6 +26,7 @@
 #include <vector>
 #include <algorithm>
 #include "theblock.h"
+#include <windows.h>
 void Log(const char* fmt, ...);
 uint64_t NbashMs();
 bool NbashBlockMode();
@@ -148,11 +149,37 @@ namespace
     }
 
     // ------------------------------------------------------------------ stations
+    // Stations live OFF the court, in the park around it; only the challenger stands on the court.  Their spots are per court:
+    // game\mods\theblock\stations_<court folder>.txt, one line per station "<index> <x> <z>" (court metres).  Missing file / lines =
+    // the defaults below (a ring well outside the court lines).  In The Block, a file "nbash_setstation" in the game folder holding a
+    // station number moves that station to where the player stands and saves the court's file (how the spots were picked).
     struct Station { const char* place; const char* npc; float x, z; };
-    const Station kSt[5] = {
-        { "Build Board", "Old Man Lou", -4.0f, -6.6f }, { "The Shop", "Mo Threads", 4.0f, -6.6f },
-        { "Training", "Coach Reggie", -4.0f, 6.6f }, { "Story", "Pops", 4.0f, 6.6f }, { "Challenger", "Ace", 0.0f, 6.9f },
+    Station kSt[5] = {
+        { "Build Board", "Old Man Lou", -17.0f, -12.0f }, { "The Shop", "Mo Threads", 17.0f, -12.0f },
+        { "Training", "Coach Reggie", -17.0f, 12.0f }, { "Story", "Pops", 17.0f, 12.0f }, { "Challenger", "Ace", 0.0f, 2.5f },
     };
+    std::mutex g_envMx; std::string g_env;          // court folder name (kernel.cpp file opens)
+    std::string g_stationsFor;                       // court whose spots are loaded
+    std::string StationFile(const std::string& court) { return "game/mods/theblock/stations_" + court + ".txt"; }
+    void LoadStations()
+    {
+        std::string court; { std::lock_guard lk(g_envMx); court = g_env; }
+        if (court.empty() || court == g_stationsFor) return;
+        g_stationsFor = court;
+        FILE* f = fopen(StationFile(court).c_str(), "r");
+        if (!f) { Log("[theblock] court '%s': default station spots (no %s)\n", court.c_str(), StationFile(court).c_str()); return; }
+        int i; float x, z; int n = 0; char line[256];
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "%d %f %f", &i, &x, &z) == 3 && i >= 0 && i < 5) { kSt[i].x = x; kSt[i].z = z; n++; }   // text after the numbers is a note
+        fclose(f); Log("[theblock] court '%s': %d station spots from %s\n", court.c_str(), n, StationFile(court).c_str());
+    }
+    void SaveStations()
+    {
+        if (g_stationsFor.empty()) return;
+        CreateDirectoryA("game/mods/theblock", nullptr);
+        FILE* f = fopen(StationFile(g_stationsFor).c_str(), "w"); if (!f) return;
+        for (int i = 0; i < 5; i++) fprintf(f, "%d %.2f %.2f   %s\n", i, kSt[i].x, kSt[i].z, kSt[i].place);   // only the setstation test hook writes this
+        fclose(f);
+    }
     const float kReach = 2.0f;
     // the park camera (court metres) for the station markers
     float g_cam[7] = {}; uint64_t g_camAt = 0;
@@ -374,9 +401,23 @@ void NbashBlockTick(float ux, float uz)
     EnsureLoaded();
     if (!g_blockActive) { g_blockActive = true; Log("[theblock] on the court - stations open\n"); Toast("Welcome to The Block"); }
     g_ux = ux; g_uz = uz; g_posAt = NbashMs();
-    int near = -1; float best = kReach;
-    for (int i = 0; i < 5; i++) { float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; near = i; } }
-    if (near != g_near) { g_near = near; Bump(); }
+    LoadStations();
+    {
+        static uint64_t lastChk = 0;
+        if (g_posAt - lastChk > 300)
+        {
+            lastChk = g_posAt;
+            if (FILE* f = fopen("nbash_setstation", "r"))
+            {
+                int i = -1; if (fscanf(f, "%d", &i) != 1) i = -1; fclose(f); DeleteFileA("nbash_setstation");
+                if (i >= 0 && i < 5) { kSt[i].x = ux; kSt[i].z = uz; SaveStations(); Toast(std::string(kSt[i].place) + " moved here"); Log("[theblock] station %d (%s) set to %.2f %.2f\n", i, kSt[i].place, ux, uz); }
+            }
+            if (FILE* f = fopen("nbash_where", "r")) { fclose(f); DeleteFileA("nbash_where"); Log("[theblock] player at court %.2f %.2f\n", ux, uz); }
+        }
+    }
+    int nearIdx = -1; float best = kReach;
+    for (int i = 0; i < 5; i++) { float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
+    if (nearIdx != g_near) { g_near = nearIdx; Bump(); }
     if (g_act != None)
     {
         static int lastLeft = -1; int left = g_actSecs - int((NbashMs() - g_actStart) / 1000);
@@ -443,4 +484,13 @@ void NbashBlockCamera(float ex, float ey, float ez, float lx, float ly, float lz
         Log("[theblock] camera eye %.1f %.1f %.1f look %.1f %.1f %.1f fov %.2f | me %.1f %.1f | Training marker %s %.0f %.0f depth %.1f\n", ex, ey, ez, lx, ly, lz, fov, g_ux, g_uz, ok ? "on screen" : "off", sx, sy, d);
     }
     if (moved) Bump();      // the markers move with the camera
+}
+
+// kernel.cpp: every file the game opens; data\environment\<court>\environment.big names the court
+void NbashNoteEnvironment(const std::string& name)
+{
+    std::string n = name; for (char& c : n) if (c == '\\') c = '/';
+    size_t a = n.find("/environment/"), b = n.rfind("/environment.big");
+    if (a == std::string::npos || b == std::string::npos || b <= a + 13) return;
+    std::lock_guard lk(g_envMx); g_env = n.substr(a + 13, b - a - 13);
 }

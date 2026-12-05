@@ -1,0 +1,5 @@
+0 -18.80 -10.20   Build Board - picnic table by the park hut
+1 -32.60 10.20   The Shop - parking lot, by the pickup truck
+2 -14.20 18.80   Training - bleachers at the side court
+3 -20.50 13.60   Story - picnic tables behind the court
+4 5.50 0.00   Challenger - Ace waits on the court
