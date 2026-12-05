@@ -9,6 +9,8 @@
 #include "guest.h"
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
+uint64_t NbashMs();
 void Log(const char* fmt, ...);
 
 bool NbashBlockMode() { static const bool on = [] { const char* v = getenv("NBASH_BLOCK"); return v && *v == '1'; }(); return on; }
@@ -76,3 +78,22 @@ std::atomic<bool> g_blockHiding{false};
 BLOCK_TRACE(sub_82198B00)
 BLOCK_TRACE(sub_821896D0)
 BLOCK_TRACE(sub_8224B0E8)
+
+// The practice help box (practice alley-oop / jump-off dunk / call out defender / send defender off) is mPracticeOverlay in the
+// in-game overlay movie blankoverlay (fe.big), which is the main screen during play.  Its script has HideAllOverlays; The Block
+// calls "_level0.gMainScreen.screen.HideAllOverlays" through the game's own Flash call (sub_822DFB10) once the court is up and
+// again every 2 s (the script may show it again).  Called from the camera frame (drivecam.cpp).
+extern "C" PPC_FUNC(__imp__sub_822DFB10);
+void NbashBlockHideHelp(PPCContext& ctx, uint8_t* base)
+{
+    static uint32_t path = 0; static uint64_t last = 0; static int n = 0;
+    uint64_t now = NbashMs(); if (now - last < 2000) return; last = now;
+    if (!path)
+    {
+        static const char s[] = "_level0.gMainScreen.screen.HideAllOverlays";
+        path = AllocSystem(sizeof s + 16, 16); memcpy(base + path, s, sizeof s);
+    }
+    PPCContext c = ctx; c.r3.u64 = path; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0;
+    if (n < 3) { n++; Log("[theblock] practice help box: calling HideAllOverlays\n"); }
+    __imp__sub_822DFB10(c, base);
+}

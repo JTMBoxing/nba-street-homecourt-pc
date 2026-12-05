@@ -572,6 +572,7 @@ PPC_FUNC(sub_82164D20)
       if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load())
       {
           NbashBlockTick(ux, uz);
+          extern void NbashBlockHideHelp(PPCContext& ctx, uint8_t* base); NbashBlockHideHelp(ctx, base);   // the practice help box
           // the people of the block: anyone more than 0.8 m from his station gets the walk order again (every 0.7 s)
           extern void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me); NbashBlockWalkPeople(ctx, base, u);
       } }
