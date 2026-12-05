@@ -1,5 +1,6 @@
 #include <algorithm>
 bool NbashBlockLaunched();   // blockmode.cpp
+bool NbashPresentHold();     // blockmode.cpp: screen held black (story hub screens that must not show)
 #include <cmath>
 #include <chrono>
 // Direct3D 11 renderer for Xenos draws.
@@ -2143,8 +2144,8 @@ float4 ps_main(V i) : SV_Target
         if (pr != lastPr) { lastPr = pr; lastCourt = -1; g_ctx->UpdateSubresource(gradeCb, 0, nullptr, presets[pr], 0, 0); Logf("[render] colours: %s\n", pr == 0 ? "original" : pr == 1 ? "natural" : "vivid"); }
         g_ctx->PSSetConstantBuffers(0, 1, &gradeCb);
     }
-    g_ctx->Draw(3, 0);
-    ::NbashStatsDraw(g_dev, g_ctx);   // player ratings screen
+    if (!NbashPresentHold()) { g_ctx->Draw(3, 0);
+    ::NbashStatsDraw(g_dev, g_ctx); }  // player ratings screen
     ID3D11ShaderResourceView* nullSrv = nullptr;
     g_ctx->PSSetShaderResources(0, 1, &nullSrv);
     g_ctx->OMSetRenderTargets(1, &g_rtv, g_dsv);    // the next draw rebinds everything else
