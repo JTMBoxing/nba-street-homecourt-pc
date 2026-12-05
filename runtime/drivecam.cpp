@@ -16,6 +16,7 @@
 #include <windows.h>
 #endif
 #include <vector>
+#include <algorithm>
 #include <thread>
 #include "indirect.h"
 #include <array>
@@ -1489,6 +1490,37 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     NbashTableSignal(t, "SigSIM_Relaxed", 1.0f);
                 }
                 static int logged = 0; if (logNow && logged < 60) { logged++; char tag[48]; snprintf(tag, sizeof tag, "player %08X", pl); NbashTableSignalsLog(t, tag); }
+            }
+        }
+        if (NbashRoamActive())
+        {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
+            // courtside spots of the court's own crowd data (just outside the lines, 2.5 m apart), facing the court. Placed by writing every
+            // copy of his position (the practice-era placement, see below), again whenever he drifts more than 1.5 m off his spot.
+            bool NbashBlockSideSpot(int, float&, float&);
+            std::vector<StoryPl> list; { std::lock_guard lk(g_storyMx); list = g_storyPl; }
+            std::sort(list.begin(), list.end(), [&](const StoryPl& a2, const StoryPl& b2) { return (R32(a2.pl + kTeam) == 0) > (R32(b2.pl + kTeam) == 0); });
+            int slot = 0;
+            for (auto& q : list)
+            {
+                uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
+                uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
+                float hx, hz; if (!NbashBlockSideSpot(slot++, hx, hz)) break;
+                uint32_t court = CourtOf(R32(pl + kTeam) ? pl : me);
+                float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), cx = px, cy = py, cz = pz;
+                if (!Convert(ctx, base, court, true, cx, cy, cz) || std::hypot(cx - hx, cz - hz) < 1.5f) continue;
+                float wx = hx, wy = 0, wz = hz; if (!Convert(ctx, base, court, false, wx, wy, wz)) continue;
+                auto put = [&](uint32_t o) { if (!Guest(o)) return; uint32_t ux2, uz2; memcpy(&ux2, &wx, 4); memcpy(&uz2, &wz, 4); W32(o, ux2); W32(o + 8, uz2); };
+                for (uint32_t k : { 0xA0u, 0xB0u, 0x1200u, 0x12C0u, 0x1E50u, 0x1E80u }) put(ch + k);
+                put(R32(ch + 0x18) + 0x130); put(R32(ch + 0x348) + 0x2C0); put(R32(ch + 0x354) + 0x2C0); put(R32(ch + 0x38C) + 0x70);
+                for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
+                for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(pl + k);
+                // facing the middle of the court (heading in degrees at character +0x74)
+                float deg = std::atan2(-hx, -hz) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u2; memcpy(&u2, &deg, 4); W32(ch + 0x74, u2);
+                static int n = 0; if (n++ < 30) Log("[roam] player %u to the court's edge %.1f %.1f (was %.1f %.1f)\n", R32(ch + 0x68), hx, hz, cx, cz);
+            }
+            {   // research: where your body really is (character +A0) against the gameplay position, on nbash_where
+                static uint64_t chk = 0; if (NbashMs() - chk > 500) { chk = NbashMs(); if (FILE* f = fopen("nbash_whereme", "r")) { fclose(f); DeleteFileA("nbash_whereme");
+                    uint32_t ch = R32(me + 0x119B0); Log("[roam] you: gameplay %.2f %.2f | character +A0 %.2f %.2f +1200 %.2f %.2f\n", RF(me + kPos), RF(me + kPos + 8), RF(ch + 0xA0), RF(ch + 0xA8), RF(ch + 0x1200), RF(ch + 0x1208)); } }
             }
         }
         if (NbashRoamActive())

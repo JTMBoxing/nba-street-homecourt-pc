@@ -281,7 +281,8 @@ PPC_FUNC(sub_821AB8B0)
     std::string l; for (uint32_t id : list) l += " " + std::to_string(id);
     Log("[recruit] hub recruit list (%zu):%s | phase %d\n", list.size(), l.c_str(), s_recPhase.load());
     static uint64_t lastAt = 0; uint64_t now = NbashMs(); if (now - lastAt < 2000) return; lastAt = now;
-    if (s_recPhase.load() == 0 && !list.empty())
+    static const bool recruitRoam = getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '1';   // 5 Dec: off - at this step you are alone and stuck inbounding
+    if (recruitRoam && s_recPhase.load() == 0 && !list.empty())
     {   // the story wants recruits: the court comes up with them on it
         s_recPhase = 1; s_recruitRoam = true; s_roamPending = true;
         Log("[recruit] loading the court - walk up to the recruits\n");

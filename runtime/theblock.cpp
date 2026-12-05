@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <array>
 #include <algorithm>
 #include "theblock.h"
 #ifndef NOMINMAX
@@ -1010,6 +1011,8 @@ void NbashBlockDumpImage(uint8_t* base)
     if (FILE* f = fopen("capture/image.bin", "wb")) { fwrite(base + 0x82000000u, 1, 0x800000, f); fclose(f); Log("[theblock] program image written to capture/image.bin\n"); }
 }
 bool NbashBlockCrowdPending(std::vector<float>& world) { std::lock_guard lk(g_mx); if (!g_crowdPending) return false; world = g_crowdWorld; return true; }
+static std::vector<std::array<float, 3>> g_side;     // courtside spots (court x, z, heading)
+bool NbashBlockSideSpot(int i, float& x, float& z) { std::lock_guard lk(g_mx); if (i < 0 || i >= (int)g_side.size()) return false; x = g_side[i][0]; z = g_side[i][1]; return true; }
 void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, heading per spot (same order as the world list)
 {
     std::lock_guard lk(g_mx); g_crowdPending = false;
@@ -1020,6 +1023,11 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         if (edge > 0.3f && edge < 1.8f) cand.push_back({ edge, x, z, c[i + 2] });
     }
     std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
+    {   // story free roam: up to 12 courtside spots at least 2.5 m apart, for the people around the court (drivecam places them there)
+        g_side.clear();
+        for (auto& k : cand) { bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 2.5f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h }); if (g_side.size() == 12) break; }
+        Log("[theblock] %zu courtside spots for the people around the court\n", g_side.size());
+    }
     std::vector<Cand> pick;
     for (auto& k : cand) { bool ok = true; for (auto& p : pick) if (std::hypot(k.x - p.x, k.z - p.z) < 4.0f) ok = false; if (ok) pick.push_back(k); if (pick.size() == 6) break; }
     if (pick.size() < 3) { Log("[theblock] only %zu courtside crowd spots - the default spots stay\n", pick.size()); return; }
@@ -1030,7 +1038,7 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
     PlaceCrews(); Bump();
 }
 // story free roam begins: this court's crews (the challenge's people are recognised by their player ids)
-void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); g_people.clear(); BuildStoryCrews(); Bump(); Log("[theblock] free roam: %zu story challenges\n", g_onCourt.size()); }
+void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); g_people.clear(); { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } g_crowdFor.clear(); LoadCrowd(court.empty() ? CourtFolder(S.court) : court); } BuildStoryCrews(); Bump(); Log("[theblock] free roam: %zu story challenges\n", g_onCourt.size()); }
 // drivecam.cpp, story free roam: a player on the court (database id; rel 1 crew of the loaded challenge, 2 teammate, 0 hanging around)
 void NbashBlockPersonAt(uint32_t id, int rel, float x, float z)
 {
