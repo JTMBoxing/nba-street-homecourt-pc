@@ -1397,6 +1397,90 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
         // anyone but the user on the practice court (tested: re-sent every 0.7 s with the game's own arguments, nobody moved).
         void NbashBlockChallengerAt(uint32_t id, float x, float z);
         if (NbashRoamActive())
+        {   // 5 Dec 2026, story free roam: the players' animation states. Every character has an EA ANT signal table; the user's is known
+            // (the pad drives it). Where it hangs off the player is learnt once from the user, then every other player gets the story's
+            // idle signals instead of the basketball ones (NBASH_ROAM_SIGS = name=value,... ; default below).
+            uint32_t NbashLatestPadTable(); float NbashTableSignal(uint32_t, const char*, float); void NbashTableSignalsLog(uint32_t, const char*);
+            static int tblWhere = -1; static uint32_t tblOff = 0, tblSub = 0, tblSub2 = 0, tblDelta = 0;   // where: 0 player+off, 1 character+off, 2 *(character+sub)+off
+            uint32_t myTbl = NbashLatestPadTable();
+            if (tblWhere < 0 && Guest(myTbl))
+            {
+                uint32_t ch = R32(me + 0x119B0);
+                for (uint32_t o = 0; o < 0x14000 && tblWhere < 0; o += 4) if (R32(me + o) == myTbl) { tblWhere = 0; tblOff = o; }
+                if (Guest(ch)) for (uint32_t o = 0; o < 0x3000 && tblWhere < 0; o += 4) if (R32(ch + o) == myTbl) { tblWhere = 1; tblOff = o; }
+                if (Guest(ch)) for (uint32_t so = 0; so < 0x800 && tblWhere < 0; so += 4)
+                { uint32_t q = R32(ch + so); if (!Guest(q) || (q & 3)) continue; for (uint32_t o = 0; o < 0x800 && tblWhere < 0; o += 4) if (R32(q + o) == myTbl) { tblWhere = 2; tblSub = so; tblOff = o; } }
+                if (tblWhere < 0)
+                {   // 2 levels down from the character, pointing into the table's object (up to 0x2000 before it)
+                    for (uint32_t so = 0; so < 0x800 && tblWhere < 0; so += 4)
+                    {
+                        uint32_t q = R32(ch + so); if (!Guest(q) || (q & 3)) continue;
+                        for (uint32_t o2 = 0; o2 < 0x400 && tblWhere < 0; o2 += 4)
+                        {
+                            uint32_t q2 = R32(q + o2); if (!Guest(q2) || (q2 & 3)) continue;
+                            for (uint32_t o = 0; o < 0x400 && tblWhere < 0; o += 4) if (R32(q2 + o) == myTbl) { tblWhere = 3; tblSub = so; tblSub2 = o2; tblOff = o; }
+                        }
+                    }
+                }
+                if (tblWhere < 0 && Guest(ch)) { tblWhere = 4; tblDelta = myTbl - ch; }   // last resort: the same distance from the character (checked per player)
+                static int tries = 0; if (tblWhere >= 0 || ++tries == 200) Log("[roamsig] signal table %08X of the user: %s +%X +%X\n", myTbl, tblWhere == 0 ? "player" : tblWhere == 1 ? "character" : tblWhere == 2 ? "character sub-object" : tblWhere == 3 ? "character sub-sub-object" : tblWhere == 4 ? "same distance from the character" : "NOT FOUND", tblSub, tblWhere == 4 ? tblDelta : tblOff);
+                if (tblWhere < 0 && tries >= 200) tblWhere = 99;
+            }
+            auto tableOf = [&](uint32_t pl) -> uint32_t {
+                uint32_t ch = R32(pl + 0x119B0);
+                if (tblWhere == 0) return R32(pl + tblOff);
+                if (tblWhere == 1 && Guest(ch)) return R32(ch + tblOff);
+                if (tblWhere == 2 && Guest(ch) && Guest(R32(ch + tblSub))) return R32(R32(ch + tblSub) + tblOff);
+                if (tblWhere == 3 && Guest(ch) && Guest(R32(ch + tblSub)) && Guest(R32(R32(ch + tblSub) + tblSub2))) return R32(R32(R32(ch + tblSub) + tblSub2) + tblOff);
+                if (tblWhere == 4 && Guest(ch)) { uint32_t t = ch + tblDelta; return NbashTableSignal(t, "SigSIM_DunkGate_1", NAN) > -1.5f ? t : 0u; }
+                return 0; };
+            static std::vector<std::pair<std::string, float>> sigs = [] {
+                std::vector<std::pair<std::string, float>> v; const char* e = getenv("NBASH_ROAM_SIGS");
+                std::string spec = e && *e ? e : "";     // (empty: the story poses below)
+                size_t a2 = 0; while (a2 < spec.size()) { size_t c = spec.find(',', a2); if (c == std::string::npos) c = spec.size(); std::string t = spec.substr(a2, c - a2); size_t eq = t.find('=');
+                    if (eq != std::string::npos) v.push_back({ t.substr(0, eq), (float)atof(t.c_str() + eq + 1) }); a2 = c + 1; }
+                return v; }();
+            {   // test: nbash_roamsigs (same form as NBASH_ROAM_SIGS) replaces the set while running
+                static uint64_t chk = 0; if (NbashMs() - chk > 1000) { chk = NbashMs();
+                    if (FILE* f = fopen("nbash_roamsigs", "r")) { char l[512] = {}; if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); DeleteFileA("nbash_roamsigs");
+                        std::string spec = l; while (!spec.empty() && (spec.back() == '\n' || spec.back() == '\r')) spec.pop_back();
+                        sigs.clear(); size_t a2 = 0; while (a2 < spec.size()) { size_t c = spec.find(',', a2); if (c == std::string::npos) c = spec.size(); std::string t = spec.substr(a2, c - a2); size_t eq = t.find('=');
+                            if (eq != std::string::npos) sigs.push_back({ t.substr(0, eq), (float)atof(t.c_str() + eq + 1) }); a2 = c + 1; }
+                        Log("[roamsig] test set: %s\n", spec.c_str()); } } }
+            std::vector<StoryPl> plist; { std::lock_guard lk(g_storyMx); plist = g_storyPl; }
+            static uint64_t lastLog = 0; bool logNow = NbashMs() - lastLog > 6000; if (logNow) lastLog = NbashMs();
+            if (logNow && Guest(myTbl)) NbashTableSignalsLog(myTbl, "you");
+            if (Guest(myTbl))
+            {   // you: the story's standing-easy idle when you stand still (no basketball stance in free roam); walking clears it
+                // (by the stick, not by moving: the standing idle holds a player in place, so it is let go the moment you push the stick)
+                extern std::atomic<uint64_t> g_lastStickAt;
+                bool still = NbashMs() - g_lastStickAt.load() > 500;
+                NbashTableSignal(myTbl, "SigSIM_CreateBaller_Idle", still ? 1.0f : 0.0f);
+                NbashTableSignal(myTbl, "SigSIM_CarryBall", 0.0f); NbashTableSignal(myTbl, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(myTbl, "SigSIM_PracticeMode", 0.0f);
+            }
+            for (auto& q : plist)
+            {
+                uint32_t pl = q.pl; if (!Guest(pl) || pl == me || R32(pl + kTeam) == 0) continue;
+                uint32_t t = tableOf(pl); if (!Guest(t)) continue;
+                if (!sigs.empty()) for (auto& [n, v] : sigs) NbashTableSignal(t, n.c_str(), v);
+                else
+                {   // the story's own idles (the animations the story's front-end scenes and its people on the courts use), one per person,
+                    // picked from his database id so he keeps it: standing easy, arms folded, leaning back, leaning on one side.
+                    // Nothing of basketball: no ball carried, no ball-carrier stance.
+                    static const char* kPose[4] = { "SigSIM_CreateBaller_Idle", "SigSIM_Crowd_Sitting", "SigSIM_Crowd_LeanBack", "SigSIM_Crowd_LeanLeft" };
+                    uint32_t ch = R32(pl + 0x119B0); uint32_t id = Guest(ch) ? R32(ch + 0x68) : pl >> 4;
+                    // (tested 5 Dec: standing easy and arms folded play on every player; the two lean poses did not take on all of them,
+                    //  so they are kept for when they do: NBASH_ROAM_LEANS=1)
+                    static const bool leans = getenv("NBASH_ROAM_LEANS") && *getenv("NBASH_ROAM_LEANS") == '1';
+                    int pick = int((id * 2654435761u) >> 30) & (leans ? 3 : 1);
+                    for (int k = 0; k < 4; k++) NbashTableSignal(t, kPose[k], k == pick ? 1.0f : 0.0f);
+                    NbashTableSignal(t, "SigSIM_CarryBall", 0.0f); NbashTableSignal(t, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(t, "SigSIM_PracticeMode", 0.0f);
+                    NbashTableSignal(t, "SigSIM_Relaxed", 1.0f);
+                }
+                static int logged = 0; if (logNow && logged < 60) { logged++; char tag[48]; snprintf(tag, sizeof tag, "player %08X", pl); NbashTableSignalsLog(t, tag); }
+            }
+        }
+        if (NbashRoamActive())
         {   // story free roam: every player on the court with his database id and who he is to you
             void NbashBlockPersonAt(uint32_t id, int rel, float x, float z);
             std::vector<StoryPl> list; { std::lock_guard lk(g_storyMx); list = g_storyPl; }

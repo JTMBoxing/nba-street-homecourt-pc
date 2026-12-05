@@ -632,3 +632,38 @@ float NbashSigSpeedNow()
     const int var = NbashSigVariant(); if (var >= 1 && var <= 4 && per[var] > 0.0f) return per[var];
     const float k = NbashSigSpeed(); return k > 1.0f && var >= 2 ? k * extra : k;      // 2 double crossover, 3 behind-the-back, 4 spin
 }
+
+// 5 Dec 2026, story free roam: any character's engine signals by name (the table is the character's EA ANT signal table).
+// value: NaN reads; otherwise writes. Returns the value before (-2 when the signal is not known / not in that table).
+float NbashTableSignal(uint32_t table, const char* name, float value)
+{
+    uint32_t key = 0;
+    {
+        std::lock_guard lk(g_lock);
+        auto k = g_allKeys.find(name); if (k != g_allKeys.end()) key = k->second;
+        if (!key) { auto k2 = g_keysByName.find(name); if (k2 != g_keysByName.end()) key = k2->second; }
+    }
+    if (!key || table < 0x40000000 || table >= 0xC0000000) return -2.0f;
+    uint32_t inst = FindSignal(table, key);
+    if (inst < 0x40000000 || inst >= 0xC0000000) return -2.0f;
+    uint32_t old = GR32(inst + 4); float f; memcpy(&f, &old, 4);
+    if (value == value) { uint32_t nv; memcpy(&nv, &value, 4); *(uint32_t*)(g_base + inst + 4) = __builtin_bswap32(nv); }
+    return f;
+}
+// every known signal of a table that is not zero (and, once, every SigSIM_ name the game knows)
+void NbashTableSignalsLog(uint32_t table, const char* tag)
+{
+    std::vector<std::pair<std::string, uint32_t>> keys;
+    { std::lock_guard lk(g_lock); for (auto& kv : g_allKeys) keys.push_back(kv); for (auto& kv : g_keysByName) keys.push_back(kv); }
+    static bool names = false;
+    if (!names) { names = true; std::string l; for (auto& [n, k] : keys) if (!strncmp(n.c_str(), "SigSIM_", 7)) l += " " + n; Log("[roamsig] SigSIM names known (%zu signals):%s\n", keys.size(), l.c_str()); }
+    std::string line;
+    for (auto& [name, key] : keys)
+    {
+        uint32_t inst = FindSignal(table, key);
+        if (inst < 0x40000000 || inst >= 0xC0000000) continue;
+        uint32_t v = GR32(inst + 4); float f; memcpy(&f, &v, 4);
+        if (f != 0.0f) { char b[96]; snprintf(b, sizeof b, " %s=%g", name.c_str(), f); line += b; }
+    }
+    Log("[roamsig] %s table %08X:%s\n", tag, table, line.c_str());
+}

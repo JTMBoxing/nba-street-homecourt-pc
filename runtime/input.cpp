@@ -223,6 +223,7 @@ namespace
 }
 
 static std::atomic<uint32_t> g_lastPad1{0};
+std::atomic<uint64_t> g_lastStickAt{0};
 uint32_t NbashPadButtons() { return g_lastPad1.load(); }
 
 uint64_t NbashMs()
@@ -664,6 +665,7 @@ IMPORT(XamInputGetState)
             prev1 = now1;
         }
         g_lastPad1 = p.buttons | (uint32_t(p.rt) << 16);
+        { extern std::atomic<uint64_t> g_lastStickAt; if (int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly > int64_t(8000) * 8000) g_lastStickAt = NbashMs(); }   // (story free roam: when you last pushed the stick)
     }
     // dunk only with turbo: a dunk started without turbo becomes a layup (quick tap) -- gameplay.cpp
     if (user == 0)
