@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <string>
+bool NbashRoamActive();                   // blockmode.cpp: story free roam is on
 
 std::atomic<uint64_t> g_nbashFastUntil{0};   // while NbashMs() < this: game clock speed = g_nbashFastSpeed (actiontrace.cpp) and the main loop is not held to 60 Hz (loopstats.cpp)
 float g_nbashFastSpeed = 5.0f;
@@ -627,6 +628,15 @@ PPC_FUNC(sub_820F6F48)
                 if (g_storyTestLaunched.load() && ctx.r4.u32 == 2 && ctx.r5.u32 == 32 && Guest(ctx.r6.u32) && ctx.r6.u32 != seen && ctx.r6.u32 != g_storyControl.load())
                 { uint32_t ch = R32(ctx.r6.u32 + 0x119B0); if (Guest(ch)) { seen = ctx.r6.u32; void NbashBlockSetBaller(int); NbashBlockSetBaller((int)R32(ch + 0x68)); } }
             }
+            {   // story free roam: everybody but the user stands idle (the classes the game itself gives a player standing on a practice court)
+                static std::atomic<uint32_t> roamUser{0};
+                if (ctx.r4.u32 == 2 && ctx.r5.u32 == 32) roamUser = ctx.r6.u32;
+                if (NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load())
+                {
+                    static const uint32_t idle[8] = { 0, 0, 31, 66, 88, 112, 116, 118 };
+                    uint32_t L = ctx.r4.u32; if (L >= 2 && L < 8 && ctx.r5.u32 != idle[L]) ctx.r5.u64 = idle[L];
+                }
+            }
             if (g_storyTestLaunched.load() && ctx.r6.u32 == g_storyControl.load() && ctx.r4.u32 == 2 && ctx.r5.u32 != 32)
             { static int n = 0; if (n++ < 20) Log("[story] kept player %08X on class 32 (game wanted %u)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
             if (g_storyTestLaunched.load()) { static int n = 0; if (n < 3000) { n++; Log("[story] behaviour layer %u class %u player %08X\n", ctx.r4.u32, ctx.r5.u32, ctx.r6.u32); }
@@ -738,7 +748,7 @@ PPC_FUNC(sub_82164D20)
     float ux, uy, uz;
     if (!CourtPos(ctx, base, u, ux, uy, uz)) return;
     { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); void NbashBlockTick(float, float);
-      if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load())
+      if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive()))
       {
           NbashBlockTick(ux, uz);
           extern void NbashBlockHideHelp(PPCContext& ctx, uint8_t* base); NbashBlockHideHelp(ctx, base);   // the practice help box
@@ -1154,7 +1164,7 @@ PPC_FUNC(sub_82164D20)
     {   // The Block (4 Dec 2026): a park camera like the 2K park - low, close and behind the player, turning to follow the way he walks
         // (court metres).  NBASH_BLOCK_CAM_BACK / _HT / _LOOKH / _AHEAD tune it.
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
-        if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load())
+        if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive()))
         {
             static float hx = 1.0f, hz = 0.0f, px = ux, pz = uz; static bool init = false;
             if (!init) { init = true; px = ux; pz = uz; hx = ux > 0 ? 1.0f : -1.0f; hz = 0.0f; }
@@ -1219,10 +1229,10 @@ PPC_FUNC(sub_82164D20)
     }
     if (kind < 0) return;
     CamMenuFrame();
-    { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load()) camOpt = 0; }   // The Block: always the park camera
+    { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive())) camOpt = 0; }   // The Block: always the park camera
     if (camOpt >= 3) return;      // Classic / Sideline / Spectator: everything above keeps running (so switching back is seamless) but the game's own camera is left alone
     WF(out, nex); WF(out + 4, ney); WF(out + 8, nez);
-    { extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && g_practice.load()) { void NbashBlockCamera(float, float, float, float, float, float, float); static const float FV = Env("NBASH_DC_FOV", 0.54f); NbashBlockCamera(nex, ney, nez, lx, ly, lz, FV); } }
+    { extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive())) { void NbashBlockCamera(float, float, float, float, float, float, float); static const float FV = Env("NBASH_DC_FOV", 0.54f); NbashBlockCamera(nex, ney, nez, lx, ly, lz, FV); } }
     // same lens all the time: the game widens it and tilts the picture when the gamebreaker meter is full (+32 = field of view, +36 = roll)
     { static const float FOVV = Env("NBASH_DC_FOV", 0.54f); if (FOVV > 0) { WF(out + 32, FOVV); WF(out + 36, 0.0f); } }
     float ox = lx - nex, oy = ly - ney, oz = lz - nez;
@@ -1350,7 +1360,8 @@ PPC_FUNC(sub_820EDBE8)
 }
 
 // 4 Dec 2026, The Block: lets input.cpp know when the practice court is up
-bool NbashPracticeOn() { return g_practice.load(); }
+bool NbashRoamActive();
+bool NbashPracticeOn() { return g_practice.load() || NbashRoamActive(); }   // The Block court: practice, or story free roam
 
 // The Block: nobody but the user's player on the court (now done in the sub_820F6F48 hook with sub_821833A8).  The game's own hide function sub_821896D0(player, hide) (it logs
 // "Player is already Hidden" / "Expose the hidden Player"; flag byte at player+0x13DD8) takes a player out of the scene lists.

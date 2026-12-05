@@ -32,6 +32,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <windows.h>
+bool NbashRoamActive(); void NbashStoryRoamAccept();   // blockmode.cpp: story free roam
 void Log(const char* fmt, ...);
 uint64_t NbashMs();
 std::string GameRoot();   // kernel.cpp
@@ -278,6 +279,8 @@ namespace
     std::vector<std::pair<int, Spot>> g_onCourt;    // (roster line, spot): the spot is his HOME spot on the court (walk orders go there)
     std::vector<std::pair<int, Spot>> g_live;       // (roster line, where he really is now) - names, talk and bubbles follow this
     Spot Live(const std::pair<int, Spot>& oc) { for (auto& l : g_live) if (l.first == oc.first) return l.second; return oc.second; }
+    // story free roam: only people who are really standing on the court get a name and can be talked to
+    bool Present(const std::pair<int, Spot>& oc) { if (!NbashRoamActive()) return true; for (auto& l : g_live) if (l.first == oc.first) return true; return false; }
     int g_nearCrew = -1;
     bool Beaten(int i) { return i < (int)S.beaten.size() && S.beaten[i] == '1'; }
     void LoadCrowd(const std::string& court);
@@ -486,7 +489,11 @@ namespace
                 Open(BuildBoard, 0); return;
             }
             case CrewTalk:
-                if (g_sel == 0 && g_station >= 0) { int i = g_station; Close(); StartCrewGame(i); return; }
+                if (g_sel == 0 && g_station >= 0)
+                {   // story free roam: the real match through the story; practice court: the old timed game
+                    if (NbashRoamActive()) { Close(); NbashStoryRoamAccept(); return; }
+                    int i = g_station; Close(); StartCrewGame(i); return;
+                }
                 Close(); return;
             case StoryTalk:
                 if (S.step == 0 && S.chapter < kChapters - 1) { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); }
@@ -524,6 +531,7 @@ namespace
             for (int i = 0; i < kParkStations; i++)
             {
                 if (i == kStoryStation) continue;      // no "Story" spot: the whole mode is the story
+                if (NbashRoamActive() && (i == 2 || i == 4)) continue;   // story free roam: no name over a spot where nobody stands
                 float sx, sy, d; BlockMarker m; m.isNear = i == g_near; m.name = kSt[i].place;
                 if (!Project(kSt[i].x, 2.5f, kSt[i].z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680)
                 {   // off screen: a pointer on the edge of the screen in its direction (behind = bottom)
@@ -543,6 +551,7 @@ namespace
         if (now - g_camAt < 500 && g_menu == Closed && g_act == None)
             for (auto& oc : g_onCourt)
             {   // challengers on the court: a red star for crews, blue for 1-on-1 recruits, gold for the boss; only drawn when on screen
+                if (!Present(oc)) continue;
                 const Crew& c = g_crews[oc.first]; float sx, sy, d;
                 if (!Project(Live(oc).x, 2.3f, Live(oc).z, sx, sy, d) || sx < 40 || sx > 1240 || sy < 90 || sy > 680) continue;
                 BlockMarker m; m.isNear = oc.first == g_nearCrew; m.x = sx; m.y = sy; m.scale = std::clamp(9.0f / d, 0.45f, 1.3f);
@@ -745,7 +754,7 @@ void NbashBlockTick(float ux, float uz)
         }
     }
     int nearIdx = -1; float best = kReach;
-    for (int i = 0; i < kParkStations; i++) { if (i == kStoryStation) continue; float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
+    for (int i = 0; i < kParkStations; i++) { if (i == kStoryStation || (NbashRoamActive() && (i == 2 || i == 4))) continue; float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
     if (nearIdx != g_near) { g_near = nearIdx; Bump(); }
     // a new chapter starts on its own: its goal goes up on the info strip with a short notice (no story stop to walk to)
     if (S.identity != 0 && S.step == 0 && S.chapter < kChapters - 1 && g_menu == Closed && g_act == None)
@@ -753,7 +762,7 @@ void NbashBlockTick(float ux, float uz)
     if (S.identity == 0 && g_menu == Closed) { Open(Intro, -1); Log("[theblock] first visit: Create a Baller / Select a Superstar\n"); }
     { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } if (court != g_crewsFor) { LoadCrews(court); PlaceCrews(); Bump(); } }
     int nc = -1; float bc = 2.2f;
-    for (auto& oc : g_onCourt) { float d = std::hypot(ux - Live(oc).x, uz - Live(oc).z); if (d < bc) { bc = d; nc = oc.first; } }
+    for (auto& oc : g_onCourt) { if (!Present(oc)) continue; float d = std::hypot(ux - Live(oc).x, uz - Live(oc).z); if (d < bc) { bc = d; nc = oc.first; } }
     if (nc != g_nearCrew) { g_nearCrew = nc; Bump(); }
     // 5 Dec 2026 (user): conversations are never opened for you - walk up to a person and press Y to talk to him; walking off
     // ends a conversation that is open
@@ -829,7 +838,7 @@ int NbashBlockLaunchLeads(uint32_t* out, int max)
 bool NbashBlockSpotOfPlayer(uint32_t id, float& x, float& z)
 {
     std::lock_guard lk(g_mx);
-    for (auto& oc : g_onCourt) if (!g_crews[oc.first].ids.empty() && g_crews[oc.first].ids[0] == id) { x = oc.second.x; z = oc.second.z; return true; }
+    for (auto& oc : g_onCourt) for (uint32_t m : g_crews[oc.first].ids) if (m == id) { x = oc.second.x; z = oc.second.z; return true; }
     return false;
 }
 // 5 Dec 2026: the challengers cannot be walked anywhere on the practice court (the game holds their position), so each crew's spot
@@ -838,7 +847,7 @@ void NbashBlockChallengerAt(uint32_t id, float x, float z)
 {
     std::lock_guard lk(g_mx);
     for (auto& oc : g_onCourt)
-        if (!g_crews[oc.first].ids.empty() && g_crews[oc.first].ids[0] == id)
+        if (std::find(g_crews[oc.first].ids.begin(), g_crews[oc.first].ids.end(), id) != g_crews[oc.first].ids.end())
         {
             bool have = false;
             for (auto& l : g_live) if (l.first == oc.first) { have = true; if (std::fabs(l.second.x - x) > 0.05f || std::fabs(l.second.z - z) > 0.05f) { l.second = { x, z }; Bump(); } }
@@ -873,6 +882,8 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
     for (auto& p : pick) Log("[theblock] courtside spot %.1f %.1f (heading %.0f, %.1f m off the lines)\n", p.x, p.z, p.h, p.edge);
     PlaceCrews(); Bump();
 }
+// story free roam begins: this court's crews (the challenge's people are recognised by their player ids)
+void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); LoadCrews(CourtFolder(S.court)); PlaceCrews(); Bump(); Log("[theblock] free roam: %zu crews on %s\n", g_onCourt.size(), CourtFolder(S.court)); }
 int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }
 // player 1's buttons (pressed this read). true = the Block used them (the game must not see them)
 bool NbashBlockInput(uint16_t pressed, uint16_t held)
@@ -900,6 +911,12 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         return true;
     }
     if (g_act != None && (pressed & BACK)) { EndAct(false); return true; }
+    if (pressed & Y)
+    {   // log each talk press: who is near and how far the people are
+        std::string w; char t[96];
+        for (auto& oc : g_onCourt) { snprintf(t, sizeof t, " %s %.1f m", Lead(g_crews[oc.first]).c_str(), std::hypot(g_ux - Live(oc).x, g_uz - Live(oc).z)); w += t; }
+        Log("[theblock] Y at %.2f %.2f: near crew %d station %d |%s\n", g_ux, g_uz, g_nearCrew, g_near, w.c_str());
+    }
     if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
     return false;

@@ -8,6 +8,7 @@
 //                      original Homecourt Challenge match; the test launcher walks the menus there automatically (input.cpp).
 #include "guest.h"
 #include <atomic>
+#include <mutex>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -42,7 +43,7 @@ PPC_FUNC(sub_821EFF40)
     // NBASH_BLOCK_STORYROAM=1 (5 Dec 2026, user: free roam on the story mode itself, not a practice court): the original Homecourt
     // Challenge session runs unchanged and The Block's free-roam layer is switched on inside it
     static const bool storyRoam = [] { const char* v = getenv("NBASH_BLOCK_STORYROAM"); return v && *v == '1'; }();
-    if (storyRoam && mode == 1) { g_blockLaunched = true; Log("[block] STORY ROAM: free roam layer on inside the story session\n"); }
+    if (storyRoam && mode == 1) { extern std::atomic<bool> g_storySession; g_storySession = true; Log("[roam] story session started: free roam runs between its matches\n"); }
     if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
     // 5 Dec 2026: free roam launched straight through the game's own Practice (CmdGame.LaunchPractice, mode 4, lr 821A8EE0 path)
     // counts as The Block too; the user's slot gets the story baller (NbashFreeRoamLaunch sets it before the call)
@@ -98,6 +99,7 @@ void BlockFlashCall(PPCContext& ctx, uint8_t* base)
             Log("[save] %s argc %u: r7 %08X '%s' r8 %08X '%s' (lr %08X)\n", s, ctx.r6.u32, ctx.r7.u32, str(ctx.r7.u32).c_str(), ctx.r8.u32, str(ctx.r8.u32).c_str(), (uint32_t)ctx.lr);
         }
     }
+    if (path == 0x82088294) { void NbashRoamHudInit(); NbashRoamHudInit(); }      // gHudScreen.InitGUI: a match world is up
     if (NbashBlockMode() && g_blockLaunched.load() && path == kShowHud) { Log("[block] HUD show -> hide\n"); ctx.r3.u64 = kHideHud; }
 }
 
@@ -228,4 +230,91 @@ void NbashFreeRoamLaunch(PPCContext& ctx, uint8_t* base)
         Log("[freeroam] calling %s\n", text); __imp__sub_822DFB10(c, base); };
     call("_global.CmdPlayNow.MountCreatePlayersInDatabases");
     call("_global.CmdGame.LaunchPractice");
+}
+
+// ============================================================================================================================
+// STORY FREE ROAM (5 Dec 2026, recode). The original Homecourt Challenge runs unchanged; between its matches the player roams the story
+// court inside the story's own match world:
+//   hub (Playground, seen by CmdPlayground.GetChallengeList)  ->  ChallengeAccepted(0) with roam on  ->  the match world loads; while
+//   roaming the HUD is hidden, the other players are held (idle behaviours), The Block layer (walk, park camera, people, talk) runs
+//   accepting a challenger  ->  roam off, CmdGame.QuitMatch  ->  hub  ->  ChallengeAccepted(0) with roam off: the original intro and
+//   the regular match  ->  after it the story's results, the hub again  ->  roam again.
+// NBASH_BLOCK_STORYROAM=1 turns it on (with NBASH_BLOCK=1).
+std::atomic<bool> g_storySession{false};
+static std::atomic<bool> s_roamOn{false}, s_roamPending{false}, s_wantMatch{false}, s_inMatch{false};
+static std::atomic<uint64_t> s_hubCallAt{0};
+static std::string s_roamQueued; static std::mutex s_roamMx;
+bool NbashRoamActive() { return s_roamOn.load(); }
+static void RoamQueue(const char* path) { std::lock_guard lk(s_roamMx); s_roamQueued = path; }
+void NbashRoamHudInit()
+{
+    if (!g_storySession.load()) return;
+    if (s_roamPending.exchange(false)) { s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
+}
+void NbashStoryRoamAccept()
+{
+    if (!s_roamOn.load()) return;
+    s_roamOn = false; g_blockLaunched = false; s_wantMatch = true;
+    Log("[roam] challenge accepted - back to the story for the real match\n");
+    RoamQueue("_global.CmdGame.QuitMatch");
+}
+// CmdPlayground.GetChallengeList (sub_821AB450): the Playground hub is building its challenge list
+extern "C" PPC_FUNC(__imp__sub_821AB450);
+PPC_FUNC(sub_821AB450)
+{
+    __imp__sub_821AB450(ctx, base);
+    if (!g_storySession.load()) return;
+    uint64_t now = NbashMs(); if (now - s_hubCallAt.load() < 4000) return; s_hubCallAt = now;
+    if (s_roamOn.exchange(false)) { g_blockLaunched = false; }
+    if (s_wantMatch.exchange(false)) { s_inMatch = true; Log("[roam] hub: starting the real match\n"); }
+    else { s_inMatch = false; s_roamPending = true; Log("[roam] hub: loading the court for free roam\n"); }
+    RoamQueue("@challenge");
+}
+// runs on the pad poll (XamInputGetState): queued story calls, 1.5 s after they were queued so the hub has finished building
+void NbashRoamPump(PPCContext& ctx, uint8_t* base)
+{
+    static uint64_t queuedAt = 0; static std::string last;
+    std::string q; { std::lock_guard lk(s_roamMx); q = s_roamQueued; }
+    if (q.empty()) { queuedAt = 0; return; }
+    uint64_t now = NbashMs(); if (!queuedAt || q != last) { queuedAt = now; last = q; return; }
+    if (now - queuedAt < 1500) return;
+    { std::lock_guard lk(s_roamMx); s_roamQueued.clear(); }
+    std::string path = q == "@challenge" ? "_global.playgroundmenu.mThis.ChallengeAccepted" : q;
+    static uint32_t buf = 0; if (!buf) buf = AllocSystem(256, 16);
+    memset(base + buf, 0, 256); memcpy(base + buf, path.c_str(), path.size() + 1);
+    PPCContext c = ctx; c.r3.u64 = buf; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0; c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+    if (q == "@challenge") { memcpy(base + buf + 128, "0", 2); c.r6.u64 = 1; c.r7.u64 = buf + 128; }
+    Log("[roam] calling %s%s\n", path.c_str(), q == "@challenge" ? "(0)" : "");
+    __imp__sub_822DFB10(c, base);
+}
+
+// research (5 Dec 2026): nbash_memgrep "<text>" logs every place the text sits in game memory, with the readable strings around it
+// (finds the hub's flash function names once its movie is loaded)
+void NbashMemGrep(uint8_t* base)
+{
+    static uint64_t lastChk = 0; uint64_t now = NbashMs(); if (now - lastChk < 500) return; lastChk = now;
+    FILE* f = fopen("nbash_memgrep", "r"); if (!f) return;
+    char want[128] = {}; if (!fgets(want, sizeof want, f)) want[0] = 0; fclose(f); DeleteFileA("nbash_memgrep");
+    size_t n = strlen(want); while (n && (want[n - 1] == '\n' || want[n - 1] == '\r')) want[--n] = 0;
+    if (!n) return;
+    int hits = 0;
+    for (uint64_t a = 0x10000; a < 0x100000000ull && hits < 24; )
+    {
+        MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+        uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+        if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        {
+            for (uint64_t p = std::max(rb, a); p + n < re && hits < 24; p++)
+                if (base[p] == (uint8_t)want[0] && !memcmp(base + p, want, n))
+                {
+                    hits++; std::string ctxs; uint64_t s = p > rb + 600 ? p - 600 : rb, e = std::min(re, p + 900);
+                    std::string cur;
+                    for (uint64_t q = s; q < e; q++) { char c = (char)base[q]; if (c >= 32 && c < 127) cur += c; else { if (cur.size() >= 4) ctxs += cur + " | "; cur.clear(); } }
+                    Log("[memgrep] '%s' at %08llX: %s\n", want, (unsigned long long)p, ctxs.c_str());
+                    p += n;
+                }
+        }
+        a = re;
+    }
+    Log("[memgrep] '%s': %d hits\n", want, hits);
 }
