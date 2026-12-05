@@ -21,3 +21,4 @@ saves/
 nbash_log*.txt
 nbash_*probe*.txt
 thirdparty/ffmpeg-win/
+__pycache__/
