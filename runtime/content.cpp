@@ -2,6 +2,7 @@
 // Modelled on Xenia: one hard drive (device 1), saves stored as plain folders next to the program
 // in saves/<content file name>/. When the game "creates" a save container it mounts it under a
 // drive name of its choice (e.g. "save:"), and file paths under that name go to the folder.
+#include <cstdlib>
 #include "guest.h"
 #include <filesystem>
 #include <map>
@@ -29,7 +30,10 @@ namespace
 
     fs::path SavesRoot()
     {
-        fs::path p = fs::path(GameRoot()).parent_path() / "saves";
+        // NBASH_SAVEDIR (5 Dec 2026): test runs keep their game saves in another folder next to the game (e.g. saves_test), so a
+        // test that walks through Homecourt Challenge never writes the player's real profile in saves/
+        const char* dir = getenv("NBASH_SAVEDIR");
+        fs::path p = fs::path(GameRoot()).parent_path() / (dir && *dir ? dir : "saves");
         std::error_code ec; fs::create_directories(p, ec);
         return p;
     }

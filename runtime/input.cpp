@@ -120,6 +120,9 @@ namespace
                 // menu path (4 Dec 2026, story mode): title Start x3, autosave A, profile A, main menu Down + A (Game Modes),
                 // A (Homecourt Challenge), A (Easy) - one press every 2.5 s from second 12, then idle (the launch ends the autopilot)
                 // NBASH_PRACTICE=1 (test only): the old route through Pick Up Game (A, A, Start ... until the launch), which has players
+                // NBASH_BLOCK_NOAUTO=1 (research, 5 Dec 2026): no automatic menu walk at all - the menus are driven by hand (nbash_hold)
+                static const bool noAuto = getenv("NBASH_BLOCK_NOAUTO") && *getenv("NBASH_BLOCK_NOAUTO") == '1';
+                if (noAuto) return false;
                 static const bool viaPickup = getenv("NBASH_PRACTICE") && *getenv("NBASH_PRACTICE") == '1';
                 if (viaPickup)
                 {

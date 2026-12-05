@@ -103,9 +103,9 @@ OPS = {0x00: 'End', 0x04: 'NextFrame', 0x05: 'PrevFrame', 0x06: 'Play', 0x07: 'S
        0x81: 'GotoFrame', 0x83: 'GetURL', 0x87: 'StoreRegister', 0x88: 'ConstantPool', 0x8A: 'WaitForFrame', 0x8B: 'SetTarget', 0x8C: 'GotoLabel',
        0x8E: 'DefineFunction2', 0x94: 'With', 0x96: 'Push', 0x99: 'Jump', 0x9A: 'GetURL2', 0x9B: 'DefineFunction', 0x9D: 'If', 0x9E: 'Call', 0x9F: 'GotoFrame2'}
 
-def disasm(apt, at, limit=100000, out=None, depth=0):
+def disasm(apt, at, limit=100000, out=None, depth=0, pool=None):
     d, u = apt.d, apt.u
-    pool = []; lines = out if out is not None else []; p = at; end = at + limit
+    pool = list(pool) if pool else []; lines = out if out is not None else []; p = at; end = at + limit
     def citem(i):
         t, v = apt.citems[i]
         if t == 8: return repr(pool[v]) if v < len(pool) else 'pool%d' % v
@@ -127,11 +127,11 @@ def disasm(apt, at, limit=100000, out=None, depth=0):
         elif op == 0x9B:
             nm, np_, pl, size = apt.s(u(q)), u(q + 4), u(q + 8), u(q + 12)
             txt += ' %s(%s) size %d' % (nm, ', '.join(apt.s(u(pl + 4*k)) for k in range(np_)), size); q += 24
-            lines.append('  ' * depth + '%05x %s' % (p, txt)); disasm(apt, q, size, lines, depth + 1); p = q + size; continue
+            lines.append('  ' * depth + '%05x %s' % (p, txt)); disasm(apt, q, size, lines, depth + 1, pool); p = q + size; continue
         elif op == 0x8E:
             nm, np_, nreg, flags, pl, size = apt.s(u(q)), u(q + 4), d[q + 8], (d[q + 9] << 8) | d[q + 10], u(q + 12), u(q + 16)
             txt += ' %s(%s) regs %d size %d' % (nm, ', '.join('r%d:%s' % (u(pl + 8*k), apt.s(u(pl + 8*k + 4))) for k in range(np_)), nreg, size); q += 28
-            lines.append('  ' * depth + '%05x %s' % (p, txt)); disasm(apt, q, size, lines, depth + 1); p = q + size; continue
+            lines.append('  ' * depth + '%05x %s' % (p, txt)); disasm(apt, q, size, lines, depth + 1, pool); p = q + size; continue
         elif op >= 0x80 and op not in OPS: txt += ' ?? %s' % d[q:q+12].hex(); q += 4
         lines.append('  ' * depth + '%05x %s' % (p, txt))
         if op == 0x00: break
