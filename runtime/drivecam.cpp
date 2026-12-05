@@ -485,15 +485,20 @@ namespace
             uint32_t ch = 0; for (int k = 0; k < nChar; k++) if (charOf[k][0] == pl) ch = charOf[k][1];
             if (!ch && nChar < 8)
             {
+                // 4 Dec: the game keeps it at +0x119B0 (the AI data pointer, kBrain); the scan below is only the fallback, and it now
+                // takes aligned objects only (Hometown Park: the scan found an odd address at +1D18 and the hide never happened)
+                auto isChar = [&](uint32_t q) { if (!Guest(q) || (q & 3)) return false; uint32_t idx = R32(q + 100), qt = R32(q + 16);
+                    return idx < 8 && Guest(qt) && !(qt & 3) && Guest(R32(qt + 12)) && Guest(R32(qt + 40)) && Guest(R32(qt + 124)); };
+                if (isChar(R32(pl + 0x119B0))) { ch = R32(pl + 0x119B0); Log("[theblock] player %08X: character object %08X at +119B0\n", pl, ch); }
                 for (uint32_t o = 0; o < 0x14000 && !ch; o += 4)
                 {
-                    uint32_t q = R32(pl + o); if (!Guest(q) || (q >= pl && q < pl + 0x14000)) continue;
+                    uint32_t q = R32(pl + o); if (!Guest(q) || (q & 3) || (q >= pl && q < pl + 0x14000)) continue;
                     uint32_t idx = R32(q + 100), qt = R32(q + 16);
-                    if (idx < 8 && Guest(qt) && Guest(R32(qt + 12)) && Guest(R32(qt + 40)) && Guest(R32(qt + 124))) { ch = q; Log("[theblock] player %08X: character object %08X at +%X (index %u)\n", pl, q, o, idx); }
+                    if (isChar(q)) { ch = q; Log("[theblock] player %08X: character object %08X at +%X (index %u)\n", pl, q, o, idx); }
                 }
-                charOf[nChar][0] = pl; charOf[nChar][1] = ch ? ch : 1; nChar++;
+                if (ch) { charOf[nChar][0] = pl; charOf[nChar][1] = ch; nChar++; }      // not found yet: look again next time
             }
-            if (ch <= 1) continue;
+            if (!ch) continue;
             uint32_t t = R32(ch + 16); if (!Guest(t)) continue;
             uint32_t mgr = R32(t + 12), l40 = R32(t + 40), l44 = R32(t + 44), l60 = R32(t + 60), l64 = R32(t + 64), l124 = R32(t + 124);
             // a real manager is an object whose first word is its class table in the game's code (0x82..); fill patterns such as

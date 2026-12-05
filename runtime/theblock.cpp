@@ -755,7 +755,15 @@ void NbashBlockTrick()
     if (g_actCount >= g_actGoal) EndAct(true);
 }
 // where the people of the block stand (court metres); i = 0..4
-bool NbashBlockNpcSpot(int i, float& x, float& z) { if (i < 0 || i >= 5) return false; x = kSt[i].x; z = kSt[i].z + (kSt[i].z > 0 ? 0.9f : -0.9f); return true; }
+// 4 Dec 2026: the other players of the practice set-up are the story's ballers - player i stands at the i-th challenger spot on the
+// court (the crews of this round, then the boss); players with no challenger to stand for are hidden (drivecam.cpp)
+bool NbashBlockNpcSpot(int i, float& x, float& z)
+{
+    std::lock_guard lk(g_mx);
+    if (i < 0 || i >= (int)g_onCourt.size()) return false;
+    x = g_onCourt[i].second.x; z = g_onCourt[i].second.z; return true;
+}
+int NbashBlockNpcCount() { std::lock_guard lk(g_mx); return g_blockActive ? (int)g_onCourt.size() : 5; }
 // player 1's buttons (pressed this read). true = the Block used them (the game must not see them)
 bool NbashBlockInput(uint16_t pressed, uint16_t held)
 {
