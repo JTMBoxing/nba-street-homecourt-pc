@@ -124,8 +124,12 @@ void NbashBlockPromptTest(PPCContext& ctx, uint8_t* base)
     memset(base + buf, 0, 2048); uint32_t at = buf; std::vector<uint32_t> ptrs;
     for (auto& s : p) { memcpy(base + at, s.c_str(), s.size() + 1); ptrs.push_back(at); at += (uint32_t(s.size()) + 16) & ~15u; }
     PPCContext c = ctx; c.r3.u64 = ptrs[0]; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = ptrs.size() - 1;
+    // varargs: r7..r10 then the caller's stack (the callee spills r7..r10 next to its stack arguments: r1+56.. as seen from here)
     uint64_t* regs[] = { &c.r7.u64, &c.r8.u64, &c.r9.u64, &c.r10.u64 };
     for (size_t i = 1; i < ptrs.size() && i <= 4; i++) *regs[i - 1] = ptrs[i];
+    // a fresh frame below the current stack: the callee stores r7..r10 at r1+48..72 and reads later arguments from r1+80, +88 ... (8-byte slots)
+    c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+    for (size_t i = 5; i < ptrs.size(); i++) { W32(c.r1.u32 + 80 + 8 * uint32_t(i - 5), 0); W32(c.r1.u32 + 80 + 8 * uint32_t(i - 5) + 4, ptrs[i]); }
     Log("[theblock] native UI test: %s with %zu text arguments\n", p[0].c_str(), ptrs.size() - 1);
     __imp__sub_822DFB10(c, base);
 }

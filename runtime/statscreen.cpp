@@ -219,37 +219,21 @@ namespace
             Text(S20, 42, 78, v.hudLine1, cream);
             Text(S20, 42, 106, v.hudLine2, gold);
         }
-        std::vector<std::pair<int, int>> usedTags;     // off-screen tags already placed (x0, y0): the next one goes below an overlapping one
+        // 4 Dec 2026: no boxes over the people of the block - their name and who they are fade in over their heads as you walk up
+        // (from 13 m, full at 7 m), plain lettering with a dark outline; the person you are next to is lit gold.  Off screen: nothing.
         for (const BlockMarker& m : v.markers)
-        {   // a glowing ring on the ground, a gold star floating above it and the station's name
-            const uint32_t tc = m.tint == 1 ? Rgb(230, 70, 60) : m.tint == 3 ? Rgb(70, 150, 255) : m.tint == 2 ? Rgb(255, 120, 30) : gold;
-            const uint32_t ring = m.isNear ? goldHi : tc;
-            for (size_t k = 0; k + 1 < m.ring.size(); k += 2)
-            {
-                size_t n = (k + 2) % m.ring.size(); float x0 = m.ring[k], y0 = m.ring[k + 1], x1 = m.ring[n], y1 = m.ring[n + 1];
-                int steps = int(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))) + 1; if (steps > 400) continue;
-                for (int t = 0; t <= steps; t++) { float x = x0 + (x1 - x0) * t / steps, y = y0 + (y1 - y0) * t / steps; Fill(int(x) - 2, int(y) - 1, int(x) + 2, int(y) + 2, ring, 0.85f); }
-            }
-            int sx = int(m.x), sy = int(m.y); float R = 16 * m.scale;
-            if (m.edge)
-            {   // off-screen pointer: small star + name on a dark tag at the screen edge
-                int w = TextW(S20, m.name + "  " + m.sub) + 44;
-                int x0 = std::clamp(sx - w / 2, 8, 1272 - w), y0 = std::clamp(sy - 16, 140, 650);
-                for (bool moved = true; moved;) { moved = false; for (auto& u : usedTags) if (std::abs(u.first - x0) < 260 && std::abs(u.second - y0) < 40) { y0 = u.second + 40; moved = true; } }
-                usedTags.push_back({ x0, y0 });
-                RRect(x0, y0, x0 + w, y0 + 30, 10, ink, 0.7f);
-                Star(float(x0 + 18), float(y0 + 15), 9, gold, goldHi);
-                Text(S20, x0 + 34, y0 + 22, m.name + "  " + m.sub, cream);
-                continue;
-            }
-            if (sy - int(R) - 66 < 132) sy = 132 + int(R) + 66;      // never under the info strip
-            RRect(sx - 2, sy, sx + 2, sy + int(60 * m.scale), 2, ring, 0.55f);
-            Star(float(sx), float(sy), R + 4, Rgb(40, 30, 10), Rgb(40, 30, 10));
-            Star(float(sx), float(sy), R, m.isNear ? goldHi : tc, goldHi);
-            int w = std::max(TextW(M26, m.name), TextW(S20, m.sub)) + 30;
-            RRect(sx - w / 2, sy - int(R) - 66, sx + w / 2, sy - int(R) - 8, 10, ink, 0.78f);
-            Text(M26, sx, sy - int(R) - 36, m.name, m.isNear ? goldHi : cream, 1);
-            Text(S20, sx, sy - int(R) - 14, m.sub, gold, 1);
+        {
+            if (m.edge) continue;
+            float a = std::clamp((13.0f - m.dist) / 6.0f, 0.0f, 1.0f); if (a <= 0.01f) continue;
+            const uint32_t tc = m.tint == 1 ? Rgb(255, 120, 100) : m.tint == 3 ? Rgb(120, 190, 255) : m.tint == 2 ? Rgb(255, 160, 60) : goldHi;
+            int sx = int(m.x), sy = std::max(150, int(m.y));
+            auto Outlined = [&](const Font& f, int x, int y, const std::string& t, uint32_t col, float al) {
+                for (int oy = -2; oy <= 2; oy++) for (int ox = -2; ox <= 2; ox++) if (ox || oy) Text(f, x + ox, y + oy, t, Rgb(0, 0, 0), 1, al * 0.55f);
+                Text(f, x, y, t, col, 1, al); };
+            Outlined(M26, sx, sy - 44, Upper(m.name), m.isNear ? goldHi : cream, a);
+            if (!m.sub.empty()) Outlined(S20, sx, sy - 14, m.sub, tc, a * 0.95f);
+            if (m.isNear)       // a thin underline under the person you are standing with
+                Fill(sx - TextW(S20, m.sub) / 2, sy + 12, sx + TextW(S20, m.sub) / 2, sy + 14, goldHi, a * 0.8f);
         }
         if (!v.timer.empty())
         {
@@ -267,34 +251,138 @@ namespace
             int w = TextW(M26, v.toast) + 50; RRect(640 - w / 2, 140, 640 + w / 2, 190, 12, Rgb(30, 60, 30), 0.85f);
             Text(M26, 640, 174, v.toast, cream, 1);
         }
-        if (v.menu)
-        {
-            const int X0 = 250, X1 = 1030, Y0 = 130; int rows = int(v.rows.size()); const int Y1 = Y0 + 180 + rows * 38 + 50;
-            RRect(X0 - 10, Y0 - 10, X1 + 10, Y1 + 10, 24, Rgb(8, 8, 8), 0.92f);
-            RRect(X0, Y0, X1, Y1, 18, Rgb(36, 30, 26), 0.97f);
-            Text(M40, X0 + 30, Y0 + 50, v.title, goldHi);
-            Text(M26, X1 - 30, Y0 + 46, v.speaker, gold, 2);
-            // body text wrapped to the card
-            std::string line, word; int y = Y0 + 88; std::string body = v.body + " ";
-            for (char c : body)
+        if (v.menu && v.bubble)
+        {   // 4 Dec 2026: a person talking to you - a speech bubble over his head with a tail down to him, his name on a tag, and your
+            // replies under it (the selected one lit, A to say it, B to walk off). Off screen / no person: the bubble sits low centre.
+            const uint32_t paper = Rgb(250, 247, 238), edge = Rgb(18, 16, 14), red = Rgb(170, 40, 32), green = Rgb(60, 170, 70);
+            std::string body = v.body;
+            if (!v.speaker.empty() && body.rfind(v.speaker + ": ", 0) == 0) body = body.substr(v.speaker.size() + 2);
+            const int BW = 500, padX = 26, textW = BW - 2 * padX;
+            std::vector<std::string> lines; { std::string line, word; body += " ";
+                for (char c : body) { if (c != ' ') { word += c; continue; } std::string t = line.empty() ? word : line + " " + word;
+                    if (TextW(S20, t) > textW) { lines.push_back(line); line = word; } else line = t; word.clear(); }
+                if (!line.empty()) lines.push_back(line); }
+            const int BH = 40 + int(lines.size()) * 24 + 18, rows = int(v.rows.size()), rowH = 40, repH = rows * rowH + 46;
+            // where: centred over the head, the replies below the bubble; kept on screen and clear of the info strip
+            float hx = v.anchored ? v.bx : 640, hy = v.anchored ? v.by : 430;
+            const float pe = 1 - (1 - v.pop) * (1 - v.pop) * (1 - v.pop);       // ease-out
+            const float A = pe; hy += (1 - pe) * 18;                              // slides up 18 px while it fades in
+            int x0 = std::clamp(int(hx) - BW / 2, 20, 1260 - BW), tailH = 26;
+            int y1 = std::clamp(int(hy) - 16, 172 + BH, 700 - repH - tailH - 10), y0 = y1 - BH;
+            // shadow, outline, paper
+            RRect(x0 + 5, y0 + 7, x0 + BW + 5, y1 + 7, 22, Rgb(0, 0, 0), 0.30f * A);
+            RRect(x0 - 3, y0 - 3, x0 + BW + 3, y1 + 3, 24, edge, A);
+            RRect(x0, y0, x0 + BW, y1, 21, paper, A);
+            // the tail: a triangle from the bubble's bottom toward the speaker
             {
-                if (c != ' ') { word += c; continue; }
-                std::string t = line.empty() ? word : line + " " + word;
-                if (TextW(S20, t) > X1 - X0 - 60) { Text(S20, X0 + 30, y, line, cream); y += 24; line = word; } else line = t;
-                word.clear();
+                float tx = std::clamp(hx, float(x0 + 40), float(x0 + BW - 40)), ty = float(y1 + tailH);
+                if (!v.anchored) tx = float(x0 + 70);
+                float bxL = std::clamp(tx - 34, float(x0 + 24), float(x0 + BW - 60)), bxR = bxL + 34;
+                float tipX = v.anchored ? std::clamp(hx, bxL - 10, bxR + 30) : bxL + 6;
+                for (int y = y1 - 2; y <= int(ty); y++)
+                {
+                    float t = float(y - (y1 - 2)) / (ty - (y1 - 2));
+                    float l = bxL + (tipX - bxL) * t, r = bxR + (tipX - bxR) * t;
+                    Fill(int(l) - 3, y, int(r) + 4, y + 1, edge, A);
+                    if (y < int(ty) - 3) Fill(int(l), y, int(r) + 1, y + 1, paper, A);
+                }
             }
-            if (!line.empty()) { Text(S20, X0 + 30, y, line, cream); y += 24; }
-            y = std::max(y + 44, Y0 + 150);
+            // name tag over the top-left corner
+            std::string nm = Upper(v.speaker.empty() ? v.title : v.speaker);
+            int nw = TextW(S20, nm) + 30;
+            RRect(x0 + 18, y0 - 16, x0 + 18 + nw, y0 + 14, 10, edge, A);
+            RRect(x0 + 20, y0 - 14, x0 + 16 + nw, y0 + 12, 8, gold, A);
+            Text(S20, x0 + 18 + nw / 2, y0 - 13, nm, ink, 1, A);
+            if (!v.speaker.empty() && !v.title.empty()) Text(S20, x0 + BW - padX, y0 + 14, v.title, Rgb(150, 120, 80), 2, A);
+            int y = y0 + 38;
+            {   // the words come in as they are said; the newest letters fade up so it reads smooth, not ticking
+                int left = v.reveal < 0 ? 1 << 30 : v.reveal;
+                for (auto& l : lines)
+                {
+                    if (left <= 0) break;
+                    int n = std::min<int>(int(l.size()), left), x = x0 + padX;
+                    for (int k = 0; k < n; k++)
+                    {
+                        float fa = v.reveal < 0 ? 1.0f : std::clamp((left - k) / 6.0f, 0.25f, 1.0f);
+                        std::string ch(1, l[k]); Text(S20, x, y, ch, ink, 0, A * fa); x += TextW(S20, ch);
+                    }
+                    left -= int(l.size()) + 1; y += 24;
+                }
+            }
+            // your replies
+            int ry = y1 + tailH + 12 + int((1 - v.replies) * 10), rx0 = x0 + 30, rx1 = x0 + BW - 10;
+            const float R = v.replies * A;
+            if (R > 0.01f) RRect(rx0, ry, rx1, ry + repH - 6, 14, Rgb(14, 13, 12), 0.82f * R);
+            int yy = ry + 10;
+            for (int i = 0; i < rows && R > 0.01f; i++)
+            {
+                bool sel = i == v.sel;
+                if (sel) RRect(rx0 + 8, yy, rx1 - 8, yy + rowH - 6, 10, gold, 0.96f * R);
+                if (sel) { RRect(rx0 + 16, yy + 5, rx0 + 40, yy + 29, 12, green, R); Text(S20, rx0 + 28, yy + 7, "A", Rgb(255, 255, 255), 1, R); }
+                int room = rx1 - rx0 - 70 - (v.rows[i].right.empty() ? 0 : TextW(S20, v.rows[i].right) + 14);
+                std::string lt = "\"" + v.rows[i].left + "\""; const Font* lf = &M26;
+                if (TextW(M26, lt) > room) { lf = &S20; while (lt.size() > 4 && TextW(S20, lt + "...") > room) lt.pop_back(); if (lt.back() != '"') lt += "..."; }
+                Text(*lf, rx0 + 50, lf == &M26 ? yy + 1 : yy + 7, lt, sel ? ink : v.rows[i].dim ? dim : cream, 0, R);
+                Text(S20, rx1 - 20, yy + 7, v.rows[i].right, sel ? ink : gold, 2, R);
+                yy += rowH;
+            }
+            int fy = ry + repH - 34;
+            if (R > 0.01f)
+            {
+                RRect(rx0 + 16, fy, rx0 + 40, fy + 24, 12, red, R); Text(S20, rx0 + 28, fy + 2, "B", Rgb(255, 255, 255), 1, R);
+                Text(S20, rx0 + 50, fy + 2, "Walk away", dim, 0, R);
+                if (rows > 1) Text(S20, rx1 - 20, fy + 2, "Up / Down  choose", dim, 2, R);
+            }
+            else if (A > 0.9f) Text(S20, x0 + BW - padX, y1 - 24, "A  skip", Rgb(160, 150, 135), 2, A);
+        }
+        else if (v.menu)
+        {   // 4 Dec 2026: the choice card sits at the right of the free-roam view (the park stays visible), Homecourt colours with a
+            // modern finish: a cream paper header with the title in marker ink, dark glass body, gold accent, button hints at the bottom
+            const int X0 = 800, X1 = 1252, bodyW = X1 - X0 - 48;
+            std::vector<std::string> lines; { std::string line, word, body = v.body + " ";
+                for (char c : body) { if (c != ' ') { word += c; continue; } std::string t = line.empty() ? word : line + " " + word;
+                    if (TextW(S20, t) > bodyW) { lines.push_back(line); line = word; } else line = t; word.clear(); }
+                if (!line.empty()) lines.push_back(line); }
+            const int rows = int(v.rows.size()), rowH = 36, headH = 62;
+            int h = headH + (v.speaker.empty() ? 12 : 34) + int(lines.size()) * 23 + (lines.empty() ? 0 : 14) + rows * rowH + 56;
+            const int Y1 = 684, Y0 = std::max(140, Y1 - h);
+            const uint32_t paper = Rgb(240, 232, 210), red = Rgb(150, 36, 30), glass = Rgb(16, 15, 14), green = Rgb(60, 170, 70);
+            RRect(X0 + 6, Y0 + 8, X1 + 6, Y1 + 8, 18, Rgb(0, 0, 0), 0.35f);              // soft shadow
+            RRect(X0, Y0, X1, Y1, 16, glass, 0.86f);
+            RRect(X0, Y0, X1, Y0 + headH, 16, paper, 0.98f); Fill(X0, Y0 + headH - 16, X1, Y0 + headH, paper, 0.98f);
+            Fill(X0, Y0 + headH, X1, Y0 + headH + 4, gold, 1);                             // gold seam under the header
+            Fill(X0, Y0 + 14, X0 + 6, Y0 + headH - 10, red, 1);                              // red tab at the header's left edge
+            Text(M40, X0 + 24, Y0 + 12, v.title, ink);
+            int y = Y0 + headH + 14;
+            if (!v.speaker.empty()) { Text(S20, X0 + 24, y, Upper(v.speaker), gold); y += 26; } else y += 4;
+            for (auto& l : lines) { Text(S20, X0 + 24, y, l, cream); y += 23; }
+            if (!lines.empty()) y += 14;
             for (int i = 0; i < rows; i++)
             {
                 bool sel = i == v.sel;
-                if (sel) RRect(X0 + 16, y - 6, X1 - 16, y + 30, 8, gold, 0.9f);   // the text is drawn from its top at y
+                if (sel) { RRect(X0 + 14, y - 4, X1 - 14, y + rowH - 6, 10, gold, 0.95f); Fill(X0 + 14, y + 2, X0 + 18, y + rowH - 12, red, 1); }
+                else Fill(X0 + 24, y + rowH - 6, X1 - 24, y + rowH - 5, cream, 0.08f);
                 uint32_t c = sel ? ink : v.rows[i].dim ? dim : cream;
-                Text(M26, X0 + 30, y, v.rows[i].left, c);
-                Text(S20, X1 - 30, y - 2, v.rows[i].right, sel ? ink : v.rows[i].dim ? dim : gold, 2);
-                y += 38;
+                // long labels: the smaller face, then cut with "..." so nothing runs past the card or into the right-hand value
+                int room = X1 - X0 - 64 - (v.rows[i].right.empty() ? 0 : TextW(S20, v.rows[i].right) + 16);
+                std::string lt = v.rows[i].left; const Font* lf = &M26;
+                if (TextW(M26, lt) > room) { lf = &S20; while (lt.size() > 3 && TextW(S20, lt + "...") > room) lt.pop_back(); if (lt != v.rows[i].left) lt += "..."; }
+                Text(*lf, X0 + 30, lf == &M26 ? y - 2 : y + 3, lt, c);
+                Text(S20, X1 - 28, y + 3, v.rows[i].right, sel ? ink : v.rows[i].dim ? dim : gold, 2);
+                y += rowH;
             }
-            Text(S20, X0 + 30, Y1 - 18, v.footer, dim);
+            // button hints: A select  B back (and the screen's own footer text, if any)
+            int fy = Y1 - 36;
+            auto Btn = [&](int x, char k, uint32_t col, const char* label) {
+                RRect(x, fy, x + 24, fy + 24, 12, col, 1); std::string ks(1, k); Text(S20, x + 12, fy + 2, ks, Rgb(255, 255, 255), 1);
+                Text(S20, x + 32, fy + 2, label, cream); return x + 40 + TextW(S20, label) + 18; };
+            // the footer reads like "3 of 29   A choose   B back": "A ..." / "B ..." become button hints, the rest is shown on the right
+            std::string aL, bL, extra; { std::string f = v.footer + "   "; size_t at = 0;
+                for (size_t e; (e = f.find("   ", at)) != std::string::npos; at = e + 3) { std::string t = f.substr(at, e - at); if (t.empty()) continue;
+                    if (t.size() > 2 && t[0] == 'A' && t[1] == ' ') aL = t.substr(2); else if (t.size() > 2 && t[0] == 'B' && t[1] == ' ') bL = t.substr(2); else extra += (extra.empty() ? "" : "  ") + t; } }
+            auto Cap = [](std::string t) { if (!t.empty()) t[0] = char(toupper((unsigned char)t[0])); return t; };
+            int fx = X0 + 24; if (!aL.empty()) fx = Btn(fx, 'A', green, Cap(aL).c_str()); if (!bL.empty()) fx = Btn(fx, 'B', red, Cap(bL).c_str());
+            if (!extra.empty() && TextW(S20, extra) < X1 - 24 - fx) Text(S20, X1 - 24, fy + 2, extra, dim, 2);
         }
     }
     ID3D11VertexShader* g_vs = nullptr; ID3D11PixelShader* g_ps = nullptr; ID3D11BlendState* g_blend = nullptr; ID3D11SamplerState* g_smp = nullptr;
