@@ -538,7 +538,7 @@ namespace
     // jersey = the cloth top (slot 5) + the jersey piece (slot 8, "...-jersey-msh"); shorts = the hidden shorts base (slot 6) + the
     // shorts piece (slot 8, "...-bcloth-msh"). Socks / sleeves / headbands / leg wear are the players' slot-8 pieces; shoes are the
     // shoe picker's list (game/mods/shoes/shoes.txt). After them come the game's own create-a-player parts (cpsubobjectDB.bin).
-    struct StoreItem { std::string name; std::vector<std::pair<int, uint32_t>> parts; };
+    struct StoreItem { std::string name; std::vector<std::pair<int, uint32_t>> parts; std::vector<uint32_t> colours; };   // colours: the same part in each of its colours (blockcpkits.py)
     struct StoreCat { std::string name, one, none; std::vector<StoreItem> items; };
     enum { kJerseys, kShorts, kShoes, kSocks, kArms, kHeadbands, kLegs, kMoreAcc, kCuts, kNumCats };
     std::vector<StoreCat> g_cats; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
@@ -628,7 +628,7 @@ namespace
         for (auto& m : mods) if (m.slot == 1 && has(m.mesh, "-hair-msh")) { StoreItem it; it.parts.push_back({ 1, m.h }); it.name = ShortName(code(m.mesh)) + "'s cut"; g_cats[kCuts].items.push_back(it); }
         // 2. the game's own create-a-player parts
         {
-            auto d = readAll("game/data/database/cpsubobjectDB.bin"); int n[10] = {};
+            auto d = readAll("game/data/database/cpsubobjectDB.bin"); int n[10] = {}; std::map<uint32_t, std::vector<uint32_t>> colourOf;
             for (size_t o = 0; o + 48 < d.size(); o += 4)
             {
                 uint32_t h = be(d, o), id = be(d, o + 4), slot = be(d, o + 8); if (!h || id >= 64 || slot > 9) continue;
@@ -636,11 +636,15 @@ namespace
                 bool ok = true; for (size_t i = 0; i < len; i++) if (nm[i] < 32 || nm[i] > 126) ok = false; if (!ok) continue;
                 g_partSlot[h] = int(slot);
                 if ((h >> 20) == 0x1EB) continue;     // the new kits' own records (tools/block/blockcpkits.py) - listed above already
+                if ((h >> 20) == 0x1EC) { if (o + 632 <= d.size() && !memcmp(&d[o + 620], "COLR", 4)) colourOf[be(d, o + 624)].push_back(h); continue; }   // a colour of a part
                 int cat = slot == 5 ? kJerseys : slot == 6 ? kShorts : slot == 7 ? kShoes : slot == 8 ? kMoreAcc : slot == 1 ? kCuts : -1; if (cat < 0) continue;
                 StoreItem it; it.parts.push_back({ int(slot), h }); n[slot]++;
                 it.name = std::string(slot == 5 ? "Top " : slot == 6 ? "Shorts " : slot == 7 ? "Shoes " : slot == 8 ? "Accessory " : "Cut ") + std::to_string(n[slot]);
                 g_cats[cat].items.push_back(it);
             }
+            int withColours = 0;
+            for (auto& c : g_cats) for (auto& it : c.items) { auto f = colourOf.find(it.parts[0].second); if (f != colourOf.end()) { it.colours = f->second; withColours++; } }
+            Log("[store] %d items come in colours\n", withColours);
         }
         Log("[store] items: %zu jerseys, %zu shorts, %zu shoes, %zu socks, %zu arm wear, %zu headbands, %zu leg wear, %zu more accessories, %zu cuts\n",
             g_cats[kJerseys].items.size(), g_cats[kShorts].items.size(), g_cats[kShoes].items.size(), g_cats[kSocks].items.size(), g_cats[kArms].items.size(),
@@ -674,10 +678,24 @@ namespace
     int g_prevCat = -1; uint32_t g_prevKey = 0;          // what you are trying on (not bought yet): category and item
     bool g_lookRebuild = false; uint64_t g_lookRebuildAt = 0;
     void RequestRebuild() { g_lookRebuild = true; g_lookRebuildAt = NbashMs(); }
+    // an item's key is its first part, or one of that part's colours
+    bool IsKeyOf(const StoreItem& it, uint32_t key) { return it.parts[0].second == key || std::find(it.colours.begin(), it.colours.end(), key) != it.colours.end(); }
     uint32_t KeyOf(int cat, int row) { LoadParts(); auto& L = g_cats[cat].items; return (row <= 0 || row > (int)L.size()) ? 0 : L[row - 1].parts[0].second; }
-    int RowOfKey(int cat, uint32_t key) { LoadParts(); auto& L = g_cats[cat].items; for (int i = 0; i < (int)L.size(); i++) if (L[i].parts[0].second == key) return i + 1; return 0; }
-    const StoreItem* ItemOf(int cat, uint32_t key) { if (!key) return nullptr; LoadParts(); for (auto& it : g_cats[cat].items) if (it.parts[0].second == key) return &it; return nullptr; }
-    void TryOn() { g_prevCat = g_storeCat; g_prevKey = KeyOf(g_storeCat, g_sel); RequestRebuild(); }
+    int RowOfKey(int cat, uint32_t key) { if (!key) return 0; LoadParts(); auto& L = g_cats[cat].items; for (int i = 0; i < (int)L.size(); i++) if (IsKeyOf(L[i], key)) return i + 1; return 0; }
+    const StoreItem* ItemOf(int cat, uint32_t key) { if (!key) return nullptr; LoadParts(); for (auto& it : g_cats[cat].items) if (IsKeyOf(it, key)) return &it; return nullptr; }
+    int ColourNo(const StoreItem& it, uint32_t key) { for (size_t i = 0; i < it.colours.size(); i++) if (it.colours[i] == key) return int(i) + 1; return 0; }   // 0 = as the game picks it
+    void TryOn()
+    {   // the row under the cursor, in the colour you wear it in if it is yours
+        g_prevCat = g_storeCat; g_prevKey = KeyOf(g_storeCat, g_sel);
+        const StoreItem* it = ItemOf(g_storeCat, S.pick[g_storeCat]); if (it && g_prevKey && IsKeyOf(*it, g_prevKey)) g_prevKey = S.pick[g_storeCat];
+        RequestRebuild();
+    }
+    void NextColour(int dir)
+    {   // left / right: the colours of the item under the cursor (the game's own pick, then colour 1..n)
+        const StoreItem* it = ItemOf(g_storeCat, KeyOf(g_storeCat, g_sel)); if (!it || it->colours.empty()) return;
+        int n = (int)it->colours.size() + 1, c = (g_prevCat == g_storeCat && IsKeyOf(*it, g_prevKey)) ? ColourNo(*it, g_prevKey) : 0;
+        c = (c + dir + n) % n; g_prevCat = g_storeCat; g_prevKey = c == 0 ? it->parts[0].second : it->colours[c - 1]; RequestRebuild(); Bump();
+    }
     int RowCount()
     {
         switch (g_menu)
@@ -773,7 +791,8 @@ namespace
             }
             case StoreItems:
             {
-                uint32_t key = KeyOf(g_storeCat, g_sel); S.pick[g_storeCat] = key;
+                uint32_t key = KeyOf(g_storeCat, g_sel); { const StoreItem* cur = ItemOf(g_storeCat, key); if (cur && g_prevCat == g_storeCat && IsKeyOf(*cur, g_prevKey)) key = g_prevKey; }
+                S.pick[g_storeCat] = key;
                 g_prevCat = -1; g_prevKey = 0; SaveLook(); RequestRebuild();
                 const StoreItem* it = ItemOf(g_storeCat, key);
                 if (g_storeKind == 1) Toast(it ? "Fresh cut. Looking clean." : "Back to your own cut.");
@@ -975,14 +994,21 @@ namespace
                 { std::string t = C.name; for (char& c : t) c = char(toupper((unsigned char)c)); v.title = g_storeKind == 1 ? "BARBER SHOP" : t; }
                 v.speaker = g_storeKind == 1 ? kStores[1].who : std::string("Clothing Store  -  ") + kStores[0].who;
                 v.body = g_storeKind == 1 ? "Have a seat. Pick a cut - you see it on you as you go. (The classic cuts come with their face shape, so try a few.)"
-                                          : "Up / down tries the next one on. A wears it, B puts it back.";
+                                          : "Up / down tries the next one on, left / right changes its colour. A wears it, B puts it back.";
                 for (int i = first; i < std::min(n, first + 8); i++)
                 {
-                    uint32_t key = i == 0 ? 0 : C.items[i - 1].parts[0].second;
-                    row(i == 0 ? C.none : C.items[i - 1].name, key == S.pick[g_storeCat] ? "WEARING" : "");
+                    const StoreItem* it = i == 0 ? nullptr : &C.items[i - 1];
+                    bool worn = it ? IsKeyOf(*it, S.pick[g_storeCat]) : S.pick[g_storeCat] == 0;
+                    std::string r = worn ? "WEARING" : "";
+                    if (it && !it->colours.empty() && i == g_sel)
+                    {   // the colour you are looking at
+                        uint32_t k = (g_prevCat == g_storeCat && IsKeyOf(*it, g_prevKey)) ? g_prevKey : worn ? S.pick[g_storeCat] : it->parts[0].second;
+                        int c = ColourNo(*it, k); r = (c ? "< colour " + std::to_string(c) + " of " + std::to_string(it->colours.size()) + " >" : "< colours >") + (worn ? "  *" : "");
+                    }
+                    row(i == 0 ? C.none : it->name, r);
                 }
                 v.sel = g_sel - first;
-                snprintf(b, sizeof b, "%d of %d   A wear   B back   left/right: 8 at a time", g_sel + 1, n); v.footer = b; break;
+                snprintf(b, sizeof b, "%d of %d   A wear   B back   left/right: colour   LB/RB: 8 at a time", g_sel + 1, n); v.footer = b; break;
             }
             case CrewTalk:
             {
@@ -1083,6 +1109,8 @@ bool NbashBlockGetView(BlockView& v)
     return true;
 }
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
+// the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
+int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
 // stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
 // turns into model parts (17 part hashes); mine = this build was asked for by the stores (it is your player for sure)
 bool NbashBlockTakeLookRebuild()
@@ -1114,9 +1142,15 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
     std::vector<uint32_t> accWant; for (uint32_t a : S.baseAcc) if (a) accWant.push_back(a);
     for (int c = 0; c < kNumCats; c++)
         if (const StoreItem* it = effective(c))
-            for (auto& pr : it->parts)
+        {
+            uint32_t key = (c == g_prevCat) ? g_prevKey : S.pick[c];
+            for (size_t pi = 0; pi < it->parts.size(); pi++)
+            {
+                auto pr = it->parts[pi]; if (pi == 0 && key) pr.second = key;     // in the colour you picked
                 if (pr.first == 8) { if (std::find(accWant.begin(), accWant.end(), pr.second) == accWant.end()) accWant.push_back(pr.second); }
                 else if (pr.first >= 0 && pr.first < 10) slotWant[pr.first] = pr.second;
+            }
+        }
     for (int slot : { 1, 5, 6, 7 })
     {
         uint32_t h = slotWant[slot]; if (!h) continue;
@@ -1526,9 +1560,11 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         int was = g_sel;
         if (pressed & UP) { g_sel = (g_sel + n - 1) % n; Bump(); }
         if (pressed & DOWN) { g_sel = (g_sel + 1) % n; Bump(); }
-        if (g_menu == StoreItems && (pressed & 0x0004)) { g_sel = std::max(0, g_sel - 8); Bump(); }
-        if (g_menu == StoreItems && (pressed & 0x0008)) { g_sel = std::min(n - 1, g_sel + 8); Bump(); }
+        if (g_menu == StoreItems && (pressed & 0x0100)) { g_sel = std::max(0, g_sel - 8); Bump(); }          // LB / RB: 8 at a time
+        if (g_menu == StoreItems && (pressed & 0x0200)) { g_sel = std::min(n - 1, g_sel + 8); Bump(); }
         if (g_menu == StoreItems && g_sel != was) TryOn();
+        else if (g_menu == StoreItems && (pressed & 0x0004)) NextColour(-1);                                   // left / right: colour
+        else if (g_menu == StoreItems && (pressed & 0x0008)) NextColour(+1);
         if (pressed & A) Activate();
         if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0004)) { g_sel = std::max(0, g_sel - 8); Bump(); }       // left / right: a page of 8
         if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0008)) { g_sel = std::min(n - 1, g_sel + 8); Bump(); }

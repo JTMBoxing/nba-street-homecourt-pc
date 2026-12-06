@@ -8,7 +8,11 @@ characterModelDB.bin (0x1EB... entries). This appends one create-a-player record
 cpsubobjectDB.bin: 684-byte records, big-endian: hash, id, slot, flags | mesh name (64) | 6 x (colour index, picture name (64))
 | 2 more picture names (64 each) | float 1.0 at +616 | zeros.  characterModelDB.bin: 276-byte records: hash, id, slot,
 2 bytes | mesh (64) at +14 | colour picture (64) at +78 | normal (64) at +142 | specular (64) at +206.
-Run again any time: records it added before (same hash) are replaced, nothing else is touched.
+Colours (user: let me pick different colours): a create-a-player top / shorts / shoes / accessory carries up to 6 colour
+pictures and the game picks one. For each colour picture this also adds a record that has only that picture (in all 6 places),
+hash 0x1EC00000 + record number * 8 + colour, with 'COLR', the original hash and the colour number at +620. The store offers
+them as the colours of that item.
+Run again any time: records it added before (0x1EB / 0x1EC hashes) are replaced, nothing else is touched.
 usage: blockcpkits.py <game data/database folder>
 """
 import os, struct, sys
@@ -23,7 +27,7 @@ def main():
     keep = bytearray()
     for o in range(0, len(cp), R):
         h, i, s = struct.unpack('>III', cp[o:o + 12])
-        if (h >> 20) == 0x1EB: continue                     # added by an earlier run
+        if (h >> 20) in (0x1EB, 0x1EC): continue            # added by an earlier run
         flags.setdefault(s, cp[o + 12:o + 16]); keep += cp[o:o + R]
     cstr = lambda b: b.split(b'\0')[0]
     added = 0
@@ -40,6 +44,22 @@ def main():
         r[488:488 + len(nm)] = nm; r[552:552 + len(sm)] = sm
         r[616:620] = struct.pack('>f', 1.0)
         keep += r; added += 1
+    base = bytes(keep[:]); colours = 0
+    for n, o in enumerate(range(0, len(base), R)):
+        h, i, s = struct.unpack('>III', base[o:o + 12])
+        if (h >> 20) in (0x1EB, 0x1EC) or s not in (5, 6, 7, 8): continue
+        pics = []
+        for k in range(6):
+            p = base[o + 84 + 68 * k:o + 148 + 68 * k]
+            if cstr(p) and p not in pics: pics.append(p)
+        if len(pics) < 2: continue
+        for k, pic in enumerate(pics):
+            r = bytearray(base[o:o + R])
+            r[0:4] = struct.pack('>I', 0x1EC00000 + n * 8 + k)
+            for j in range(6): q = 84 + 68 * j; r[q:q + 64] = pic
+            r[620:632] = b'COLR' + struct.pack('>II', h, k)
+            keep += r; colours += 1
+    print('%d colour records' % colours)
     open(os.path.join(db, 'cpsubobjectDB.bin'), 'wb').write(keep)
     print('%d create-a-player records, %d of them new-kit parts' % (len(keep) // R, added))
 

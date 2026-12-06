@@ -1366,6 +1366,22 @@ PPC_FUNC(sub_82164D20)
     float kc = 1.0f - std::exp(-(1.6f + 4.4f * ramp * ramp) * dt);
     if (NbashRoamActive()) kc = 1.0f - std::exp(-9.0f * dt);   // free roam: the camera stays right with you (the follow above is already smooth)
     if (NbashRoamActive()) { ney += g_roamGroundY; ly += g_roamGroundY; }   // up a ramp or steps the camera keeps the same height above you
+    if (NbashRoamActive())
+    {   // 6 Dec 2026 (user: let me see my shoes and socks while I shop): with a store menu open the camera steps back and frames you -
+        // the whole body for shorts / shoes / socks / leg wear, chest up for the rest - with you on the left of the picture (the menu
+        // is on the right). It keeps the side it was looking from.
+        int NbashBlockStoreView();
+        int sv = NbashBlockStoreView();
+        if (sv)
+        {
+            float dx = nex - ux, dz = nez - uz, dl = std::hypot(dx, dz); if (dl < 0.01f) { dx = 0; dz = -1; dl = 1; }
+            dx /= dl; dz /= dl;
+            float dist = sv == 2 ? 4.6f : 3.0f, eyeH = sv == 2 ? 1.15f : 1.55f, lookH = sv == 2 ? 0.85f : 1.35f, side = sv == 2 ? 0.95f : 0.6f;
+            float fx = -dx, fz = -dz, rx = -fz, rz = fx;              // looking at you; the camera's right
+            nex = ux + dx * dist; nez = uz + dz * dist; ney = g_roamGroundY + eyeH;
+            lx = ux + rx * side; lz = uz + rz * side; ly = g_roamGroundY + lookH;
+        }
+    }
     cx += (nex - cx) * kc; cy += (ney - cy) * kc; cz += (nez - cz) * kc; clx += (lx - clx) * kc; cly += (ly - cly) * kc; clz += (lz - clz) * kc;
     nex = cx; ney = cy; nez = cz; lx = clx; ly = cly; lz = clz;
 
