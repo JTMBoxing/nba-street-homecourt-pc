@@ -37,6 +37,7 @@
 void Log(const char* fmt, ...);
 namespace fs = std::filesystem;
 
+bool NbashRoamActive(); bool NbashMovieActive();   // blockmode.cpp, kernel.cpp
 namespace
 {
     std::mutex g_lock;
@@ -44,6 +45,10 @@ namespace
     std::atomic<int> g_command{0};   // 1 next, 2 pause/resume
     std::atomic<bool> g_started{false};
     std::atomic<float> g_level{0.55f};
+    // 6 Dec 2026 (user: no music during the opening movie, none in free roam - only the neighbourhood, people talking, footsteps):
+    // the player goes silent while a movie streams and while story free roam is on, and comes back when they end
+    bool Silenced() { return NbashRoamActive() || NbashMovieActive(); }
+    float EffLevel() { static std::atomic<int> was{-1}; bool q = Silenced(); if (was.exchange(q ? 1 : 0) != (q ? 1 : 0)) Log("[music] %s\n", q ? "quiet (movie / free roam)" : "back on"); return q ? 0.0f : g_level.load(); }
     std::string g_title, g_artist, g_album;   // UTF-8, for the game's song popup
 
     std::string Utf8(const std::wstring& w)
@@ -241,17 +246,17 @@ namespace
         wf.wBitsPerSample = 32; wf.nBlockAlign = WORD(4 * s.channels); wf.nAvgBytesPerSec = s.rate * wf.nBlockAlign;
         IXAudio2SourceVoice* voice = nullptr;
         if (FAILED(g_xa->CreateSourceVoice(&voice, &wf, 0, 2.0f, nullptr, nullptr, nullptr))) { Log("[music] no voice for this song\n"); return; }
-        voice->SetVolume(g_level);
+        voice->SetVolume(EffLevel());
         voice->Start(0, 0);
         const size_t chunk = size_t(s.rate) / 2 * s.channels;   // 0.5 s per buffer
         size_t pos = 0;
-        float lastLevel = g_level;
+        float lastLevel = EffLevel();
         for (;;)
         {
             int c = g_command.exchange(0);
             if (c == 1) { voice->Stop(0); voice->FlushSourceBuffers(); break; }
             if (c == 2) { paused = !paused; if (paused) voice->Stop(0); else voice->Start(0, 0); }
-            if (g_level != lastLevel) { lastLevel = g_level; voice->SetVolume(lastLevel); }
+            if (EffLevel() != lastLevel) { lastLevel = EffLevel(); voice->SetVolume(lastLevel); }
             XAUDIO2_VOICE_STATE vs{};
             voice->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
             if (pos >= s.pcm.size() && vs.BuffersQueued == 0) break;
@@ -279,18 +284,18 @@ namespace
             cmd = L"open \"" + fs::absolute(song).wstring() + L"\" alias nbashsong";
             if (mciSendStringW(cmd.c_str(), nullptr, 0, nullptr) != 0) { Log("[music] cannot play %ls\n", song.filename().c_str()); return; }
         }
-        auto setVol = [] { wchar_t v[64]; swprintf(v, 64, L"setaudio nbashsong volume to %d", int(g_level * 1000)); mciSendStringW(v, nullptr, 0, nullptr); };
+        auto setVol = [] { wchar_t v[64]; swprintf(v, 64, L"setaudio nbashsong volume to %d", int(EffLevel() * 1000)); mciSendStringW(v, nullptr, 0, nullptr); };
         setVol();
         mciSendStringW(L"play nbashsong", nullptr, 0, nullptr);
         auto started = std::chrono::steady_clock::now();
-        float lastLevel = g_level;
+        float lastLevel = EffLevel();
         for (;;)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             int c = g_command.exchange(0);
             if (c == 1) break;
             if (c == 2) { paused = !paused; mciSendStringW(paused ? L"pause nbashsong" : L"resume nbashsong", nullptr, 0, nullptr); }
-            if (g_level != lastLevel) { lastLevel = g_level; setVol(); }
+            if (EffLevel() != lastLevel) { lastLevel = EffLevel(); setVol(); }
             wchar_t mode[64] = {};
             mciSendStringW(L"status nbashsong mode", mode, 64, nullptr);
             if (!paused && wcscmp(mode, L"stopped") == 0 && std::chrono::steady_clock::now() - started > std::chrono::milliseconds(500)) break;

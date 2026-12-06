@@ -972,6 +972,12 @@ static std::string ObjectName(uint32_t objAttr)
 
 // The two EA logo movies at startup sometimes freeze (see PROJECT_NOTES); they are skipped
 // unless NBASH_PLAYINTROS is set. The game simply moves on when a movie file is missing.
+// 6 Dec 2026: a movie is playing while its file is being streamed (reads every few hundred ms) - the music goes quiet then (music.cpp)
+uint64_t NbashMs();
+std::atomic<uint64_t> g_movieReadAt{0};
+std::atomic<uint64_t> g_openingReadAt{0};   // the opening movie (homecourt_ntsc): its sound is a song - muted (audio.cpp)
+bool NbashOpeningMovieActive() { uint64_t t = g_openingReadAt.load(); return t && NbashMs() - t < 1500; }
+bool NbashMovieActive() { uint64_t t = g_movieReadAt.load(); return t && NbashMs() - t < 1500; }
 static bool SkippedMovie(const std::string& name)
 {
     static const bool play = getenv("NBASH_PLAYINTROS") != nullptr;
@@ -1087,6 +1093,8 @@ IMPORT(NtReadFile)
         }
         if (of->path.find("movies") != std::string::npos)
         {
+            extern std::atomic<uint64_t> g_movieReadAt; g_movieReadAt = NbashMs();
+            if (of->path.find("homecourt_ntsc") != std::string::npos) { extern std::atomic<uint64_t> g_openingReadAt; g_openingReadAt = NbashMs(); }
             static std::atomic<int> movieReads{0};
             if (movieReads++ < 400)
                 Log("[movie-read] thread %u off %lld len %u got %u event %08X apc %08X t=%llu\n", me,

@@ -544,7 +544,9 @@ extern "C" PPC_FUNC(__imp__sub_82269250);
 PPC_FUNC(sub_82269250)
 {
     uint32_t opt = 0;
-    if (MusicReplacesGameMusic())
+    // (6 Dec 2026, user: no music in free roam or during the opening movie - the game's own soundtrack goes quiet then too)
+    bool NbashRoamActive(); bool NbashMovieActive();
+    if (MusicReplacesGameMusic() || NbashRoamActive() || NbashMovieActive())
         if (uint32_t g = R32(0x82721898)) opt = R32(g + 4);
     if (!opt) { __imp__sub_82269250(ctx, base); return; }
     uint32_t fe = R32(opt + 24), ingame = R32(opt + 28);
