@@ -661,6 +661,12 @@ PPC_FUNC(sub_820F6F48)
                         static const uint32_t myCls = GetFileAttributesA("nbash_userclass31") != INVALID_FILE_ATTRIBUTES ? 31u : 32u;
                         if (ctx.r4.u32 == 2 && ctx.r5.u32 != myCls) { static int n = 0; if (n++ < 10) Log("[roam] you (%08X): class %u -> %u (you control him)\n", ctx.r6.u32, ctx.r5.u32, myCls); ctx.r5.u64 = myCls; }
                         if (ctx.r4.u32 == 7 && ctx.r5.u32 != 118) ctx.r5.u64 = 118;      // no ball carrier / inbound gameplay for you either
+                        // (6 Dec 2026, user: his head is still locked onto something as he walks away from the court) - layer 6 (the
+                        // performance layer) class 117 has a real update (8210A318) that turns the head toward the play / people around;
+                        // 116 is the same family with no update at all: in free roam you get 116, so the head stays with the body.
+                        // A file "nbash_head117" puts 117 back (test).
+                        { static uint64_t chk = 0; static bool keep117 = false; if (NbashMs() - chk > 1000) { chk = NbashMs(); keep117 = GetFileAttributesA("nbash_head117") != INVALID_FILE_ATTRIBUTES; }
+                          if (ctx.r4.u32 == 6 && ctx.r5.u32 == 117 && !keep117) { static int n = 0; if (n++ < 6) Log("[roam] you: performance layer 117 -> 116 (head free of the play)\n"); ctx.r5.u64 = 116; } }
                         {   // (5 Dec, user: the created baller must not lock onto anything or anyone, balls included) - everywhere in free roam
                             // his offense / defense / marking layers get the null behaviours (66 / 88 / 112): nothing steers him to a spot, a
                             // man or the ball (the game had 113 there - a spot to go back to)
