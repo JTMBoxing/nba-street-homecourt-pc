@@ -676,7 +676,8 @@ PPC_FUNC(sub_820F6F48)
                     if (n < 400) { n++; Log("[roamcls] t=%llu layer %u class %u player %08X id %d team %X%s\n", (unsigned long long)NbashMs(), ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, Guest(ch) ? (int)R32(ch + 0x68) : -1, tm, ctx.r6.u32 == roamUser.load() ? " (you)" : ""); }
                 }
                 static const bool roamForce = !(getenv("NBASH_ROAM_FORCE") && *getenv("NBASH_ROAM_FORCE") == '0');
-                if (roamForce && NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load())
+                bool NbashRoamPlayTest(); 
+                if (roamForce && !NbashRoamPlayTest() && NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load())
                 {   // everybody but you: no assignment, action, movement, navigation or gameplay (nobody walks back onto the court, nobody plays
                     // the ball); layer 6 (the performance animation) is left to the game
                     static const uint32_t idle[8] = { 0, 0, 31, 66, 88, 112, 0, 118 };
@@ -1803,7 +1804,8 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 px = cx; pz = cz;
             }
         }
-        if (NbashRoamActive())
+        bool NbashRoamPlayTest();
+        if (NbashRoamActive() && !NbashRoamPlayTest())
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
             // courtside spots of the court's own crowd data (just outside the lines, 2.5 m apart), facing the court. Placed by writing every
             // copy of his position (the practice-era placement, see below), again whenever he drifts more than 1.5 m off his spot.
@@ -2034,4 +2036,13 @@ PPC_FUNC(sub_82232730)
     __imp__sub_82232730(ctx, base);
     extern bool NbashBlockMode();
     if (lr == 0x8222188Cu && ctx.r3.u32 == 0 && NbashBlockMode()) ctx.r3.u64 = 2;
+}
+
+// 6 Dec 2026 research (user: the ballers can have a game on the main court during free roam): a file "nbash_roamplay" = the other
+// players keep the behaviours the game gives them and are not moved to the sidelines (checked once a second)
+bool NbashRoamPlayTest()
+{
+    static std::atomic<uint64_t> chk{0}; static std::atomic<bool> on{false}; uint64_t t = NbashMs();
+    if (t - chk.load() > 1000) { chk = t; on = GetFileAttributesA("nbash_roamplay") != INVALID_FILE_ATTRIBUTES; }
+    return on.load();
 }
