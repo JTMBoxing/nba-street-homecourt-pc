@@ -243,6 +243,7 @@ namespace
         ID3D11UnorderedAccessView* mipUav = nullptr;
     };
     uint64_t g_frame = 0;
+    uint64_t g_dumpTexFor = 0;     // rtest dumpps: also save that draw's textures
     uint64_t g_cleanCompFrame = ~0ull;      // last frame in which the game's final composite was replaced by the clean one (see CLEAN COMPOSITE)
     uint64_t g_courtLutFrame = ~0ull;      // last frame in which a COURT colour cube (a 3D table that is not the identity) was used: only the courts have one, the menus do not
     int64_t g_hashTicks = 0; uint32_t g_hashCount = 0;
@@ -860,7 +861,11 @@ namespace
         const uint8_t* src = PhysToHost(base);
 
         auto& ct = g_textures[KeyOf(f)];
-        auto result = [&]() { return ct.mipSrv ? ct.mipSrv : ct.srv; };
+        // test (6 Dec 2026, user: black outlines / black curb edges): a file "nbash_rtest" with the word "nomips" in it draws every
+        // texture from its full-size level only (our generated mipmaps are skipped), checked once a second, so the two can be compared
+        static bool rtNoMips = false; static uint64_t rtAt = 0;
+        if (g_frame - rtAt >= 60) { rtAt = g_frame; char buf[128] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); } rtNoMips = strstr(buf, "nomips") != nullptr; }
+        auto result = [&]() { return (ct.mipSrv && !rtNoMips) ? ct.mipSrv : ct.srv; };
         if (ct.srv && g_frame - ct.checkedFrame < ct.interval) return result();
         // content hash: FNV over the first 4 KB plus up to ~2K words spread over the rest
         // (was 16K: on big textures every read is a cache miss, which cost ~3 ms a frame)
@@ -1104,6 +1109,27 @@ namespace
         rd.FrontCounterClockwise = sc.face == 0;
         rd.DepthClipEnable = TRUE;
         rd.ScissorEnable = TRUE;
+        // 6 Dec 2026 (user: black edges on the curbs, odd strips on the ramp): the game lifts its decals (the dark dirt / shade strips
+        // painted along curbs, wall bases and ramps) off the surface under them with the GPU's polygon offset, which we ignored - so
+        // the decal and the surface fought over the same depth and, at a slant, the dark strip came through as a black band.
+        // Guest offsets are in depth-buffer units (0..1); our depth is 24-bit, so x 2^24, as Xenia does for D24S8; the slope term is
+        // in 1/16 pixel units. A file "nbash_rtest" with "nobias" in it turns it off (comparison).
+        {
+            static bool rtNoBias = false; static uint64_t rtAt2 = 0;
+            if (g_frame - rtAt2 >= 60) { rtAt2 = g_frame; char buf[128] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); } rtNoBias = strstr(buf, "nobias") != nullptr; }
+            float off = 0.0f, scale = 0.0f;
+            if (!rtNoBias && !rectList)
+            {
+                if (sc.poly_offset_front_enable && !sc.cull_front) { memcpy(&scale, &regs[XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE], 4); memcpy(&off, &regs[XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET], 4); }
+                else if (sc.poly_offset_back_enable && !sc.cull_back) { memcpy(&scale, &regs[XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_SCALE], 4); memcpy(&off, &regs[XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_OFFSET], 4); }
+            }
+            if (std::isfinite(off) && std::isfinite(scale) && (off != 0.0f || scale != 0.0f))
+            {
+                rd.DepthBias = int(std::clamp(off * 16777216.0f, -1.0e7f, 1.0e7f));
+                rd.SlopeScaledDepthBias = scale * (1.0f / 16.0f);
+                static int nb = 0; if (nb < 12) { nb++; Logf("[render] polygon offset in use: offset %g scale %g -> bias %d slope %g\n", off, scale, rd.DepthBias, rd.SlopeScaledDepthBias); }
+            }
+        }
         ID3D11RasterizerState* rs = Cached(g_rasterCache, rd, [](const D3D11_RASTERIZER_DESC* d, ID3D11RasterizerState** o) { g_dev->CreateRasterizerState(d, o); });
         g_ctx->RSSetState(rs);
 
@@ -1385,6 +1411,55 @@ bool Init(void* window, uint32_t width, uint32_t height)
 
 namespace { double g_phase[8]; LARGE_INTEGER g_pt; void Mark(int i) { LARGE_INTEGER n; QueryPerformanceCounter(&n); g_phase[i] += double(n.QuadPart - g_pt.QuadPart); g_pt = n; } }
 static uint64_t g_drawCounter = 0;
+// 6 Dec 2026 (user: black edges along curbs and wall bases): the venue ground's light comes from one top-down shade map (the
+// ground shader a662268e.., texture 3, 1024x2048) projected straight down, so a curb face or wall base only sees the single line
+// of texels under its foot - and the map is pure black under buildings and along fence lines, so those faces came out solid black.
+// Ordinary shade in the map is ~0.3, so the copy used for drawing keeps every texel at least that bright: the faces read as shade,
+// shade and sun on the ground are unchanged. (Rebuilt every 10 s in case the venue changes.) "nolift" in nbash_rtest = original.
+static ID3D11ShaderResourceView* LiftedShadeMap(ID3D11ShaderResourceView* src)
+{
+    struct Lifted { ID3D11Texture2D* tex = nullptr; ID3D11ShaderResourceView* srv = nullptr; ID3D11UnorderedAccessView* uav = nullptr; uint64_t at = 0; uint32_t w = 0, h = 0; };
+    static std::map<ID3D11ShaderResourceView*, Lifted> cache;
+    static ID3D11ComputeShader* cs = nullptr; static bool tried = false;
+    if (!tried)
+    {
+        tried = true;
+        ID3DBlob* blob = Compile("Texture2D<float4> src : register(t0); RWTexture2D<float4> dst : register(u0);\n"
+                                 "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { float4 v = src.Load(int3(id.xy, 0)); dst[id.xy] = float4(max(v.rgb, 0.30), v.a); }\n",
+                                 "shadelift", "cs_5_0");
+        if (!blob || FAILED(g_dev->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &cs))) cs = nullptr;
+        if (blob) blob->Release();
+    }
+    if (!cs || !src) return src;
+    auto& L = cache[src];
+    if (L.srv && g_frame - L.at < 600) return L.srv;
+    ID3D11Resource* res = nullptr; src->GetResource(&res); if (!res) return src;
+    ID3D11Texture2D* t2 = nullptr; res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2); res->Release(); if (!t2) return src;
+    D3D11_TEXTURE2D_DESC sd; t2->GetDesc(&sd); t2->Release();
+    if (!L.tex || L.w != sd.Width || L.h != sd.Height)
+    {
+        SafeRelease(L.srv); SafeRelease(L.uav); SafeRelease(L.tex);
+        D3D11_TEXTURE2D_DESC td{}; td.Width = sd.Width; td.Height = sd.Height; td.MipLevels = 0; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+        td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &L.tex))) { L.tex = nullptr; return src; }
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud{}; ud.Format = td.Format; ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+        if (FAILED(g_dev->CreateShaderResourceView(L.tex, nullptr, &L.srv)) || FAILED(g_dev->CreateUnorderedAccessView(L.tex, &ud, &L.uav)))
+        { SafeRelease(L.srv); SafeRelease(L.uav); SafeRelease(L.tex); return src; }
+        L.w = sd.Width; L.h = sd.Height;
+        Logf("[render] shade map %ux%u: dark floor 0.30 (black curb / wall-base faces)\n", sd.Width, sd.Height);
+    }
+    g_ctx->CSSetShader(cs, nullptr, 0);
+    g_ctx->CSSetShaderResources(0, 1, &src);
+    g_ctx->CSSetUnorderedAccessViews(0, 1, &L.uav, nullptr);
+    g_ctx->Dispatch((L.w + 7) / 8, (L.h + 7) / 8, 1);
+    ID3D11ShaderResourceView* nullSrv = nullptr; ID3D11UnorderedAccessView* nullUav = nullptr;
+    g_ctx->CSSetShaderResources(0, 1, &nullSrv); g_ctx->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+    g_ctx->GenerateMips(L.srv);
+    L.at = g_frame;
+    return L.srv;
+}
+
 void Draw(const DrawCall& d)
 {
     g_drawCounter++;
@@ -1439,6 +1514,65 @@ void Draw(const DrawCall& d)
     }
     const bool exports = vs->shader->memexport_eM_written() != 0;
     if (g_exportPending && !exports) FlushExports();     // later draws may read what was exported
+    {   // test (6 Dec 2026, finding what draws the black curb strips): file "nbash_rtest", read once a second -
+        //  "pslist"          log every pixel shader used in the next frame (hash, draws, blend factors, depth func)
+        //  "skipmul"         skip draws that multiply what is under them (decals / shade strips)
+        //  "skipalpha"       skip alpha-blended draws
+        //  "skipps HASH ..." skip draws with these pixel shader hashes (hex, up to 16)
+        static uint64_t rtAt3 = ~0ull; static bool skipMul = false, skipAlpha = false, wantList = false; static std::vector<uint64_t> skipPs;
+        static uint64_t listFrame = 0; static std::map<uint64_t, std::array<uint32_t, 4>> listed;
+        if (g_frame != rtAt3 && g_frame % 60 == 0)
+        {
+            rtAt3 = g_frame; char buf[512] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); }
+            skipMul = strstr(buf, "skipmul") != nullptr; skipAlpha = strstr(buf, "skipalpha") != nullptr; skipPs.clear();
+            if (const char* q = strstr(buf, "skipps")) { q += 6; char* e; for (int k = 0; k < 16; k++) { uint64_t v = strtoull(q, &e, 16); if (e == q) break; skipPs.push_back(v); q = e; } }
+            bool wl = strstr(buf, "pslist") != nullptr;
+            if (wl && !wantList) { listFrame = g_frame + 1; listed.clear(); }
+            wantList = wl;
+        }
+        reg::RB_BLENDCONTROL bc; bc.value = regs[XE_GPU_REG_RB_BLENDCONTROL0];
+        uint32_t sb = uint32_t(bc.color_srcblend), db = uint32_t(bc.color_destblend);
+        bool mul = sb == 8 || db == 4 || (sb == 0 && db == 4);
+        bool alpha = sb == 6 && db == 7;
+        if (wantList && g_frame == listFrame)
+        {
+            reg::RB_DEPTHCONTROL dcl; dcl.value = regs[XE_GPU_REG_RB_DEPTHCONTROL];
+            auto& e = listed[d.psHash]; e[0]++; e[1] = sb; e[2] = db; e[3] = uint32_t(dcl.zfunc) | (dcl.z_write_enable << 4);
+        }
+        if (wantList && g_frame == listFrame + 1 && !listed.empty())
+        {
+            Logf("[rtest] pixel shaders in frame %llu:\n", (unsigned long long)listFrame);
+            for (auto& [h, e] : listed) Logf("[rtest]   ps %016llx draws %u blend %u/%u zfunc %u zwrite %u\n", (unsigned long long)h, e[0], e[1], e[2], e[3] & 15, e[3] >> 4);
+            listed.clear();
+        }
+        //  "dumpps HASH"     write the pixel + vertex shader of the first draw using that pixel shader to capture\shader_HASH.txt
+        static uint64_t dumpDone = 0, dumpWant = 0, dumpReadAt = ~0ull;
+        if (g_frame % 60 == 1 && dumpReadAt != g_frame)
+        {
+            dumpReadAt = g_frame; dumpWant = 0;
+            char buf[512] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); }
+            if (const char* q = strstr(buf, "dumpps")) dumpWant = strtoull(q + 6, nullptr, 16);
+        }
+        {
+            { uint64_t want = dumpWant;
+                if (want && want == d.psHash && dumpDone != want)
+                {
+                    dumpDone = want; char fn[96]; snprintf(fn, sizeof fn, "capture/shader_%016llx.txt", (unsigned long long)want);
+                    if (FILE* f = fopen(fn, "w"))
+                    {
+                        std::string e1, e2; HlslTranslator t1, t2;
+                        fprintf(f, "==== VS %016llx disassembly\n%s\n==== VS hlsl\n%s\n", (unsigned long long)d.vsHash, vs->shader->ucode_disassembly().c_str(), t1.Translate(*vs->shader, e1).c_str());
+                        fprintf(f, "==== PS %016llx disassembly\n%s\n==== PS hlsl\n%s\n", (unsigned long long)d.psHash, ps->shader->ucode_disassembly().c_str(), t2.Translate(*ps->shader, e2).c_str());
+                        fprintf(f, "==== PS float constants c0..c31 (regs)\n");
+                        for (int k = 0; k < 32; k++) { float v[4]; memcpy(v, &regs[XE_GPU_REG_SHADER_CONSTANT_256_X + k * 4], 16); fprintf(f, "c%d %g %g %g %g\n", k, v[0], v[1], v[2], v[3]); }
+                        fprintf(f, "==== VS float constants c0..c63\n");
+                        for (int k = 0; k < 64; k++) { float v[4]; memcpy(v, &regs[XE_GPU_REG_SHADER_CONSTANT_000_X + k * 4], 16); fprintf(f, "c%d %g %g %g %g\n", k, v[0], v[1], v[2], v[3]); }
+                        fclose(f); Logf("[rtest] wrote %s\n", fn); g_dumpTexFor = want;
+                    }
+                } }
+        }
+        if ((skipMul && mul) || (skipAlpha && alpha) || std::find(skipPs.begin(), skipPs.end(), d.psHash) != skipPs.end()) return;
+    }
 
     Mark(0);
     // ---- indices (read now so the vertex range is known)
@@ -1591,7 +1725,38 @@ void Draw(const DrawCall& d)
             xenos::xe_gpu_texture_fetch_t f;
             memcpy(&f, &regs[0x4800 + tf * 6], sizeof(f));
             srvs[tf] = GetTexture(f, sys.tsize[tf]);
+            if (tf == 3 && d.psHash == 0xa662268e737d1be8ull)
+            {
+                static bool rtNoLift = false; static uint64_t rtAt5 = ~0ull;
+                if (g_frame % 60 == 3 && rtAt5 != g_frame) { rtAt5 = g_frame; char buf[256] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); } rtNoLift = strstr(buf, "nolift") != nullptr; }
+                if (!rtNoLift) srvs[tf] = LiftedShadeMap(srvs[tf]);
+            }
             sys.tinfo[tf][0] = f.swizzle;
+            {   // 6 Dec 2026 (user: black curb faces, flat bright ramp sides): per-component sign of the texture data. The venue's normal
+                // maps are stored "unsigned biased" (the GPU returns 2*value-1), which we ignored, so every normal pointed the positive way:
+                // faces turned one way came out black, the other way flat bright. tinfo.y = 2 bits per component (0 plain, 1 two's
+                // complement, 2 biased; gamma left as is), tinfo.z = the fetch's exponent adjust (x 2^n). Textures already made SNORM on
+                // the host (all four signed, 8-bit formats) need nothing more. "nbash_rtest" with "nosign" turns it off (comparison).
+                static bool rtNoSign = false; static uint64_t rtAt4 = ~0ull;
+                if (g_frame % 60 == 2 && rtAt4 != g_frame) { rtAt4 = g_frame; char buf[256] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); } rtNoSign = strstr(buf, "nosign") != nullptr; }
+                uint32_t sg[4] = { uint32_t(f.sign_x), uint32_t(f.sign_y), uint32_t(f.sign_z), uint32_t(f.sign_w) }, bits = 0;
+                bool allSigned = sg[0] == 1 && sg[1] == 1 && sg[2] == 1 && sg[3] == 1;
+                FormatInfo sfi{}; bool hostSnorm = false, unormData = false;
+                if (GetFormat(f.format, sfi))
+                {
+                    hostSnorm = allSigned && ((sfi.dxgi == DXGI_FORMAT_R8G8B8A8_UNORM && !sfi.convertTo8888) || sfi.dxgi == DXGI_FORMAT_R8_UNORM || sfi.dxgi == DXGI_FORMAT_R8G8_UNORM);
+                    // (only 8-bit unorm data and DXT blocks: float formats carry their own sign)
+                    switch (sfi.dxgi) { case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8G8_UNORM:
+                                        case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC3_UNORM: unormData = true; break; default: break; }
+                }
+                if (!hostSnorm && unormData) for (int k = 0; k < 4; k++) if (sg[k] == 1 || sg[k] == 2) bits |= sg[k] << (2 * k);
+                if (rtNoSign) bits = 0;
+                sys.tinfo[tf][1] = bits;
+                sys.tinfo[tf][2] = rtNoSign ? 0u : uint32_t(int32_t(f.exp_adjust));
+                static uint32_t seen = 0;
+                uint32_t key = (bits & 0xFF) | ((uint32_t(f.exp_adjust) & 0x3F) << 8);
+                if ((bits || f.exp_adjust) && seen < 16 && !(seen & 0x10000000u)) { static std::set<uint32_t> keys; if (keys.insert(key).second) { seen++; Logf("[render] texture sign/exp in use: signs %u%u%u%u exp %d format %u\n", sg[0], sg[1], sg[2], sg[3], int(f.exp_adjust), unsigned(f.format)); } }
+            }
             if (g_lastSwapRB)   // the copy was red/blue swapped: swap component 0 and 2 in the swizzle
             {
                 uint32_t sw = 0;
@@ -1600,6 +1765,59 @@ void Draw(const DrawCall& d)
             }
             samplers[tf] = GetSampler(f);
         }
+    if (g_dumpTexFor && d.psHash == g_dumpTexFor)
+    {   // rtest dumpps: each bound texture (top level) as capture\tex_<ps>_t<n>.dds, and its fetch constant in the log
+        g_dumpTexFor = 0;
+        for (uint32_t tf = 0; tf < kMaxTextures; tf++)
+        {
+            if (!srvs[tf]) continue;
+            xenos::xe_gpu_texture_fetch_t f; memcpy(&f, &regs[0x4800 + tf * 6], sizeof(f));
+            Logf("[rtest]   t%u: format %u %ux%u base %08X mip %08X packed %u mips %u..%u signs %u%u%u%u exp %d clamp %u/%u tiled %u\n", tf, unsigned(f.format),
+                 unsigned(f.size_2d.width + 1), unsigned(f.size_2d.height + 1), f.base_address << 12, f.mip_address << 12, unsigned(f.packed_mips),
+                 unsigned(f.mip_min_level), unsigned(f.mip_max_level), unsigned(f.sign_x), unsigned(f.sign_y), unsigned(f.sign_z), unsigned(f.sign_w),
+                 int(f.exp_adjust), unsigned(f.clamp_x), unsigned(f.clamp_y), unsigned(f.tiled));
+            ID3D11Resource* res = nullptr; srvs[tf]->GetResource(&res); if (!res) continue;
+            ID3D11Texture2D* t2 = nullptr;
+            if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2)
+            {
+                D3D11_TEXTURE2D_DESC td; t2->GetDesc(&td);
+                D3D11_TEXTURE2D_DESC sd = td; sd.MipLevels = 1; sd.ArraySize = 1; sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; sd.MiscFlags = 0; sd.SampleDesc.Count = 1;
+                ID3D11Texture2D* st = nullptr;
+                if (td.SampleDesc.Count == 1 && SUCCEEDED(g_dev->CreateTexture2D(&sd, nullptr, &st)))
+                {
+                    g_ctx->CopySubresourceRegion(st, 0, 0, 0, 0, t2, 0, nullptr);
+                    D3D11_MAPPED_SUBRESOURCE m;
+                    if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m)))
+                    {
+                        uint32_t fourcc = 0, bpb = 4, bw = 1;
+                        switch (td.Format) { case DXGI_FORMAT_BC1_UNORM: fourcc = 0x31545844; bpb = 8; bw = 4; break; case DXGI_FORMAT_BC2_UNORM: fourcc = 0x33545844; bpb = 16; bw = 4; break;
+                                             case DXGI_FORMAT_BC3_UNORM: fourcc = 0x35545844; bpb = 16; bw = 4; break; default: break; }
+                        bool rgba = td.Format == DXGI_FORMAT_R8G8B8A8_UNORM || td.Format == DXGI_FORMAT_R8G8B8A8_SNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+                        if (fourcc || rgba)
+                        {
+                            char fn[96]; snprintf(fn, sizeof fn, "capture/tex_%016llx_t%u.dds", (unsigned long long)d.psHash, tf);
+                            if (FILE* fo = fopen(fn, "wb"))
+                            {
+                                uint32_t rows = (td.Height + bw - 1) / bw, rowBytes = ((td.Width + bw - 1) / bw) * bpb;
+                                uint32_t h[32] = {}; h[0] = 0x20534444; h[1] = 124; h[2] = 0x1007 | (fourcc ? 0x80000 : 0x8); h[3] = td.Height; h[4] = td.Width; h[5] = fourcc ? rowBytes * rows : rowBytes;
+                                h[19] = 32; h[20] = fourcc ? 4 : 0x41; h[21] = fourcc;
+                                if (!fourcc) { h[22] = 32; bool bgra = td.Format == DXGI_FORMAT_B8G8R8A8_UNORM; h[23] = bgra ? 0xFF0000 : 0xFF; h[24] = 0xFF00; h[25] = bgra ? 0xFF : 0xFF0000; h[26] = 0xFF000000; }
+                                h[27] = 0x1000;
+                                fwrite(h, 4, 32, fo);
+                                for (uint32_t r = 0; r < rows; r++) fwrite((uint8_t*)m.pData + size_t(r) * m.RowPitch, 1, rowBytes, fo);
+                                fclose(fo); Logf("[rtest]   saved %s (%ux%u dxgi %u)\n", fn, td.Width, td.Height, unsigned(td.Format));
+                            }
+                        }
+                        else Logf("[rtest]   t%u host format %u not saved\n", tf, unsigned(td.Format));
+                        g_ctx->Unmap(st, 0);
+                    }
+                    st->Release();
+                }
+                t2->Release();
+            }
+            res->Release();
+        }
+    }
     // flash diagnostics: remember what the final colour-grading pass (ps 14284948471810615086)
     // bound this frame; CheckSceneBlack logs it if the shown picture turns dark
     if (d.psHash == 14284948471810615086ull)

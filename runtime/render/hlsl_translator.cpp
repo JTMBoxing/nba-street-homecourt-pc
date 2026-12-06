@@ -100,6 +100,23 @@ float4 XTexSwizzle(float4 v, uint swz)
     float s[6] = { v.x, v.y, v.z, v.w, 0.0, 1.0 };
     return float4(s[swz & 7], s[(swz >> 3) & 7], s[(swz >> 6) & 7], s[(swz >> 9) & 7]);
 }
+// texture data signs (tinfo.y, 2 bits per component: 1 two's complement stored as unorm8, 2 biased 2x-1) and exponent adjust (tinfo.z)
+float4 XTexSign(float4 v, uint sg, uint ex)
+{
+    if (sg != 0u)
+    {
+        float r[4] = { v.x, v.y, v.z, v.w };
+        [unroll] for (uint k = 0u; k < 4u; k++)
+        {
+            uint m = (sg >> (2u * k)) & 3u;
+            if (m == 2u) r[k] = r[k] * 2.0 - 1.0;
+            else if (m == 1u) { float b = round(saturate(r[k]) * 255.0); r[k] = max((b >= 128.0 ? b - 256.0 : b) / 127.0, -1.0); }
+        }
+        v = float4(r[0], r[1], r[2], r[3]);
+    }
+    if (ex != 0u) v *= exp2(float(int(ex)));
+    return v;
+}
 float XUnorm(uint v, uint bits) { return float(v) / float((1u << bits) - 1u); }
 float XSnorm(uint v, uint bits, uint rf)
 {
@@ -451,7 +468,7 @@ void HlslTranslator::ProcessTextureFetchInstruction(const ParsedTextureFetchInst
             sample = a.lod_bias != 0 ? Fmt("xt%u.SampleBias(xs%u, uv, %.9g)", tf, tf, a.lod_bias) : Fmt("xt%u.Sample(xs%u, uv)", tf, tf);
         else
             sample = Fmt("xt%u.SampleLevel(xs%u, uv, 0)", tf, tf);
-        Store(instr.result, Fmt("XTexSwizzle(%s, xe_tinfo[%u].x)", sample.c_str(), tf));
+        Store(instr.result, Fmt("XTexSwizzle(XTexSign(%s, xe_tinfo[%u].y, xe_tinfo[%u].z), xe_tinfo[%u].x)", sample.c_str(), tf, tf, tf));
     }
     else if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked)
     {
@@ -461,7 +478,7 @@ void HlslTranslator::ProcessTextureFetchInstruction(const ParsedTextureFetchInst
         if (a.unnormalized_coordinates) Line(Fmt("uvw *= float3(xe_tsize[%u].zw, xe_tsize[%u].zw.x);", tf, tf));
         std::string sample = (is_pixel_shader() && a.use_computed_lod && !a.use_register_lod)
             ? Fmt("xt%u.Sample(xs%u, uvw)", tf, tf) : Fmt("xt%u.SampleLevel(xs%u, uvw, 0)", tf, tf);
-        Store(instr.result, Fmt("XTexSwizzle(%s, xe_tinfo[%u].x)", sample.c_str(), tf));
+        Store(instr.result, Fmt("XTexSwizzle(XTexSign(%s, xe_tinfo[%u].y, xe_tinfo[%u].z), xe_tinfo[%u].x)", sample.c_str(), tf, tf, tf));
     }
     else
     {

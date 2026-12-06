@@ -1326,6 +1326,21 @@ PPC_FUNC(sub_82164D20)
                     float camY = ney * t0; if (camY > b[4]) continue;                  // passes over its top
                     best = std::min(best, t0);
                 }
+                // (user 6 Dec: the camera ended up outside the fence, looking at you through the wire) - the fence runs stop it too,
+                //  0.35 m short of the wire on your side
+                bool NbashBlockFenceOnly(std::vector<std::array<float, 4>>&);
+                static std::vector<std::array<float, 4>> fenceCam; static uint64_t fenceCamAt = 0;
+                if (NbashMs() - fenceCamAt > 2000) { fenceCamAt = NbashMs(); NbashBlockFenceOnly(fenceCam); }
+                float segLen = std::hypot(dx, dz);
+                if (segLen > 0.05f)
+                    for (auto& fr : fenceCam)
+                    {
+                        float ex = fr[2] - fr[0], ez = fr[3] - fr[1], den = dx * ez - dz * ex; if (std::fabs(den) < 1e-6f) continue;
+                        float wx = fr[0] - ux, wz = fr[1] - uz;
+                        float t = (wx * ez - wz * ex) / den, u = (wx * dz - wz * dx) / den;     // t along you->camera, u along the run
+                        if (t <= 0.0f || t >= 1.0f || u < 0.0f || u > 1.0f) continue;
+                        best = std::min(best, std::max(0.0f, t - 0.35f / segLen));
+                    }
                 if (best < 1.0f) { nex = ux + dx * best; nez = uz + dz * best; ney = std::max(1.2f, ney * best + 1.2f * (1.0f - best)); }
             }
         }
