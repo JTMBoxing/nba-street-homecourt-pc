@@ -2,7 +2,7 @@
 # records: kind, ?, x, y, z, ...) that lie on or within 3 m of a basketball court (any court rectangle in courtdata.bin) -
 # and every seat (kind 3: the game sat people on the court in the air from them) - are moved
 # 60 m under the ground, so the game's crowd never stands a person there. Written as a mod file (the game's own archive stays as it
-# is): game/mods/envdb/data/environment/<court>/crowdlocator.bin (the crowd files are read from envdb.big). Delete that file to undo. Made from the INSTALLED data.
+# is): game/mods/envdb/data/environment/<court>/crowdlocator.bin AND the same file under game/mods/environment/... (the crowd files are in envdb.big and in the court's environment.big; copy the output to both). Delete those files to undo. Made from the INSTALLED data.
 #   python blockcrowdclean.py <game/data/environment> <game/mods/envdb/data/environment> court [court ...]
 import struct, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,7 +25,12 @@ ENCLOSURE = { 'hometown_playground': (-8.9, 16.1, -26.9, 32.5) }
 # the mirror of seat (2.22, -18.46) - the game puts every crowd spot at z NEGATED. The spots themselves are laid out right (the seats
 # match the bleachers in the world), so every kept spot is written with z negated and lands where it was made for; the in/out tests
 # below use the spot as laid out.
-MIRROR_EITHER = { 'hometown_playground': True }
+# (6 Dec 2026, later: WRONG - the 'skeleton at (1.97, 18.37)' was the user's own player (he starts at (2.03, 18.16)). Traced in memory
+# over three more loads with the north stand kept: the crowd table is used exactly as written, nobody was put on the main court, so
+# there is no mirror. What did change between loads: the court's crowd file is in TWO archives - envdb.big (modded) and the court's
+# own environment.big (it was NOT modded, so some loads used the original spots). The mod file now goes into both:
+# game/mods/envdb/... and game/mods/environment/data/environment/<court>/crowdlocator.bin.)
+MIRROR_EITHER = {}
 COMPENSATE_Z = {}
 BLEACHERS = { 'hometown_playground': [(9.9, 14.0, -9.8, 9.8), (-4.2, 4.6, -18.8, -14.8)] }   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
 def courts(cd):
@@ -42,8 +47,11 @@ def gone(d, i):
     # away (x and z), far past anything drawn.
     x, z = struct.unpack('>f', d[i*56+8:i*56+12])[0], struct.unpack('>f', d[i*56+16:i*56+20])[0]
     d[i*56+8:i*56+12] = struct.pack('>f', x + 2000.0); d[i*56+16:i*56+20] = struct.pack('>f', z + 2000.0)
-env, out = sys.argv[1], sys.argv[2]
-for court in sys.argv[3:]:
+# --designed: keep every spot that is fine AS LAID OUT (no mirror test) - for testing whether the game really mirrors
+args = [a for a in sys.argv[1:] if a != '--designed']
+if '--designed' in sys.argv: MIRROR_EITHER = {}
+env, out = args[0], args[1]
+for court in args[2:]:
     fs = big_files(os.path.join(env, court, 'environment.big'), ['courtdata.bin', 'crowdlocator.bin'])
     if 'crowdlocator.bin' not in fs: print(court, 'no crowd'); continue
     rects = courts(fs.get('courtdata.bin', b'')); d = bytearray(fs['crowdlocator.bin']); n = 0
