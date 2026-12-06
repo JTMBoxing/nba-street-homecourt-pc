@@ -1376,7 +1376,7 @@ PPC_FUNC(sub_82164D20)
         {
             float dx = nex - ux, dz = nez - uz, dl = std::hypot(dx, dz); if (dl < 0.01f) { dx = 0; dz = -1; dl = 1; }
             dx /= dl; dz /= dl;
-            float dist = sv == 2 ? 4.6f : 3.0f, eyeH = sv == 2 ? 1.15f : 1.55f, lookH = sv == 2 ? 0.85f : 1.35f, side = sv == 2 ? 0.95f : 0.6f;
+            float dist = sv == 2 ? 5.0f : 4.2f, eyeH = sv == 2 ? 1.15f : 1.55f, lookH = sv == 2 ? 0.85f : 1.35f, side = sv == 2 ? 0.95f : 0.6f;
             float fx = -dx, fz = -dz, rx = -fz, rz = fx;              // looking at you; the camera's right
             nex = ux + dx * dist; nez = uz + dz * dist; ney = g_roamGroundY + eyeH;
             lx = ux + rx * side; lz = uz + rz * side; ly = g_roamGroundY + lookH;

@@ -357,6 +357,28 @@ namespace
             }
             else if (A > 0.9f) Text(S20, x0 + BW - padX, y1 - 24, "A  skip", Rgb(160, 150, 135), 2, A);
         }
+        else if (v.menu && v.pause)
+        {   // 6 Dec 2026 (user: the Start menu like the game's own menus): the game's pause screen layout - the picture dimmed under a
+            // dark wash, "Pause" in the script face, the choices in big tan capitals (white when chosen, with the slash mark), the
+            // button hints down the left edge
+            const uint32_t tan = Rgb(214, 170, 92), white = Rgb(250, 246, 236), soft = Rgb(190, 180, 160);
+            Fill(0, 0, W, H, Rgb(12, 10, 8), 0.72f);
+            Fill(0, 0, W, 86, Rgb(0, 0, 0), 0.55f); Fill(0, H - 70, W, H, Rgb(0, 0, 0), 0.55f);
+            Fill(150, 86, 152, H - 70, tan, 0.35f);
+            Text(S64, 210, 168, "Pause", white);
+            int y = 252;
+            for (int i = 0; i < (int)v.rows.size(); i++)
+            {
+                bool sel = i == v.sel;
+                if (sel) Text(M26, 212, y + 14, "/", white);
+                Text(M40, 252, y, v.rows[i].left, sel ? white : tan);
+                if (!v.rows[i].right.empty()) Text(S20, 760, y + 12, v.rows[i].right, sel ? white : soft);
+                y += 50;
+            }
+            RRect(92, 300, 120, 328, 14, Rgb(60, 170, 70), 1); Text(S20, 106, 303, "A", white, 1); Text(S20, 106, 336, "Select", soft, 1);
+            RRect(92, 372, 120, 400, 14, Rgb(150, 36, 30), 1); Text(S20, 106, 375, "B", white, 1); Text(S20, 106, 408, "Resume", soft, 1);
+            if (!v.body.empty()) Text(S20, 210, 40, v.body, soft);
+        }
         else if (v.menu)
         {   // 4 Dec 2026: the choice card sits at the right of the free-roam view (the park stays visible), Homecourt colours with a
             // modern finish: a cream paper header with the title in marker ink, dark glass body, gold accent, button hints at the bottom

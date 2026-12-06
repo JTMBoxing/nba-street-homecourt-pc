@@ -141,7 +141,8 @@ BLOCK_TRACE(sub_8224B0E8)
 // calls "_level0.gMainScreen.screen.HideAllOverlays" through the game's own Flash call (sub_822DFB10) once the court is up and
 // again every 2 s (the script may show it again).  Called from the camera frame (drivecam.cpp).
 extern "C" PPC_FUNC(__imp__sub_822DFB10);
-extern "C" PPC_FUNC(__imp__sub_821DB798);   // the gear manager's PreviewGear (stores research)
+extern "C" PPC_FUNC(__imp__sub_821DB798);
+extern "C" PPC_FUNC(__imp__sub_821A1588);   // the profile save task (Start menu -> Save game)   // the gear manager's PreviewGear (stores research)
 void NbashBlockHideHelp(PPCContext& ctx, uint8_t* base)
 {
     static uint32_t path = 0; static uint64_t last = 0; static int n = 0;
@@ -659,7 +660,21 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
                 FlashCall(ctx, base, pth, b == std::string::npos ? nullptr : arg.c_str()); }
         } }
     }
-    if (NbashRoamActive() && NbashBlockTakeLookRebuild()) StoreRebuild(ctx, base);   // stores: try-on / wear / your look at the start of free roam
+    if (NbashRoamActive() && NbashBlockTakeLookRebuild()) StoreRebuild(ctx, base);
+    {   // Start menu -> Save game: the game's own profile save (what CmdProfile.Save does: sub_821A1588(save manager, profile, user))
+        bool NbashBlockTakeSaveReq();
+        if (NbashBlockTakeSaveReq())
+        {
+            uint32_t g6296 = R32(0x82721898), g6300 = R32(0x8272189C);
+            uint32_t mgr = g6300 ? R32(g6300 + 5120) : 0, prof = g6296 ? R32(g6296 + 4) : 0, u = g6296 ? R32(g6296 + 12) : 0, ux = u ? R32(u + 2752) : 0;
+            if (GuestOk(mgr) && GuestOk(ux))
+            {
+                PPCContext c = ctx; c.r1.u64 = (ctx.r1.u32 - 2048) & ~15u; c.r3.u64 = mgr; c.r4.u64 = prof; c.r5.u64 = R32(ux + 8);
+                __imp__sub_821A1588(c, base); Log("[roam] Save game: the game's profile save started (task %08X)\n", c.r3.u32);
+            }
+            else Log("[roam] Save game: no save manager (%08X %08X)\n", mgr, ux);
+        }
+    }   // stores: try-on / wear / your look at the start of free roam
     {   // after Team Details: the hub's message comes up a few seconds later - A every 2.5 s until the hub lists its challenges
         static uint64_t nextAt = 0; static int tries = 0;
         if (s_recPhase.load() == 7)

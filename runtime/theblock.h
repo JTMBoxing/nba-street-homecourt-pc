@@ -28,6 +28,7 @@ struct BlockView
     bool closing = false;              // the bubble is on its way out (pop runs 1 -> 0)
     // "talk" hint over the person you are standing next to (screen point above his head)
     bool talkHint = false; float tx = 0, ty = 0; std::string talkName;
+    bool pause = false;                // Start menu: drawn full screen like the game's own pause screen
 };
 int NbashBlockViewVersion();                 // changes whenever the view changes
 bool NbashBlockGetView(BlockView& out);      // false = nothing to draw

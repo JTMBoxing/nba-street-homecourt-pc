@@ -41,6 +41,7 @@ void Log(const char* fmt, ...);
 uint64_t NbashMs();
 std::string GameRoot();   // kernel.cpp
 bool NbashBlockMode();
+void NbashScriptPress(const char* keys, int ms, int gap);   // input.cpp
 
 namespace
 {
@@ -518,7 +519,7 @@ namespace
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu };
 
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk; uint32_t g_talkId = 0;   // who you are talking to (his id: the crew list is rebuilt as people move)
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
@@ -532,13 +533,20 @@ namespace
     // builds your player from (blockmode.cpp hooks sub_821DC080, the look -> model parts step, and asks the game to rebuild him with
     // its own PreviewGear - the outfit changes right there in free roam, tested). What you wear is kept in saves/theblock.txt.
     struct StoreSpot { const char* name; const char* who; float x, z; int kind; };     // kind 0 clothing, 1 barber
-    const StoreSpot kStores[2] = { { "CLOTHING STORE", "Threads on the Block", 25.5f, -30.6f, 0 }, { "BARBER SHOP", "Fresh Cutz", -34.1f, -9.6f, 1 } };
+    const StoreSpot kStores[2] = { { "LOCKER", "Your locker", 25.5f, -30.6f, 0 }, { "BARBER SHOP", "Fresh Cutz", -34.1f, -9.6f, 1 } };
     // Store items (6 Dec 2026, user: the new shorts and jerseys, socks, shoes, arm wear, headbands): an item is a set of parts
     // (slot, hash). The new NBA kits added to characterModelDB.bin (0x1EB... entries) are worn the way their players wear them:
     // jersey = the cloth top (slot 5) + the jersey piece (slot 8, "...-jersey-msh"); shorts = the hidden shorts base (slot 6) + the
     // shorts piece (slot 8, "...-bcloth-msh"). Socks / sleeves / headbands / leg wear are the players' slot-8 pieces; shoes are the
     // shoe picker's list (game/mods/shoes/shoes.txt). After them come the game's own create-a-player parts (cpsubobjectDB.bin).
-    struct StoreItem { std::string name; std::vector<std::pair<int, uint32_t>> parts; std::vector<uint32_t> colours; };   // colours: the same part in each of its colours (blockcpkits.py)
+    struct StoreItem
+    {
+        std::string name; std::vector<std::pair<int, uint32_t>> parts;
+        std::vector<uint32_t> colours;                                   // the same item in each of its colours (key = its first part)
+        std::vector<std::string> colourNames;                            // ("home" / "away" for a team kit; empty = "colour n")
+        std::map<uint32_t, std::vector<std::pair<int, uint32_t>>> alts;  // a colour that is a whole other set of parts (team kits)
+        std::vector<uint32_t> aliases;                                   // the same piece from other players (a pick saved with one of these still works)
+    };
     struct StoreCat { std::string name, one, none; std::vector<StoreItem> items; };
     enum { kJerseys, kShorts, kShoes, kSocks, kArms, kHeadbands, kLegs, kMoreAcc, kCuts, kNumCats };
     std::vector<StoreCat> g_cats; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
@@ -583,28 +591,37 @@ namespace
         auto code = [](const std::string& f) { size_t d = f.find('-'); return d == std::string::npos ? f : f.substr(0, d); };
         auto ver = [](const std::string& f) { size_t d = f.find('-'); return (d != std::string::npos && d + 1 < f.size()) ? f[d + 1] : '0'; };
         auto has = [](const std::string& a, const char* b) { return a.find(b) != std::string::npos; };
+        // (user: one Timberwolves jersey, not one per player - and one of each other piece) - one item per team, home / away as its colours
         std::set<std::string> seen;
+        auto teamItem = [&](int cat, const std::string& team, char v, const std::vector<std::pair<int, uint32_t>>& parts, const std::string& what)
+        {
+            StoreItem* it = nullptr; for (auto& x : g_cats[cat].items) if (x.name == team + what) it = &x;
+            if (!it) { g_cats[cat].items.push_back({}); it = &g_cats[cat].items.back(); it->name = team + what; }
+            std::string vn = v == '0' ? "home" : "away";
+            for (auto& n : it->colourNames) if (n == vn) { it->alts[parts[0].second] = parts; return; }   // that team's home (away) is in already (kept for old picks)
+            if (it->parts.empty() || v == '0') it->parts = parts;       // shown first: home
+            it->colours.push_back(parts[0].second); it->colourNames.push_back(vn); it->alts[parts[0].second] = parts;
+        };
         for (auto& m : mods)
-            if (m.slot == 5 && has(m.tex, "-tcloth-cm") && seen.insert(m.tex).second)
+            if (m.slot == 5 && has(m.tex, "-tcloth-cm"))
             {   // a new jersey: its top, plus the jersey piece with the same picture when the kit has one
-                StoreItem it; it.parts.push_back({ 5, m.h });
-                for (auto& j : mods) if (j.slot == 8 && has(j.mesh, "-jersey-msh") && j.tex == m.tex) { it.parts.push_back({ 8, j.h }); break; }
-                it.name = PersonLabel(code(m.tex)) + (ver(m.tex) == '0' ? "  (home)" : "  (away)");
-                g_cats[kJerseys].items.push_back(it);
+                std::vector<std::pair<int, uint32_t>> parts{ { 5, m.h } };
+                for (auto& j : mods) if (j.slot == 8 && has(j.mesh, "-jersey-msh") && j.tex == m.tex) { parts.push_back({ 8, j.h }); break; }
+                std::string c = code(m.tex); teamItem(kJerseys, c == "ai3" ? std::string("Sixers classic") : TeamOf(c), ver(m.tex), parts, " jersey");
             }
-        seen.clear();
         for (auto& m : mods)
-            if (m.slot == 8 && has(m.mesh, "-bcloth-msh") && has(m.tex, "-bcloth-cm") && seen.insert(m.tex).second)
+            if (m.slot == 8 && has(m.mesh, "-bcloth-msh") && has(m.tex, "-bcloth-cm"))
             {   // new shorts: the hidden shorts base with the same picture + the shorts piece
-                StoreItem it;
-                for (auto& b : mods) if (b.slot == 6 && b.tex == m.tex) { it.parts.push_back({ 6, b.h }); break; }
-                it.parts.push_back({ 8, m.h });
-                it.name = TeamOf(code(m.tex)) + " shorts" + (ver(m.tex) == '0' ? "  (home)" : "  (away)") + "  - " + code(m.tex);
-                g_cats[kShorts].items.push_back(it);
+                std::vector<std::pair<int, uint32_t>> parts;
+                for (auto& b : mods) if (b.slot == 6 && b.tex == m.tex) { parts.push_back({ 6, b.h }); break; }
+                if (parts.empty()) continue;
+                parts.push_back({ 8, m.h });
+                teamItem(kShorts, TeamOf(code(m.tex)), ver(m.tex), parts, " shorts");
             }
         for (auto& m : mods)
-            if (m.slot == 6 && !has(m.mesh, "hidden") && has(m.tex, "-bcloth-cm") && seen.insert(m.tex).second)
-            { StoreItem it; it.parts.push_back({ 6, m.h }); it.name = "Classic shorts - " + code(m.tex) + (ver(m.tex) == '0' ? " (home)" : " (away)"); g_cats[kShorts].items.push_back(it); }
+            if (m.slot == 6 && !has(m.mesh, "hidden") && has(m.tex, "-bcloth-cm") && code(m.mesh) == "AllenIverson")
+                teamItem(kShorts, "Sixers classic", ver(m.tex), { { 6, m.h } }, " shorts");
+        for (int c : { kJerseys, kShorts }) for (auto& it : g_cats[c].items) if (it.colours.size() == 1) { it.colours.clear(); it.colourNames.clear(); }
         seen.clear();
         for (auto& m : mods)
         {
@@ -616,13 +633,27 @@ namespace
             std::string what = m.mesh.substr(code(m.mesh).size() + 1); size_t e = what.find("-msh"); if (e != std::string::npos) what = what.substr(0, e);
             for (char& c : what) if (c == '-') c = ' ';
             std::string col = has(m.tex, "black") ? "black" : has(m.tex, "green") ? "green" : has(m.tex, "white") ? "white" : "";
-            StoreItem it; it.parts.push_back({ 8, m.h }); it.name = ShortName(code(m.mesh)) + "'s " + what + (col.empty() ? "" : " (" + col + ")");
-            g_cats[cat].items.push_back(it);
+            {   // one of each kind: "legs2" = "legs", "kneepad r" = right kneepad ...
+                std::string k; for (char c : what) if (!isdigit((unsigned char)c)) k += c;
+                while (!k.empty() && k.back() == ' ') k.pop_back();
+                auto ends = [&](const char* e) { size_t n = strlen(e); return k.size() > n && k.compare(k.size() - n, n, e) == 0; };
+                std::string side; if (ends(" r")) { side = "right "; k.resize(k.size() - 2); } else if (ends(" l")) { side = "left "; k.resize(k.size() - 2); }
+                else if (k == "legl") { side = "left "; k = "leg"; } else if (k == "kneer") { side = "right "; k = "knee"; }
+                static const std::map<std::string, std::string> nice = { { "legs", "leg sleeves / tights" }, { "legsleeves", "leg sleeves" }, { "legsleeve", "leg sleeve" }, { "kneepads", "kneepads" },
+                    { "kneepad", "kneepad" }, { "knee", "knee sleeve" }, { "thigh", "thigh sleeve" }, { "calf", "calf sleeve" }, { "hexpads", "hex pads" }, { "leg", "leg sleeve" },
+                    { "armsleeve", "arm sleeve" }, { "armband", "armband" }, { "wrist", "wristband" }, { "sleeve", "arm sleeve" }, { "socks", "socks" }, { "headband", "headband" }, { "band", "headband" }, { "shirt", "undershirt" }, { "tee", "tee" } };
+                auto f = nice.find(k); std::string nm = side + (f != nice.end() ? f->second : k); if (!col.empty()) nm += " (" + col + ")";
+                if (!nm.empty()) nm[0] = char(toupper((unsigned char)nm[0]));
+                bool dup = false; for (auto& x : g_cats[cat].items) if (x.name == nm) { x.aliases.push_back(m.h); dup = true; }
+                if (dup) continue;
+                StoreItem it; it.parts.push_back({ 8, m.h }); it.name = nm; g_cats[cat].items.push_back(it);
+            }
         }
         {   // shoes: the shoe picker's list (names), then the new kits' own shoes
             std::map<uint32_t, std::string> names;
             if (FILE* f = fopen("game/mods/shoes/shoes.txt", "r")) { char l[200]; while (fgets(l, sizeof l, f)) { unsigned h = 0; char nm[160] = {}; if (l[0] != '#' && sscanf(l, "%x|%159[^\r\n]", &h, nm) == 2) names[h] = nm; } fclose(f); }
-            for (auto& m : mods) if (m.slot == 7) { StoreItem it; it.parts.push_back({ 7, m.h }); auto n = names.find(m.h); it.name = n != names.end() ? n->second : ShortName(code(m.tex)) + "'s shoes" + (ver(m.tex) == '1' ? " (away)" : ""); g_cats[kShoes].items.push_back(it); }
+            for (auto& m : mods) if (m.slot == 7) { StoreItem it; it.parts.push_back({ 7, m.h }); auto n = names.find(m.h); it.name = n != names.end() ? n->second : TeamOf(code(m.tex)) + " shoes" + (ver(m.tex) == '1' ? " (away)" : "");
+                bool dup = false; for (auto& x : g_cats[kShoes].items) if (x.name == it.name) dup = true; if (!dup) g_cats[kShoes].items.push_back(it); }
         }
         seen.clear();
         for (auto& m : mods) if (m.slot == 1 && has(m.mesh, "-hair-msh")) { StoreItem it; it.parts.push_back({ 1, m.h }); it.name = ShortName(code(m.mesh)) + "'s cut"; g_cats[kCuts].items.push_back(it); }
@@ -675,11 +706,14 @@ namespace
         fclose(f); Log("[store] your look: head %08X\n", S.lookHead);
     }
     int g_storeKind = 0, g_storeCat = 0, g_nearStore = -1;
+    // Start menu in free roam (user, 6 Dec 2026): Resume, Locker (anywhere), Jumpshot, Save game, Settings / Quit (the game's own
+    // pause screen: controls, sounds, music, quit). g_lockerAnywhere: the locker was opened from it, so walking does not close it.
+    bool g_lockerAnywhere = false, g_fromPause = false, g_saveReq = false; uint64_t g_passStartUntil = 0;
     int g_prevCat = -1; uint32_t g_prevKey = 0;          // what you are trying on (not bought yet): category and item
     bool g_lookRebuild = false; uint64_t g_lookRebuildAt = 0;
     void RequestRebuild() { g_lookRebuild = true; g_lookRebuildAt = NbashMs(); }
     // an item's key is its first part, or one of that part's colours
-    bool IsKeyOf(const StoreItem& it, uint32_t key) { return it.parts[0].second == key || std::find(it.colours.begin(), it.colours.end(), key) != it.colours.end(); }
+    bool IsKeyOf(const StoreItem& it, uint32_t key) { return it.parts[0].second == key || std::find(it.colours.begin(), it.colours.end(), key) != it.colours.end() || it.alts.count(key) || std::find(it.aliases.begin(), it.aliases.end(), key) != it.aliases.end(); }
     uint32_t KeyOf(int cat, int row) { LoadParts(); auto& L = g_cats[cat].items; return (row <= 0 || row > (int)L.size()) ? 0 : L[row - 1].parts[0].second; }
     int RowOfKey(int cat, uint32_t key) { if (!key) return 0; LoadParts(); auto& L = g_cats[cat].items; for (int i = 0; i < (int)L.size(); i++) if (IsKeyOf(L[i], key)) return i + 1; return 0; }
     const StoreItem* ItemOf(int cat, uint32_t key) { if (!key) return nullptr; LoadParts(); for (auto& it : g_cats[cat].items) if (IsKeyOf(it, key)) return &it; return nullptr; }
@@ -693,8 +727,10 @@ namespace
     void NextColour(int dir)
     {   // left / right: the colours of the item under the cursor (the game's own pick, then colour 1..n)
         const StoreItem* it = ItemOf(g_storeCat, KeyOf(g_storeCat, g_sel)); if (!it || it->colours.empty()) return;
-        int n = (int)it->colours.size() + 1, c = (g_prevCat == g_storeCat && IsKeyOf(*it, g_prevKey)) ? ColourNo(*it, g_prevKey) : 0;
-        c = (c + dir + n) % n; g_prevCat = g_storeCat; g_prevKey = c == 0 ? it->parts[0].second : it->colours[c - 1]; RequestRebuild(); Bump();
+        bool kit = !it->alts.empty(); int c = (g_prevCat == g_storeCat && IsKeyOf(*it, g_prevKey)) ? ColourNo(*it, g_prevKey) : 0;
+        if (kit) { int n = (int)it->colours.size(); int i = std::max(0, c - 1); i = (i + dir + n) % n; g_prevKey = it->colours[i]; }       // a team kit: home / away
+        else { int n = (int)it->colours.size() + 1; c = (c + dir + n) % n; g_prevKey = c == 0 ? it->parts[0].second : it->colours[c - 1]; }
+        g_prevCat = g_storeCat; RequestRebuild(); Bump();
     }
     int RowCount()
     {
@@ -709,7 +745,8 @@ namespace
             case Intro: return 2;
             case StarPick: return std::max(1, (int)g_stars.size());
             case JumpPick: return std::max(1, (int)g_jumpers.size());
-            case StoreCats: return kCuts + 1;      // the clothing categories + Leave
+            case PauseMenu: return 4;
+            case StoreCats: return kCuts + 2;      // the clothing categories + Jumpshot + Leave
             case StoreItems: { LoadParts(); return 1 + (int)g_cats[g_storeCat].items.size(); }
             default: return 1;
         }
@@ -763,6 +800,7 @@ namespace
             {
                 if (!g_jumpers.empty()) S.jumper = g_jumpers[std::clamp(g_sel, 0, (int)g_jumpers.size() - 1)].hash;
                 Save(); Toast("Jumpshot: " + JumperName());
+                if (g_fromPause) { g_fromPause = false; Open(StoreCats, -1); g_sel = kCuts; return; }
                 Open(BuildBoard, 0); return;
             }
             case CrewTalk:
@@ -783,9 +821,24 @@ namespace
                     int i = g_station; Close(); StartCrewGame(i); return;
                 }
                 Close(); return;
+            case PauseMenu:
+                switch (g_sel)
+                {
+                    case 0: Close(); return;
+                    case 1: Save(); SaveLook(); g_saveReq = true; Toast("Game saved"); Close(); return;
+                    case 2: Close(); g_passStartUntil = NbashMs() + 2500; NbashScriptPress("G", 150, 300); return;    // the game's own settings (controls, sound, music, camera)
+                    case 3:
+                    {   // the game's own quit (its pause screen: Quit is the last choice, then its confirmation)
+                        Close(); g_passStartUntil = NbashMs() + 6000; NbashScriptPress("G", 150, 900);
+                        for (int k = 0; k < 9; k++) NbashScriptPress("V", 120, 220);
+                        NbashScriptPress("J", 150, 800); return;
+                    }
+                }
+                return;
             case StoreCats:
             {
-                if (g_sel >= kCuts) { Close(); return; }
+                if (g_sel == kCuts) { LoadStars(); g_fromPause = true; Open(JumpPick, 0); for (int i = 0; i < (int)g_jumpers.size(); i++) if (g_jumpers[i].hash == S.jumper) g_sel = i; return; }
+                if (g_sel > kCuts) { Close(); return; }
                 g_storeCat = g_sel; Open(StoreItems, -1); g_sel = RowOfKey(g_storeCat, S.pick[g_storeCat]);
                 TryOn(); return;
             }
@@ -899,7 +952,7 @@ namespace
                 v.markers.push_back(m);
             }
         if (g_menu == Closed && g_near >= 0 && g_near <= 1 && g_act == None && g_nearCrew < 0) v.prompt = std::string("Y   ") + (g_near == 0 ? "Build Board" : "The Shop");
-        if (g_menu == Closed && g_act == None && g_nearCrew < 0 && g_nearStore >= 0) v.prompt = std::string("Y   Enter the ") + (kStores[g_nearStore].kind ? "Barber Shop" : "Clothing Store");
+        if (g_menu == Closed && g_act == None && g_nearCrew < 0 && g_nearStore >= 0) v.prompt = std::string("Y   ") + (kStores[g_nearStore].kind ? "Enter the Barber Shop" : "Open your Locker");
         if (g_menu == Closed && g_act == None && (g_nearCrew >= 0 || g_near == 2 || g_near == 4))
         {   // standing with a person: "Y Talk" over his head
             float hx, hz; std::string who;
@@ -972,15 +1025,20 @@ namespace
                 v.sel = g_sel - first;
                 snprintf(b, sizeof b, "%d of %d   A choose   B back", g_sel + 1, n); v.footer = b; break;
             }
+            case PauseMenu:
+                v.pause = true; v.title = "Pause"; v.body = "THE BLOCK  -  FREE ROAM";
+                row("Resume", ""); row("Save Game", ""); row("Settings", ""); row("Quit Game", "");
+                v.footer = "A choose   B resume"; break;
             case StoreCats:
             {
                 LoadParts();
-                v.title = "CLOTHING STORE"; v.speaker = kStores[0].who;
+                v.title = "LOCKER"; v.speaker = kStores[0].who;
                 v.body = "New kits just came in. Everything you try on shows on you right away - wear what you like.";
-                int n = kCuts + 1, first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
+                int n = kCuts + 2, first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
                 for (int i = first; i < std::min(n, first + 8); i++)
                 {
-                    if (i == kCuts) { row("Leave", ""); continue; }
+                    if (i == kCuts) { row("Jumpshot", JumperName()); continue; }
+                    if (i == kCuts + 1) { row("Leave", ""); continue; }
                     const StoreItem* it = ItemOf(i, S.pick[i]); std::string r = it ? it->name : "";
                     if (r.size() > 26) r = r.substr(0, 25) + "..";
                     row(g_cats[i].name + "  (" + std::to_string(g_cats[i].items.size()) + ")", r);
@@ -992,7 +1050,7 @@ namespace
             {
                 LoadParts(); auto& C = g_cats[g_storeCat]; int n = 1 + (int)C.items.size(), first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
                 { std::string t = C.name; for (char& c : t) c = char(toupper((unsigned char)c)); v.title = g_storeKind == 1 ? "BARBER SHOP" : t; }
-                v.speaker = g_storeKind == 1 ? kStores[1].who : std::string("Clothing Store  -  ") + kStores[0].who;
+                v.speaker = g_storeKind == 1 ? kStores[1].who : std::string("Locker");
                 v.body = g_storeKind == 1 ? "Have a seat. Pick a cut - you see it on you as you go. (The classic cuts come with their face shape, so try a few.)"
                                           : "Up / down tries the next one on, left / right changes its colour. A wears it, B puts it back.";
                 for (int i = first; i < std::min(n, first + 8); i++)
@@ -1003,7 +1061,9 @@ namespace
                     if (it && !it->colours.empty() && i == g_sel)
                     {   // the colour you are looking at
                         uint32_t k = (g_prevCat == g_storeCat && IsKeyOf(*it, g_prevKey)) ? g_prevKey : worn ? S.pick[g_storeCat] : it->parts[0].second;
-                        int c = ColourNo(*it, k); r = (c ? "< colour " + std::to_string(c) + " of " + std::to_string(it->colours.size()) + " >" : "< colours >") + (worn ? "  *" : "");
+                        int c = ColourNo(*it, k);
+                        if (!it->colourNames.empty()) r = "< " + it->colourNames[c ? c - 1 : 0] + " >" + (worn ? "  *" : "");
+                        else r = (c ? "< colour " + std::to_string(c) + " of " + std::to_string(it->colours.size()) + " >" : "< colours >") + (worn ? "  *" : "");
                     }
                     row(i == 0 ? C.none : it->name, r);
                 }
@@ -1109,6 +1169,7 @@ bool NbashBlockGetView(BlockView& v)
     return true;
 }
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
+bool NbashBlockTakeSaveReq() { std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false; return r; }
 // the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
 int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
 // stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
@@ -1144,9 +1205,10 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
         if (const StoreItem* it = effective(c))
         {
             uint32_t key = (c == g_prevCat) ? g_prevKey : S.pick[c];
-            for (size_t pi = 0; pi < it->parts.size(); pi++)
+            auto alt = it->alts.find(key); const auto& parts = alt != it->alts.end() ? alt->second : it->parts;
+            for (size_t pi = 0; pi < parts.size(); pi++)
             {
-                auto pr = it->parts[pi]; if (pi == 0 && key) pr.second = key;     // in the colour you picked
+                auto pr = parts[pi]; if (pi == 0 && key && alt == it->alts.end()) pr.second = key;     // in the colour you picked
                 if (pr.first == 8) { if (std::find(accWant.begin(), accWant.end(), pr.second) == accWant.end()) accWant.push_back(pr.second); }
                 else if (pr.first >= 0 && pr.first < 10) slotWant[pr.first] = pr.second;
             }
@@ -1202,7 +1264,8 @@ void NbashBlockTick(float ux, float uz)
         if (NbashRoamActive() && envNow.find("hometown") != std::string::npos)
             for (int i = 0; i < 2; i++) { float d = std::hypot(ux - kStores[i].x, uz - kStores[i].z); if (d < bs) { bs = d; ns = i; } }
         if (ns != g_nearStore) { g_nearStore = ns; Bump(); }
-        if ((g_menu == StoreCats || g_menu == StoreItems) && ns < 0)
+        if (g_menu != StoreCats && g_menu != StoreItems) g_lockerAnywhere = false;
+        if ((g_menu == StoreCats || g_menu == StoreItems) && ns < 0 && !g_lockerAnywhere)
         {   // walked out: what you were trying on goes back
             if (g_prevCat >= 0) { g_prevCat = -1; g_prevKey = 0; RequestRebuild(); }
             Close();
@@ -1568,10 +1631,11 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         if (pressed & A) Activate();
         if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0004)) { g_sel = std::max(0, g_sel - 8); Bump(); }       // left / right: a page of 8
         if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0008)) { g_sel = std::min(n - 1, g_sel + 8); Bump(); }
+        if (g_menu == PauseMenu && (pressed & 0x0010)) { Close(); return true; }
         if (pressed & (B | BACK))
         {   // the first choice has to be made: from the build list / superstar list B goes back to it, the choice screen itself stays
             if (S.identity == 0 && (g_menu == StarPick || g_menu == BuildPick)) Open(Intro, -1);
-            else if (g_menu == JumpPick) Open(BuildBoard, 0);
+            else if (g_menu == JumpPick) { if (g_fromPause) { g_fromPause = false; Open(StoreCats, -1); g_sel = kCuts; } else Open(BuildBoard, 0); }
             else if (g_menu == StoreItems)
             {   // put it back
                 g_prevCat = -1; g_prevKey = 0; RequestRebuild();
@@ -1582,6 +1646,7 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         return true;
     }
     if (g_act != None && (pressed & BACK)) { EndAct(false); return true; }
+    if (NbashRoamActive() && (pressed & 0x0010) && g_act == None && NbashMs() > g_passStartUntil) { Open(PauseMenu, -1); return true; }   // Start: our menu
     if (pressed & Y)
     {   // log each talk press: who is near and how far the people are
         std::string w; char t[96];
