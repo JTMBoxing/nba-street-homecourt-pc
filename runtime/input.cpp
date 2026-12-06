@@ -238,7 +238,8 @@ namespace
 
 static std::atomic<uint32_t> g_lastPad1{0};
 std::atomic<uint64_t> g_lastStickAt{0};
-std::atomic<int> g_stickX{0}, g_stickY{0}, g_stickRT{0};   // player 1's left stick and right trigger (story free roam)
+std::atomic<int> g_stickX{0}, g_stickY{0}, g_stickRT{0};
+static bool s_roamRunRT = false;   // this read's RT was turned into the plain run (free roam)   // player 1's left stick and right trigger (story free roam)
 std::atomic<uint64_t> g_roamButtonsUntil{0};   // story free roam: buttons pass to the game until then (a scripted press of the game's own)
 uint32_t NbashPadButtons() { return g_lastPad1.load(); }
 
@@ -634,6 +635,12 @@ IMPORT(XamInputGetState)
             int64_t m2 = int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly;
             if (m2 > int64_t(9000) * 9000) p.lt = 255;
         }
+        else if (NbashBlockMode() && user == 0)
+        {   // story free roam (5 Dec, user: holding RT makes him fall): RT runs with the game's plain run, not its turbo sprint - the
+            // turbo sprint plants and skids (looks like a fall) on every hard turn. (g_stickRT keeps the real trigger for the hand-walk.)
+            extern bool NbashRoamActive(); extern std::atomic<int> g_stickRT;
+            if (NbashRoamActive()) { g_stickRT = p.rt; p.rt = 0; s_roamRunRT = true; }
+        }
         else if (walkOn && p.rt <= 100)   // turbo always runs
         {
             int64_t m2 = int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly;
@@ -684,7 +691,7 @@ IMPORT(XamInputGetState)
             prev1 = now1;
         }
         g_lastPad1 = p.buttons | (uint32_t(p.rt) << 16);
-        { extern std::atomic<int> g_stickX, g_stickY, g_stickRT; g_stickX = p.lx; g_stickY = p.ly; g_stickRT = p.rt; }
+        { extern std::atomic<int> g_stickX, g_stickY, g_stickRT; g_stickX = p.lx; g_stickY = p.ly; if (!s_roamRunRT) g_stickRT = p.rt; s_roamRunRT = false; }
         { extern std::atomic<uint64_t> g_lastStickAt; if (int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly > int64_t(8000) * 8000) g_lastStickAt = NbashMs(); }   // (story free roam: when you last pushed the stick)
     }
     // dunk only with turbo: a dunk started without turbo becomes a layup (quick tap) -- gameplay.cpp
