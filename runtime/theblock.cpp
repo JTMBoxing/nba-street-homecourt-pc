@@ -1016,8 +1016,8 @@ void NbashBlockDumpImage(uint8_t* base)
     if (FILE* f = fopen("capture/image.bin", "wb")) { fwrite(base + 0x82000000u, 1, 0x800000, f); fclose(f); Log("[theblock] program image written to capture/image.bin\n"); }
 }
 bool NbashBlockCrowdPending(std::vector<float>& world) { std::lock_guard lk(g_mx); if (!g_crowdPending) return false; world = g_crowdWorld; return true; }
-static std::vector<std::array<float, 4>> g_side;     // courtside spots (court x, z, heading, pose: 1 = leaning back on the fence, 0 = standing)
-bool NbashBlockSideSpot(int i, float& x, float& z, int& pose) { std::lock_guard lk(g_mx); if (i < 0 || i >= (int)g_side.size()) return false; x = g_side[i][0]; z = g_side[i][1]; pose = (int)g_side[i][3]; return true; }
+static std::vector<std::array<float, 6>> g_side;     // spots around the court (court x, z, heading, pose: 1 = leaning back on the fence, 0 = standing; tx, tz = who he faces)
+bool NbashBlockSideSpot(int i, float& x, float& z, int& pose, float& tx, float& tz) { std::lock_guard lk(g_mx); if (i < 0 || i >= (int)g_side.size()) return false; x = g_side[i][0]; z = g_side[i][1]; pose = (int)g_side[i][3]; tx = g_side[i][4]; tz = g_side[i][5]; return true; }
 void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, heading per spot (same order as the world list)
 {
     std::lock_guard lk(g_mx); g_crowdPending = false;
@@ -1047,16 +1047,41 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
             else if (kind != 1 && kind != 3 && off > 1.0f && off < 3.5f && std::fabs(x) < 10.5f) side.push_back({ off, x, z, c[i + 2] });
         }
         std::sort(side.begin(), side.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
-        auto add = [&](const std::vector<Cand>& v, float pose, size_t upTo) { for (auto& k : v) { if (g_side.size() >= upTo) break; bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 1.8f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h, pose }); } };
-        // (the fence spots first: the people who are not in the match take the first spots, and only they hold a pose - the match's
-        //  own players are moved by the game)
-        add(lean, 1.0f, 2); add(recruitSpot, 0.0f, 7); add(side, 0.0f, 12);
+        auto add = [&](const std::vector<Cand>& v, float pose, size_t upTo) { for (auto& k : v) { if (g_side.size() >= upTo) break; bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 1.8f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h, pose, 0.0f, 0.0f }); } };
+        // (the fence spots first: the people who are not in the match take the first spots)
+        add(lean, 1.0f, 2);
+        // (5 Dec, user: not everyone in a straight line - different spots) - the rest stand in small groups and alone at different
+        // distances off both sidelines and by the corners, like the story's own scenes: each group faces its middle, a person alone
+        // faces the court. Court frame: x along the length (half 11.33), z across (half 7.355).
+        struct G { float x, z; }; struct Grp { std::vector<G> at; };
+        static const Grp kGroups[] = {
+            { { { -7.6f, 9.1f }, { -6.4f, 10.3f } } },                    // two talking, near side
+            { { { 2.4f, 9.0f }, { 3.7f, 10.0f }, { 4.7f, 9.1f } } },      // three together
+            { { { -1.8f, 11.6f } } },                                     // one further back
+            { { { 8.8f, 10.4f } } },                                      // one by the near corner
+            { { { -4.6f, -9.5f }, { -3.3f, -10.4f } } },                  // two on the far side
+            { { { 3.0f, -11.2f } } },                                     // one far back on the far side
+            { { { 7.8f, -9.0f } } },
+            { { { 13.4f, -5.0f } } },                                     // one behind the far basket's corner
+        };
+        for (auto& g : kGroups)
+        {
+            float mx = 0, mz = 0; for (auto& a : g.at) { mx += a.x; mz += a.z; } mx /= g.at.size(); mz /= g.at.size();
+            for (auto& a : g.at)
+            {
+                bool ok = true; for (auto& q : g_side) if (std::hypot(a.x - q[0], a.z - q[1]) < 1.2f) ok = false;
+                if (!ok || g_side.size() >= 14) continue;
+                float tx = g.at.size() > 1 ? mx : 0.0f, tz = g.at.size() > 1 ? mz : 0.0f;
+                g_side.push_back({ a.x, a.z, 0.0f, 0.0f, tx, tz });
+            }
+        }
+        (void)recruitSpot; (void)side;
         // not enough of the crowd's own spots on the sidelines: the rest just off the sidelines (1.4 m), 2 m apart, near side first
         for (int i = 0; g_side.size() < 12 && i < 20; i++)
         {
             float x = -8.0f + (i % 10) * 1.8f, z = (i < 10 ? 1.0f : -1.0f) * (7.355f + 1.4f); bool ok = true;
             for (auto& q : g_side) if (std::hypot(x - q[0], z - q[1]) < 1.8f) ok = false;
-            if (ok) g_side.push_back({ x, z, 0.0f, 0.0f });
+            if (ok) g_side.push_back({ x, z, 0.0f, 0.0f, 0.0f, 0.0f });
         }
         { int nl = 0; for (auto& q : g_side) if (q[3] > 0.5f) nl++; Log("[theblock] %zu courtside spots for the people around the court (%d against the fence)\n", g_side.size(), nl); }
     }

@@ -1534,10 +1534,11 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     (void)id; int pose = 0, age = 99;
                     { std::lock_guard lk(g_roamPoseMx); auto it = g_roamPose.find(pl); if (it != g_roamPose.end()) { pose = it->second; age = g_roamPoseAge[pl]++; } }
                     const float on = age < 12 ? 0.0f : 1.0f;
-                    NbashTableSignal(t, kPose[0], on); NbashTableSignal(t, kPose[1], 0.0f); NbashTableSignal(t, kPose[2], pose == 1 ? 1.0f : 0.0f); NbashTableSignal(t, kPose[3], 0.0f);
+                    // pose 0 standing easy, 1 leaning back, 2 leaning to the side, 3 arms folded (the idle with Relaxed off)
+                    NbashTableSignal(t, kPose[0], on); NbashTableSignal(t, kPose[1], 0.0f); NbashTableSignal(t, kPose[2], pose == 1 ? 1.0f : 0.0f); NbashTableSignal(t, kPose[3], pose == 2 ? 1.0f : 0.0f);
                     NbashTableSignal(t, "SigSIM_Idle", on);
                     NbashTableSignal(t, "SigSIM_CarryBall", 0.0f); NbashTableSignal(t, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(t, "SigSIM_PracticeMode", 0.0f);
-                    NbashTableSignal(t, "SigSIM_Relaxed", on);
+                    NbashTableSignal(t, "SigSIM_Relaxed", pose == 3 ? 0.0f : on);
                 }
                 static int logged = 0; if (logNow && logged < 60) { logged++; char tag[48]; snprintf(tag, sizeof tag, "player %08X", pl); NbashTableSignalsLog(t, tag); }
             }
@@ -1597,7 +1598,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
             // courtside spots of the court's own crowd data (just outside the lines, 2.5 m apart), facing the court. Placed by writing every
             // copy of his position (the practice-era placement, see below), again whenever he drifts more than 1.5 m off his spot.
-            bool NbashBlockSideSpot(int, float&, float&, int&);
+            bool NbashBlockSideSpot(int, float&, float&, int&, float&, float&);
             std::vector<StoryPl> list; { std::lock_guard lk(g_storyMx); list = g_storyPl; }
             std::sort(list.begin(), list.end(), [&](const StoryPl& a2, const StoryPl& b2) { return (R32(a2.pl + kTeam) == 0) > (R32(b2.pl + kTeam) == 0); });
             int slot = 0;
@@ -1606,11 +1607,17 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
                 uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
                 { bool NbashRecruitStandIn(uint32_t); if (NbashRecruitStandIn(R32(ch + 0x68))) continue; }
-                float hx, hz; int pose = 0; if (!NbashBlockSideSpot(slot++, hx, hz, pose)) break;
+                float hx, hz, ftx = 0, ftz = 0; int pose = 0; if (!NbashBlockSideSpot(slot++, hx, hz, pose, ftx, ftz)) break;
+                // (5 Dec, user: different poses like the game does them) - the fence spots lean back; everyone else gets one of the story's
+                // idles from his id, so he keeps it: standing easy, leaning back, leaning to the side, arms folded (no sitting - nothing to sit on)
+                // (tested 5 Dec: the side lean and the lean back need something to lean on - in the open they lean on air - so away from
+                //  the fence a person either stands easy or folds his arms)
+                if (pose == 0) pose = ((R32(ch + 0x68) * 2654435761u) >> 31) ? 3 : 0;
                 { std::lock_guard lk(g_roamPoseMx); auto it = g_roamPose.find(pl); if (it == g_roamPose.end() || it->second != pose) { g_roamPose[pl] = pose; g_roamPoseAge[pl] = 0; } }
                 // facing the court, every pass (5 Dec: the heading at +0x74 points the other way round from the walking direction's
                 // atan2 - the story's own fence leaner at the left baseline has 270, facing the court)
-                { float deg0 = std::atan2(hx, hz) * 57.29578f; if (deg0 < 0) deg0 += 360.0f; uint32_t u0; memcpy(&u0, &deg0, 4); W32(ch + 0x74, u0); }
+                // facing his group's middle, or the court's (0, 0)
+                { float deg0 = std::atan2(-(ftx - hx), -(ftz - hz)) * 57.29578f; if (deg0 < 0) deg0 += 360.0f; uint32_t u0; memcpy(&u0, &deg0, 4); W32(ch + 0x74, u0); }
                 uint32_t court = CourtOf(R32(pl + kTeam) ? pl : me);
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), cx = px, cy = py, cz = pz;
                 if (!Convert(ctx, base, court, true, cx, cy, cz) || std::hypot(cx - hx, cz - hz) < 1.5f) continue;
