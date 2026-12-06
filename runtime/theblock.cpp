@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
 #include <array>
 #include <algorithm>
 #include "theblock.h"
@@ -87,8 +88,9 @@ namespace
         // stores (6 Dec 2026): your look. lookHead = your own head part (how your player is recognised when the game builds him);
         // ovr[slot] = the part you chose for that slot of the game's create-a-player parts (1 head/hair, 5 top, 6 shorts, 7 shoes), 0 = your own;
         // acc = an extra accessory (slot 8), 0 = none
-        uint32_t lookHead = 0, ovr[10] = {}, acc = 0;
-        uint32_t base[10] = {}, baseAcc[9] = {}; bool baseAccSeen = false;       // your own part per slot, seen before anything was changed (the game keeps the look you wear in your player's record)
+        uint32_t lookHead = 0;
+        uint32_t base[10] = {}, baseAcc[9] = {}; bool baseAccSeen = false;
+        uint32_t pick[12] = {};       // per store category: the item you wear (its first part hash), 0 = your own / none       // your own part per slot, seen before anything was changed (the game keeps the look you wear in your player's record)
     } S;
     std::string SavePath() { return "saves/theblock.txt"; }
     void Save()
@@ -531,51 +533,151 @@ namespace
     // its own PreviewGear - the outfit changes right there in free roam, tested). What you wear is kept in saves/theblock.txt.
     struct StoreSpot { const char* name; const char* who; float x, z; int kind; };     // kind 0 clothing, 1 barber
     const StoreSpot kStores[2] = { { "CLOTHING STORE", "Threads on the Block", 25.5f, -30.6f, 0 }, { "BARBER SHOP", "Fresh Cutz", -34.1f, -9.6f, 1 } };
-    std::vector<uint32_t> g_parts[10]; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
+    // Store items (6 Dec 2026, user: the new shorts and jerseys, socks, shoes, arm wear, headbands): an item is a set of parts
+    // (slot, hash). The new NBA kits added to characterModelDB.bin (0x1EB... entries) are worn the way their players wear them:
+    // jersey = the cloth top (slot 5) + the jersey piece (slot 8, "...-jersey-msh"); shorts = the hidden shorts base (slot 6) + the
+    // shorts piece (slot 8, "...-bcloth-msh"). Socks / sleeves / headbands / leg wear are the players' slot-8 pieces; shoes are the
+    // shoe picker's list (game/mods/shoes/shoes.txt). After them come the game's own create-a-player parts (cpsubobjectDB.bin).
+    struct StoreItem { std::string name; std::vector<std::pair<int, uint32_t>> parts; };
+    struct StoreCat { std::string name, one, none; std::vector<StoreItem> items; };
+    enum { kJerseys, kShorts, kShoes, kSocks, kArms, kHeadbands, kLegs, kMoreAcc, kCuts, kNumCats };
+    std::vector<StoreCat> g_cats; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
+    std::string PersonLabel(const std::string& code)
+    {
+        static const std::map<std::string, std::string> k = {
+            { "lebron23", "Sixers - James 23" }, { "pg8", "Sixers - George 8" }, { "tm0", "Sixers - Maxey 0" }, { "je21", "Sixers - Embiid 21" },
+            { "vj77", "Sixers - Edgecombe 77" }, { "ai3", "Sixers - Iverson 3" }, { "jb7", "Sixers - Brown 7" }, { "jt0", "Celtics - Tatum 0" },
+            { "bs55", "Celtics - Scheierman 55" }, { "mb1", "Hornets - Ball 1" }, { "ae5", "Wolves - Edwards 5" }, { "jm3", "Wolves - McDaniels 3" },
+            { "ad13", "Bulls - Dosunmu 13" }, { "jbr11", "Knicks - Brunson 11" }, { "kat32", "Knicks - Towns 32" }, { "og8", "Knicks - Anunoby 8" },
+            { "mb25", "Knicks - Bridges 25" }, { "jh3", "Knicks - Hart 3" }, { "jc00", "Knicks - Clarkson 00" }, { "sc5", "Spurs - Castle 5" },
+            { "df4", "Spurs - Fox 4" }, { "dh2", "Spurs - Harper 2" }, { "vw1", "Spurs - Wembanyama 1" }, { "nj15", "Nuggets - Jokic 15" },
+            { "jm27", "Nuggets - Murray 27" }, { "cb0", "Nuggets - Braun 0" }, { "ag32", "Nuggets - Gordon 32" }, { "sga2", "Thunder - Gilgeous-Alexander 2" },
+            { "ch7", "Thunder - Holmgren 7" }, { "okc", "Thunder" }, { "den", "Nuggets" }, { "dummy0", "Plain" } };
+        auto it = k.find(code); return it == k.end() ? code : it->second;
+    }
+    std::string TeamOf(const std::string& code) { std::string l = PersonLabel(code); size_t d = l.find(" - "); return d == std::string::npos ? l : l.substr(0, d); }
+    std::string ShortName(const std::string& code) { std::string l = PersonLabel(code); size_t d = l.find(" - "); if (d == std::string::npos) return l; std::string n = l.substr(d + 3); size_t sp = n.rfind(' '); return sp == std::string::npos ? n : n.substr(0, sp); }
     void LoadParts()
     {
         if (g_partsLoaded) return; g_partsLoaded = true;
-        FILE* f = fopen("game/data/database/cpsubobjectDB.bin", "rb"); if (!f) { Log("[store] no cpsubobjectDB.bin\n"); return; }
-        std::vector<uint8_t> d; fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n > 0 ? n : 0); if (n > 0 && fread(d.data(), 1, n, f) != size_t(n)) d.clear(); fclose(f);
-        auto be = [&](size_t o) { return uint32_t(d[o]) << 24 | uint32_t(d[o + 1]) << 16 | uint32_t(d[o + 2]) << 8 | d[o + 3]; };
-        for (size_t o = 0; o + 48 < d.size(); o += 4)
-        {   // a record: hash, id (<64), slot (0..9), flags, then its file name ("...msh...f1" / "torso-..." / "tcloth-..." ...)
-            uint32_t h = be(o), id = be(o + 4), slot = be(o + 8); if (!h || id >= 64 || slot > 9) continue;
-            const char* nm = (const char*)&d[o + 16]; size_t len = strnlen(nm, 40); if (len < 6 || len >= 40 || !strstr(nm, ".f1")) continue;
-            bool ok = true; for (size_t i = 0; i < len; i++) if (nm[i] < 32 || nm[i] > 126) ok = false; if (!ok) continue;
-            if (g_partSlot.count(h)) continue;
-            g_partSlot[h] = int(slot); g_parts[slot].push_back(h);
+        g_cats.assign(kNumCats, {});
+        g_cats[kJerseys] = { "Jerseys", "Jersey", "Your own jersey", {} }; g_cats[kShorts] = { "Shorts", "Shorts", "Your own shorts", {} };
+        g_cats[kShoes] = { "Shoes", "Shoes", "Your own shoes", {} }; g_cats[kSocks] = { "Socks", "Socks", "No socks", {} };
+        g_cats[kArms] = { "Arm wear", "Arm wear", "Nothing on the arms", {} }; g_cats[kHeadbands] = { "Headbands", "Headband", "No headband", {} };
+        g_cats[kLegs] = { "Leg sleeves & pads", "Leg wear", "Nothing on the legs", {} }; g_cats[kMoreAcc] = { "More accessories", "Accessory", "None", {} };
+        g_cats[kCuts] = { "Cuts", "Cut", "Your own cut", {} };
+        auto readAll = [](const char* path) { std::vector<uint8_t> d; if (FILE* f = fopen(path, "rb")) { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n > 0 ? n : 0); if (n > 0 && fread(d.data(), 1, n, f) != size_t(n)) d.clear(); fclose(f); } return d; };
+        auto be = [](const std::vector<uint8_t>& d, size_t o) { return uint32_t(d[o]) << 24 | uint32_t(d[o + 1]) << 16 | uint32_t(d[o + 2]) << 8 | d[o + 3]; };
+        // 1. the new kits and gear (characterModelDB.bin, 276-byte records: hash, id, slot, 2 bytes, mesh name at +14, picture at +78)
+        struct M { uint32_t h, slot; std::string mesh, tex; };
+        std::vector<M> mods;
+        {
+            auto d = readAll("game/data/database/characterModelDB.bin");
+            for (size_t o = 0; o + 276 <= d.size(); o += 276)
+            {
+                M m; m.h = be(d, o); m.slot = be(d, o + 8); m.mesh = std::string((const char*)&d[o + 14], strnlen((const char*)&d[o + 14], 60)); m.tex = std::string((const char*)&d[o + 78], strnlen((const char*)&d[o + 78], 60));
+                if (m.slot <= 10) g_partSlot[m.h] = int(m.slot);
+                if ((m.h >> 20) == 0x1EB) mods.push_back(m);
+            }
         }
-        Log("[store] parts: %zu heads, %zu tops, %zu shorts, %zu shoes, %zu accessories\n", g_parts[1].size(), g_parts[5].size(), g_parts[6].size(), g_parts[7].size(), g_parts[8].size());
+        auto code = [](const std::string& f) { size_t d = f.find('-'); return d == std::string::npos ? f : f.substr(0, d); };
+        auto ver = [](const std::string& f) { size_t d = f.find('-'); return (d != std::string::npos && d + 1 < f.size()) ? f[d + 1] : '0'; };
+        auto has = [](const std::string& a, const char* b) { return a.find(b) != std::string::npos; };
+        std::set<std::string> seen;
+        for (auto& m : mods)
+            if (m.slot == 5 && has(m.tex, "-tcloth-cm") && seen.insert(m.tex).second)
+            {   // a new jersey: its top, plus the jersey piece with the same picture when the kit has one
+                StoreItem it; it.parts.push_back({ 5, m.h });
+                for (auto& j : mods) if (j.slot == 8 && has(j.mesh, "-jersey-msh") && j.tex == m.tex) { it.parts.push_back({ 8, j.h }); break; }
+                it.name = PersonLabel(code(m.tex)) + (ver(m.tex) == '0' ? "  (home)" : "  (away)");
+                g_cats[kJerseys].items.push_back(it);
+            }
+        seen.clear();
+        for (auto& m : mods)
+            if (m.slot == 8 && has(m.mesh, "-bcloth-msh") && has(m.tex, "-bcloth-cm") && seen.insert(m.tex).second)
+            {   // new shorts: the hidden shorts base with the same picture + the shorts piece
+                StoreItem it;
+                for (auto& b : mods) if (b.slot == 6 && b.tex == m.tex) { it.parts.push_back({ 6, b.h }); break; }
+                it.parts.push_back({ 8, m.h });
+                it.name = TeamOf(code(m.tex)) + " shorts" + (ver(m.tex) == '0' ? "  (home)" : "  (away)") + "  - " + code(m.tex);
+                g_cats[kShorts].items.push_back(it);
+            }
+        for (auto& m : mods)
+            if (m.slot == 6 && !has(m.mesh, "hidden") && has(m.tex, "-bcloth-cm") && seen.insert(m.tex).second)
+            { StoreItem it; it.parts.push_back({ 6, m.h }); it.name = "Classic shorts - " + code(m.tex) + (ver(m.tex) == '0' ? " (home)" : " (away)"); g_cats[kShorts].items.push_back(it); }
+        seen.clear();
+        for (auto& m : mods)
+        {
+            if (m.slot != 8 || has(m.mesh, "jersey") || has(m.mesh, "bcloth") || has(m.mesh, "acc") || !seen.insert(m.mesh + "|" + m.tex).second) continue;
+            int cat = has(m.mesh, "sock") ? kSocks : has(m.mesh, "headband") || has(m.mesh, "-band-") ? kHeadbands
+                    : (has(m.mesh, "arm") || has(m.mesh, "wrist") || (has(m.mesh, "sleeve") && !has(m.mesh, "leg"))) ? kArms
+                    : (has(m.mesh, "leg") || has(m.mesh, "knee") || has(m.mesh, "thigh") || has(m.mesh, "calf") || has(m.mesh, "pad")) ? kLegs : -1;
+            if (cat < 0) continue;
+            std::string what = m.mesh.substr(code(m.mesh).size() + 1); size_t e = what.find("-msh"); if (e != std::string::npos) what = what.substr(0, e);
+            for (char& c : what) if (c == '-') c = ' ';
+            std::string col = has(m.tex, "black") ? "black" : has(m.tex, "green") ? "green" : has(m.tex, "white") ? "white" : "";
+            StoreItem it; it.parts.push_back({ 8, m.h }); it.name = ShortName(code(m.mesh)) + "'s " + what + (col.empty() ? "" : " (" + col + ")");
+            g_cats[cat].items.push_back(it);
+        }
+        {   // shoes: the shoe picker's list (names), then the new kits' own shoes
+            std::map<uint32_t, std::string> names;
+            if (FILE* f = fopen("game/mods/shoes/shoes.txt", "r")) { char l[200]; while (fgets(l, sizeof l, f)) { unsigned h = 0; char nm[160] = {}; if (l[0] != '#' && sscanf(l, "%x|%159[^\r\n]", &h, nm) == 2) names[h] = nm; } fclose(f); }
+            for (auto& m : mods) if (m.slot == 7) { StoreItem it; it.parts.push_back({ 7, m.h }); auto n = names.find(m.h); it.name = n != names.end() ? n->second : ShortName(code(m.tex)) + "'s shoes" + (ver(m.tex) == '1' ? " (away)" : ""); g_cats[kShoes].items.push_back(it); }
+        }
+        seen.clear();
+        for (auto& m : mods) if (m.slot == 1 && has(m.mesh, "-hair-msh")) { StoreItem it; it.parts.push_back({ 1, m.h }); it.name = ShortName(code(m.mesh)) + "'s cut"; g_cats[kCuts].items.push_back(it); }
+        // 2. the game's own create-a-player parts
+        {
+            auto d = readAll("game/data/database/cpsubobjectDB.bin"); int n[10] = {};
+            for (size_t o = 0; o + 48 < d.size(); o += 4)
+            {
+                uint32_t h = be(d, o), id = be(d, o + 4), slot = be(d, o + 8); if (!h || id >= 64 || slot > 9) continue;
+                const char* nm = (const char*)&d[o + 16]; size_t len = strnlen(nm, 40); if (len < 6 || len >= 40 || !strstr(nm, ".f1")) continue;
+                bool ok = true; for (size_t i = 0; i < len; i++) if (nm[i] < 32 || nm[i] > 126) ok = false; if (!ok) continue;
+                g_partSlot[h] = int(slot);
+                if ((h >> 20) == 0x1EB) continue;     // the new kits' own records (tools/block/blockcpkits.py) - listed above already
+                int cat = slot == 5 ? kJerseys : slot == 6 ? kShorts : slot == 7 ? kShoes : slot == 8 ? kMoreAcc : slot == 1 ? kCuts : -1; if (cat < 0) continue;
+                StoreItem it; it.parts.push_back({ int(slot), h }); n[slot]++;
+                it.name = std::string(slot == 5 ? "Top " : slot == 6 ? "Shorts " : slot == 7 ? "Shoes " : slot == 8 ? "Accessory " : "Cut ") + std::to_string(n[slot]);
+                g_cats[cat].items.push_back(it);
+            }
+        }
+        Log("[store] items: %zu jerseys, %zu shorts, %zu shoes, %zu socks, %zu arm wear, %zu headbands, %zu leg wear, %zu more accessories, %zu cuts\n",
+            g_cats[kJerseys].items.size(), g_cats[kShorts].items.size(), g_cats[kShoes].items.size(), g_cats[kSocks].items.size(), g_cats[kArms].items.size(),
+            g_cats[kHeadbands].items.size(), g_cats[kLegs].items.size(), g_cats[kMoreAcc].items.size(), g_cats[kCuts].items.size());
     }
     // what you wear lives with the game's saves in use (NBASH_SAVEDIR, else saves): <dir>/theblock_look.txt
     std::string LookPath() { const char* d = getenv("NBASH_SAVEDIR"); return std::string(d && *d ? d : "saves") + "/theblock_look.txt"; }
     void SaveLook()
     {
         FILE* f = fopen(LookPath().c_str(), "w"); if (!f) return;
-        fprintf(f, "%08x %08x", S.lookHead, S.acc); for (uint32_t o : S.ovr) fprintf(f, " %08x", o); for (uint32_t o : S.base) fprintf(f, " %08x", o); fprintf(f, " %d", S.baseAccSeen ? 1 : 0); for (uint32_t o : S.baseAcc) fprintf(f, " %08x", o); fprintf(f, "\n"); fclose(f);
+        fprintf(f, "v2 %08x %d", S.lookHead, S.baseAccSeen ? 1 : 0);
+        for (uint32_t o : S.base) fprintf(f, " %08x", o); for (uint32_t o : S.baseAcc) fprintf(f, " %08x", o); for (uint32_t o : S.pick) fprintf(f, " %08x", o);
+        fprintf(f, "\n"); fclose(f);
     }
     bool g_lookLoaded = false;
     void LoadLook()
     {
         if (g_lookLoaded) return; g_lookLoaded = true;
         FILE* f = fopen(LookPath().c_str(), "r"); if (!f) return;
-        unsigned h = 0, ac = 0; if (fscanf(f, "%x %x", &h, &ac) == 2) { S.lookHead = h; S.acc = ac; for (int i = 0; i < 10; i++) { unsigned o = 0; if (fscanf(f, "%x", &o) != 1) break; S.ovr[i] = o; } for (int i = 0; i < 10; i++) { unsigned o = 0; if (fscanf(f, "%x", &o) != 1) break; S.base[i] = o; }
-            int seen = 0; if (fscanf(f, "%d", &seen) == 1) { S.baseAccSeen = seen != 0; for (int i = 0; i < 9; i++) { unsigned o = 0; if (fscanf(f, "%x", &o) != 1) break; S.baseAcc[i] = o; } } }
-        fclose(f); Log("[store] your look: head %08X, picks for cuts %08X top %08X shorts %08X shoes %08X, accessory %08X\n", S.lookHead, S.ovr[1], S.ovr[5], S.ovr[6], S.ovr[7], S.acc);
+        char tag[8] = {}; unsigned h = 0; int seen = 0;
+        if (fscanf(f, "%7s %x %d", tag, &h, &seen) == 3 && !strcmp(tag, "v2"))
+        {
+            S.lookHead = h; S.baseAccSeen = seen != 0; unsigned o = 0;
+            for (uint32_t& x : S.base) { if (fscanf(f, "%x", &o) != 1) break; x = o; }
+            for (uint32_t& x : S.baseAcc) { if (fscanf(f, "%x", &o) != 1) break; x = o; }
+            for (uint32_t& x : S.pick) { if (fscanf(f, "%x", &o) != 1) break; x = o; }
+        }
+        fclose(f); Log("[store] your look: head %08X\n", S.lookHead);
     }
-    int g_storeKind = 0, g_storeSlot = 5, g_nearStore = -1;
-    uint32_t g_prevHash = 0; int g_prevSlot = -1;          // what you are trying on (not bought yet)
+    int g_storeKind = 0, g_storeCat = 0, g_nearStore = -1;
+    int g_prevCat = -1; uint32_t g_prevKey = 0;          // what you are trying on (not bought yet): category and item
     bool g_lookRebuild = false; uint64_t g_lookRebuildAt = 0;
     void RequestRebuild() { g_lookRebuild = true; g_lookRebuildAt = NbashMs(); }
-    const char* SlotName(int slot) { switch (slot) { case 1: return "Cuts"; case 5: return "Tops"; case 6: return "Shorts"; case 7: return "Shoes"; case 8: return "Accessories"; default: return "?"; } }
-    uint32_t Worn(int slot) { return slot == 8 ? S.acc : S.ovr[slot]; }
-    void TryOn()
-    {   // the row under the cursor: row 0 = your own (none for accessories), then the parts in the game's order
-        LoadParts(); auto& L = g_parts[g_storeSlot];
-        g_prevSlot = g_storeSlot; g_prevHash = (g_sel <= 0 || g_sel > (int)L.size()) ? 0 : L[g_sel - 1];
-        RequestRebuild();
-    }
+    uint32_t KeyOf(int cat, int row) { LoadParts(); auto& L = g_cats[cat].items; return (row <= 0 || row > (int)L.size()) ? 0 : L[row - 1].parts[0].second; }
+    int RowOfKey(int cat, uint32_t key) { LoadParts(); auto& L = g_cats[cat].items; for (int i = 0; i < (int)L.size(); i++) if (L[i].parts[0].second == key) return i + 1; return 0; }
+    const StoreItem* ItemOf(int cat, uint32_t key) { if (!key) return nullptr; LoadParts(); for (auto& it : g_cats[cat].items) if (it.parts[0].second == key) return &it; return nullptr; }
+    void TryOn() { g_prevCat = g_storeCat; g_prevKey = KeyOf(g_storeCat, g_sel); RequestRebuild(); }
     int RowCount()
     {
         switch (g_menu)
@@ -589,8 +691,8 @@ namespace
             case Intro: return 2;
             case StarPick: return std::max(1, (int)g_stars.size());
             case JumpPick: return std::max(1, (int)g_jumpers.size());
-            case StoreCats: return 5;
-            case StoreItems: { LoadParts(); return 1 + (int)g_parts[g_storeSlot].size(); }
+            case StoreCats: return kCuts + 1;      // the clothing categories + Leave
+            case StoreItems: { LoadParts(); return 1 + (int)g_cats[g_storeCat].items.size(); }
             default: return 1;
         }
     }
@@ -665,23 +767,18 @@ namespace
                 Close(); return;
             case StoreCats:
             {
-                static const int slots[4] = { 5, 6, 7, 8 };
-                if (g_sel >= 4) { Close(); return; }
-                g_storeSlot = slots[g_sel]; Open(StoreItems, -1);
-                LoadParts(); { auto& L = g_parts[g_storeSlot]; for (int i = 0; i < (int)L.size(); i++) if (L[i] == Worn(g_storeSlot)) g_sel = i + 1; }
+                if (g_sel >= kCuts) { Close(); return; }
+                g_storeCat = g_sel; Open(StoreItems, -1); g_sel = RowOfKey(g_storeCat, S.pick[g_storeCat]);
                 TryOn(); return;
             }
             case StoreItems:
             {
-                LoadParts(); auto& L = g_parts[g_storeSlot]; uint32_t h = (g_sel <= 0 || g_sel > (int)L.size()) ? 0 : L[g_sel - 1];
-                if (g_storeSlot == 8) S.acc = h; else S.ovr[g_storeSlot] = h;
-                g_prevSlot = -1; g_prevHash = 0; SaveLook(); RequestRebuild();
-                {   // (row names: "Top 2", "Shorts 3", "Shoes 4", "Accessory 5")
-                    std::string one = g_storeSlot == 5 ? "Top" : g_storeSlot == 6 ? "Shorts" : g_storeSlot == 7 ? "Shoes" : "Accessory";
-                    std::string lower = SlotName(g_storeSlot); for (char& c : lower) c = char(tolower((unsigned char)c));
-                    Toast(g_storeKind == 1 ? (h ? "Fresh cut. Looking clean." : "Back to your own cut.") : (h ? "Wearing " + one + " " + std::to_string(g_sel) : "Back to your own " + lower));
-                }
-                if (g_storeKind == 1) Close(); else Open(StoreCats, -1);
+                uint32_t key = KeyOf(g_storeCat, g_sel); S.pick[g_storeCat] = key;
+                g_prevCat = -1; g_prevKey = 0; SaveLook(); RequestRebuild();
+                const StoreItem* it = ItemOf(g_storeCat, key);
+                if (g_storeKind == 1) Toast(it ? "Fresh cut. Looking clean." : "Back to your own cut.");
+                else Toast(it ? "Wearing: " + it->name : g_cats[g_storeCat].none);
+                if (g_storeKind == 1) Close(); else { int c = g_storeCat; Open(StoreCats, -1); g_sel = c; }
                 return;
             }
             case StoryTalk:
@@ -857,24 +954,32 @@ namespace
                 snprintf(b, sizeof b, "%d of %d   A choose   B back", g_sel + 1, n); v.footer = b; break;
             }
             case StoreCats:
+            {
+                LoadParts();
                 v.title = "CLOTHING STORE"; v.speaker = kStores[0].who;
-                v.body = "Look around. Everything you try on shows on you right away - wear what you like.";
-                for (int sl : { 5, 6, 7, 8 }) { LoadParts(); row(SlotName(sl), Worn(sl) ? "your pick" : (sl == 8 ? "none" : "your own")); }
-                row("Leave", "");
+                v.body = "New kits just came in. Everything you try on shows on you right away - wear what you like.";
+                int n = kCuts + 1, first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
+                for (int i = first; i < std::min(n, first + 8); i++)
+                {
+                    if (i == kCuts) { row("Leave", ""); continue; }
+                    const StoreItem* it = ItemOf(i, S.pick[i]); std::string r = it ? it->name : "";
+                    if (r.size() > 26) r = r.substr(0, 25) + "..";
+                    row(g_cats[i].name + "  (" + std::to_string(g_cats[i].items.size()) + ")", r);
+                }
+                v.sel = g_sel - first;
                 v.footer = "A browse   B leave"; break;
+            }
             case StoreItems:
             {
-                LoadParts(); auto& L = g_parts[g_storeSlot]; int n = 1 + (int)L.size(), first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
-                { std::string t = SlotName(g_storeSlot); for (char& c : t) c = char(toupper((unsigned char)c)); v.title = g_storeKind == 1 ? "BARBER SHOP" : t; }
+                LoadParts(); auto& C = g_cats[g_storeCat]; int n = 1 + (int)C.items.size(), first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
+                { std::string t = C.name; for (char& c : t) c = char(toupper((unsigned char)c)); v.title = g_storeKind == 1 ? "BARBER SHOP" : t; }
                 v.speaker = g_storeKind == 1 ? kStores[1].who : std::string("Clothing Store  -  ") + kStores[0].who;
-                v.body = g_storeKind == 1 ? "Have a seat. Pick a cut - you see it on you as you go. (A cut comes with its face shape, so try a few.)"
+                v.body = g_storeKind == 1 ? "Have a seat. Pick a cut - you see it on you as you go. (The classic cuts come with their face shape, so try a few.)"
                                           : "Up / down tries the next one on. A wears it, B puts it back.";
                 for (int i = first; i < std::min(n, first + 8); i++)
                 {
-                    uint32_t h = i == 0 ? 0 : L[i - 1]; bool worn = h == Worn(g_storeSlot);
-                    std::string nm = i == 0 ? (g_storeSlot == 8 ? std::string("No extra accessory") : g_storeKind == 1 ? std::string("Your own cut") : std::string("Your own ") + SlotName(g_storeSlot))
-                                            : (g_storeKind == 1 ? std::string("Cut ") : g_storeSlot == 5 ? std::string("Top ") : g_storeSlot == 6 ? std::string("Shorts ") : g_storeSlot == 7 ? std::string("Shoes ") : std::string("Accessory ")) + std::to_string(i);
-                    row(nm, worn ? "WEARING" : "");
+                    uint32_t key = i == 0 ? 0 : C.items[i - 1].parts[0].second;
+                    row(i == 0 ? C.none : C.items[i - 1].name, key == S.pick[g_storeCat] ? "WEARING" : "");
                 }
                 v.sel = g_sel - first;
                 snprintf(b, sizeof b, "%d of %d   A wear   B back   left/right: 8 at a time", g_sel + 1, n); v.footer = b; break;
@@ -989,35 +1094,40 @@ bool NbashBlockTakeLookRebuild()
 }
 bool NbashBlockLookApply(uint32_t* w, bool mine)
 {
-    std::lock_guard lk(g_mx); EnsureLoaded(); LoadLook();
+    std::lock_guard lk(g_mx); EnsureLoaded(); LoadLook(); LoadParts();
+    auto effective = [&](int cat) -> const StoreItem* { uint32_t key = (cat == g_prevCat) ? g_prevKey : S.pick[cat]; return ItemOf(cat, key); };
+    const StoreItem* cut = effective(kCuts); uint32_t cutPick = S.pick[kCuts];
     // a build the stores asked for is your player for sure: his own head part is how he is known in every other build (a new career
-    // with a different head takes over the picks)
-    // (the game writes the look it built back into your player's record, so after a cut his record carries the cut's head)
-    if (mine && w[3] && w[3] != S.lookHead && w[3] != S.ovr[1]) { S.lookHead = w[3]; for (uint32_t& o : S.base) o = 0; SaveLook(); Log("[store] your player: head part %08X\n", w[3]); }
-    if (!S.lookHead || (w[3] != S.lookHead && (!S.ovr[1] || w[3] != S.ovr[1]))) return false;
-    LoadParts();
-    {   // your own parts, the first time they are seen
-        bool got = false;
+    // with a different head takes over). The game writes the look it built back into your player's record, so after a cut his
+    // record carries the cut's head.
+    if (mine && w[3] && w[3] != S.lookHead && w[3] != cutPick) { S.lookHead = w[3]; for (uint32_t& o : S.base) o = 0; S.baseAccSeen = false; SaveLook(); Log("[store] your player: head part %08X\n", w[3]); }
+    if (!S.lookHead || (w[3] != S.lookHead && (!cutPick || w[3] != cutPick))) return false;
+    {   // your own parts, the first time they are seen (before anything from the stores is on him)
+        bool got = false, any = false; for (uint32_t pk : S.pick) if (pk) any = true;
         for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it == g_partSlot.end()) continue; int sl = it->second;
-            if ((sl == 1 || sl == 5 || sl == 6 || sl == 7) && !S.base[sl] && !S.ovr[sl]) { S.base[sl] = w[i]; got = true; } }
-        if (!S.baseAccSeen && !S.acc) { S.baseAccSeen = true; int k = 0; for (int i = 8; i < 17 && k < 9; i++) if (w[i] && g_partSlot.count(w[i]) && g_partSlot[w[i]] == 8) S.baseAcc[k++] = w[i]; got = true; }
+            if ((sl == 1 || sl == 5 || sl == 6 || sl == 7) && !S.base[sl] && !any) { S.base[sl] = w[i]; got = true; } }
+        if (!S.baseAccSeen && !any) { S.baseAccSeen = true; int k = 0; for (int i = 8; i < 17 && k < 9; i++) if (w[i] && g_partSlot.count(w[i]) && g_partSlot[w[i]] == 8) S.baseAcc[k++] = w[i]; got = true; }
         if (got) { SaveLook(); Log("[store] your own parts: head %08X top %08X shorts %08X shoes %08X\n", S.base[1], S.base[5], S.base[6], S.base[7]); }
     }
     bool changed = false;
+    uint32_t slotWant[10] = {}; for (int sl = 0; sl < 10; sl++) slotWant[sl] = S.base[sl];
+    std::vector<uint32_t> accWant; for (uint32_t a : S.baseAcc) if (a) accWant.push_back(a);
+    for (int c = 0; c < kNumCats; c++)
+        if (const StoreItem* it = effective(c))
+            for (auto& pr : it->parts)
+                if (pr.first == 8) { if (std::find(accWant.begin(), accWant.end(), pr.second) == accWant.end()) accWant.push_back(pr.second); }
+                else if (pr.first >= 0 && pr.first < 10) slotWant[pr.first] = pr.second;
     for (int slot : { 1, 5, 6, 7 })
     {
-        uint32_t h = (g_prevSlot == slot) ? g_prevHash : S.ovr[slot];
-        if (!h) h = S.base[slot];                            // your own
-        if (!h) continue;
+        uint32_t h = slotWant[slot]; if (!h) continue;
         for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it != g_partSlot.end() && it->second == slot) { if (w[i] != h) { w[i] = h; changed = true; } break; } }
     }
     if (S.baseAccSeen)
-    {   // accessories: your own ones, plus the one from the store
-        uint32_t acc = g_prevSlot == 8 ? g_prevHash : S.acc;
-        uint32_t want[17] = {}; int n = 0; for (uint32_t a : S.baseAcc) if (a) want[n++] = a; if (acc && n < 9) { bool dup = false; for (int i = 0; i < n; i++) if (want[i] == acc) dup = true; if (!dup) want[n++] = acc; }
-        uint32_t nw[17]; memcpy(nw, w, sizeof nw); int k = 0;
+    {   // accessories: your own ones, plus the store's (jersey and shorts pieces, socks, sleeves, headband ...)
+        uint32_t nw[17]; memcpy(nw, w, sizeof nw); size_t k = 0;
         for (int i = 8; i < 17; i++) { auto it = g_partSlot.find(nw[i]); if (nw[i] && (it == g_partSlot.end() || it->second != 8)) continue; nw[i] = 0; }       // drop the accessories...
-        for (int i = 8; i < 17 && k < n; i++) if (!nw[i]) nw[i] = want[k++];                                                                                    // ...and put back the right ones
+        for (int i = 8; i < 17 && k < accWant.size(); i++) if (!nw[i]) nw[i] = accWant[k++];                                                                    // ...and put back the right ones
+        if (k < accWant.size()) { static int nw2 = 0; if (nw2++ < 5) Log("[store] %zu accessories do not fit (9 at most)\n", accWant.size() - k); }
         if (memcmp(nw, w, sizeof nw)) { memcpy(w, nw, sizeof nw); changed = true; }
     }
     return changed;
@@ -1060,11 +1170,11 @@ void NbashBlockTick(float ux, float uz)
         if (ns != g_nearStore) { g_nearStore = ns; Bump(); }
         if ((g_menu == StoreCats || g_menu == StoreItems) && ns < 0)
         {   // walked out: what you were trying on goes back
-            if (g_prevSlot >= 0) { g_prevSlot = -1; g_prevHash = 0; RequestRebuild(); }
+            if (g_prevCat >= 0) { g_prevCat = -1; g_prevKey = 0; RequestRebuild(); }
             Close();
         }
         static bool roamWas = false; bool roamNow = NbashRoamActive();
-        if (roamNow && !roamWas) { LoadLook(); bool any = S.acc != 0; for (uint32_t o : S.ovr) if (o) any = true; if (any) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 4000; } }   // your look, a moment after free roam is up
+        if (roamNow && !roamWas) { LoadLook(); bool any = false; for (uint32_t o : S.pick) if (o) any = true; if (any) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 4000; } }   // your look, a moment after free roam is up
         roamWas = roamNow;
     }
     // a new chapter starts on its own: its goal goes up on the info strip with a short notice (no story stop to walk to)
@@ -1428,8 +1538,8 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
             else if (g_menu == JumpPick) Open(BuildBoard, 0);
             else if (g_menu == StoreItems)
             {   // put it back
-                g_prevSlot = -1; g_prevHash = 0; RequestRebuild();
-                if (g_storeKind == 1) Close(); else Open(StoreCats, -1);
+                g_prevCat = -1; g_prevKey = 0; RequestRebuild();
+                if (g_storeKind == 1) Close(); else { int c = g_storeCat; Open(StoreCats, -1); g_sel = c; }
             }
             else if (g_menu != Intro) Close();
         }
@@ -1447,7 +1557,7 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
     if ((pressed & Y) && g_nearStore >= 0 && g_act == None)
     {
         g_storeKind = kStores[g_nearStore].kind; LoadParts(); LoadLook();
-        if (g_storeKind == 1) { g_storeSlot = 1; Open(StoreItems, -1); auto& L = g_parts[1]; for (int i = 0; i < (int)L.size(); i++) if (L[i] == S.ovr[1]) g_sel = i + 1; }
+        if (g_storeKind == 1) { g_storeCat = kCuts; Open(StoreItems, -1); g_sel = RowOfKey(kCuts, S.pick[kCuts]); }
         else Open(StoreCats, -1);
         Log("[store] entered the %s\n", kStores[g_nearStore].name); return true;
     }
