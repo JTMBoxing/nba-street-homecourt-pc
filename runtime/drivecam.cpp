@@ -1534,11 +1534,12 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     (void)id; int pose = 0, age = 99;
                     { std::lock_guard lk(g_roamPoseMx); auto it = g_roamPose.find(pl); if (it != g_roamPose.end()) { pose = it->second; age = g_roamPoseAge[pl]++; } }
                     const float on = age < 12 ? 0.0f : 1.0f;
-                    // pose 0 standing easy, 1 leaning back, 2 leaning to the side, 3 arms folded (the idle with Relaxed off)
-                    NbashTableSignal(t, kPose[0], on); NbashTableSignal(t, kPose[1], 0.0f); NbashTableSignal(t, kPose[2], pose == 1 ? 1.0f : 0.0f); NbashTableSignal(t, kPose[3], pose == 2 ? 1.0f : 0.0f);
+                    // pose 0 standing easy, 1 leaning back (fence), 2 slumped stand (Celebrate_Dejected), 3 arms folded (SigSIM_Challenge)
+                    NbashTableSignal(t, kPose[0], on); NbashTableSignal(t, kPose[1], 0.0f); NbashTableSignal(t, kPose[2], pose == 1 ? 1.0f : 0.0f); NbashTableSignal(t, kPose[3], 0.0f);
+                    NbashTableSignal(t, "SigSIM_Challenge", pose == 3 ? 1.0f : 0.0f); NbashTableSignal(t, "SigSIM_Celebrate_Dejected", pose == 2 ? 1.0f : 0.0f);
                     NbashTableSignal(t, "SigSIM_Idle", on);
                     NbashTableSignal(t, "SigSIM_CarryBall", 0.0f); NbashTableSignal(t, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(t, "SigSIM_PracticeMode", 0.0f);
-                    NbashTableSignal(t, "SigSIM_Relaxed", pose == 3 ? 0.0f : on);
+                    NbashTableSignal(t, "SigSIM_Relaxed", on);
                 }
                 static int logged = 0; if (logNow && logged < 60) { logged++; char tag[48]; snprintf(tag, sizeof tag, "player %08X", pl); NbashTableSignalsLog(t, tag); }
             }
@@ -1612,7 +1613,9 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 // idles from his id, so he keeps it: standing easy, leaning back, leaning to the side, arms folded (no sitting - nothing to sit on)
                 // (tested 5 Dec: the side lean and the lean back need something to lean on - in the open they lean on air - so away from
                 //  the fence a person either stands easy or folds his arms)
-                if (pose == 0) pose = ((R32(ch + 0x68) * 2654435761u) >> 31) ? 3 : 0;
+                // (tested 5 Dec, every SigSIM pose on the recruit court: SigSIM_Challenge = arms folded / sizing you up, Celebrate_Dejected =
+                //  a slumped stand; Crowd_LeanLeft leans on air and Crowd_Sitting sits on nothing - not used in the open)
+                if (pose == 0) { static const int kMix[4] = { 0, 3, 2, 3 }; pose = kMix[(R32(ch + 0x68) * 2654435761u) >> 30]; }
                 { std::lock_guard lk(g_roamPoseMx); auto it = g_roamPose.find(pl); if (it == g_roamPose.end() || it->second != pose) { g_roamPose[pl] = pose; g_roamPoseAge[pl] = 0; } }
                 // facing the court, every pass (5 Dec: the heading at +0x74 points the other way round from the walking direction's
                 // atan2 - the story's own fence leaner at the left baseline has 270, facing the court)
