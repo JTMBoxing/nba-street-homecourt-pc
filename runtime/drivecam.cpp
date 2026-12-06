@@ -2023,3 +2023,15 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
         Log("\n");
     }
 }
+
+// 6 Dec 2026 (user: the people on the bleachers and outside the fence must stay, not pop out as I move / turn the camera). The crowd
+// draw (sub_822215A8) tests each person against the GAME's camera frustum (sub_82232730, 6 planes) - in free roam the picture comes
+// from our own camera, so people the game thinks are out of its view vanished from ours. In The Block the crowd's test always passes.
+extern "C" PPC_FUNC(__imp__sub_82232730);
+PPC_FUNC(sub_82232730)
+{
+    const uint32_t lr = ctx.lr;
+    __imp__sub_82232730(ctx, base);
+    extern bool NbashBlockMode();
+    if (lr == 0x8222188Cu && ctx.r3.u32 == 0 && NbashBlockMode()) ctx.r3.u64 = 2;
+}
