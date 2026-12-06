@@ -355,7 +355,10 @@ IMPORT(XamInputGetState)
     {
         static const bool rsDribble = !NbashOriginalLayout() && !(getenv("NBASH_RSTICK") && !strcmp(getenv("NBASH_RSTICK"), "off"));   // your custom scheme is the default
         extern bool NbashInMatch();
-        if (rsDribble && NbashInMatch())   // menus keep the normal buttons (A forward, B back)
+        // (6 Dec 2026, user: RT makes him dive in free roam) - the match layout's RT is also the Y-trick modifier: RT + left stick sent
+        // Y (and bumpers) by itself, and Y with no ball is the game's dive. Free roam is not a match: none of that layout there.
+        extern bool NbashRoamActive();
+        if (rsDribble && NbashInMatch() && !NbashRoamActive())   // menus keep the normal buttons (A forward, B back)
         {
             static const int holdMs = getenv("NBASH_RS_HOLDMS") ? atoi(getenv("NBASH_RS_HOLDMS")) : 120;   // 16 Nov: R3 = the X trick button (was a 600 ms spinstep); held = X held
             static const int bumperMs = getenv("NBASH_RS_BUMPERMS") ? atoi(getenv("NBASH_RS_BUMPERMS")) : 120;
@@ -630,7 +633,17 @@ IMPORT(XamInputGetState)
         static const bool walkOn = !NbashOriginalLayout() && getenv("NBASH_WALK") && getenv("NBASH_WALK")[0] == '1';   // 16 Nov: off unless NBASH_WALK=1 (user: take the walk off the left stick)
         static const int walkPct = getenv("NBASH_WALK_PCT") ? atoi(getenv("NBASH_WALK_PCT")) : 70;
         // The Block: on the practice court the left stick always walks; turbo (RT / Shift) runs.
-        if (NbashBlockMode() && NbashPracticeOn() && p.rt <= 100)
+        extern bool NbashRoamActive();
+        if (NbashBlockMode() && user == 0 && NbashRoamActive())
+        {   // 6 Dec 2026 (user, with a real controller: RT still makes him fall / dive): a real trigger passes through every value from
+            // 0 to 255, and anything 1..100 went straight to the game as turbo (only a full press was turned into the plain run) - the
+            // turbo sprint is what trips and dives. In free roam the game never sees RT now: RT past a light touch = run (the plain run,
+            // no walk modifier), otherwise a push of the stick walks.
+            extern std::atomic<int> g_stickRT; g_stickRT = p.rt; const bool run = p.rt > 40; p.rt = 0; s_roamRunRT = true;
+            int64_t m2 = int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly;
+            if (!run && m2 > int64_t(9000) * 9000) p.lt = 255; else if (run) p.lt = 0;
+        }
+        else if (NbashBlockMode() && NbashPracticeOn() && p.rt <= 100)
         {
             int64_t m2 = int64_t(p.lx) * p.lx + int64_t(p.ly) * p.ly;
             if (m2 > int64_t(9000) * 9000) p.lt = 255;
