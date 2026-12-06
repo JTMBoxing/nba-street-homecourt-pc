@@ -1314,6 +1314,9 @@ PPC_FUNC(sub_82164D20)
                 float dx = nex - ux, dz = nez - uz, best = 1.0f;
                 for (auto& b : boxes)
                 {
+                    // (user 6 Dec: the hoop poles block too much) - a thin thing like a pole hides only a sliver of the view, so the
+                    //  camera does not jump in front of it; only walls and big objects stop the camera
+                    if (std::min(b[1] - b[0], b[3] - b[2]) < 1.0f) continue;
                     // slab test of the segment (ux,uz) -> (nex,nez) against the box grown by 0.35 m
                     const float g = 0.35f; float t0 = 0.0f, t1 = 1.0f; bool ok = true;
                     auto slab = [&](float p, float d, float lo, float hi) { if (std::fabs(d) < 1e-6f) { if (p < lo || p > hi) ok = false; return; }

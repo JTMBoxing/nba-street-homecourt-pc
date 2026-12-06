@@ -2,15 +2,15 @@
 # (render-mesh bounds, 40-byte records: min, centre, max, radius) - the buildings, hoops, bins, bleachers and parked cars you could walk through.
 # 5th number = height in metres (the camera passes over anything lower than itself; walking is blocked by all of them).
 box -47.30 -20.90 -44.90 -5.60 10.0  school/gym building west of the park
-box 18.10 35.90 -29.90 3.90 10.0  building east of the park
+box 19.90 35.90 -29.90 3.90 10.0  building east of the park (west face moved in 1.8 m - the mesh box took in the sidewalk, user 6 Dec)
 box 38.80 69.10 -77.00 -42.10 10.0  building south-east
 box -76.20 -62.20 -32.50 0.90 10.0  building far west
 box -78.20 -51.90 9.00 31.20 10.0  building north-west
 box -46.40 -37.90 -7.70 1.30 10.0  object by the west building
-box 10.10 11.50 -0.80 0.50 4.0  main court hoop east
-box -11.70 -10.40 -0.80 0.50 4.0  main court hoop west
-box -5.00 -3.10 -32.20 -30.40 4.0  red court hoop south
-box -5.00 -3.10 -9.80 -8.00 4.0  red court hoop north
+box 11.00 11.50 -0.40 0.10 4.0  main court hoop east (pole only - the whole hoop's box blocked too much, user 6 Dec)
+box -11.70 -11.20 -0.40 0.10 4.0  main court hoop west (pole only)
+box -4.30 -3.80 -32.20 -31.70 4.0  red court hoop south (pole only)
+box -4.30 -3.80 -8.50 -8.00 4.0  red court hoop north (pole only)
 box 7.70 9.10 -11.00 -10.40 1.0  trash can
 box -0.90 0.70 -35.20 -34.50 1.0  trash can
 box 5.80 9.90 -29.90 -10.30 1.6  east bleachers
