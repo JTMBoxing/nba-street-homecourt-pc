@@ -641,18 +641,25 @@ PPC_FUNC(sub_820F6F48)
             }
             {   // story free roam: everybody but the user stands idle (the classes the game itself gives a player standing on a practice court)
                 static std::atomic<uint32_t> roamUser{0};
-                if (ctx.r4.u32 == 2 && ctx.r5.u32 == 32) roamUser = ctx.r6.u32;
+                if (ctx.r4.u32 == 2 && ctx.r5.u32 == 32 && !NbashRoamActive()) roamUser = ctx.r6.u32;
+                static std::atomic<uint64_t> created{0};   // when a created baller (id 900-999) was last seen in free roam
                 if (NbashRoamActive() && Guest(ctx.r6.u32))
                 {   // the story baller is you even when the game gives him no controller class (alone on his team at the recruit step it
                     // makes him the inbounder): he gets the controller class, and the camera and free roam follow him
                     int NbashBlockBaller(); uint32_t ch = R32(ctx.r6.u32 + 0x119B0); int b = NbashBlockBaller();
-                    if (Guest(ch) && ((b > 0 && (int)R32(ch + 0x68) == b) || (R32(ch + 0x68) >= 900 && R32(ch + 0x68) < 1000)))   // (900-999: the created ballers)
+                    // (5 Dec, user: the camera lost him) - at the recruit step the game hands its controller class to one of the other ballers,
+                    // which made him "the career baller" too, so "you" flipped between the two and the camera with it. Your created baller
+                    // (id 900-999) is you whenever he is on the court; the career baller's id only counts when there is none.
+                    const uint32_t cid = Guest(ch) ? R32(ch + 0x68) : 0; const bool isCreated = cid >= 900 && cid < 1000;
+                    if (isCreated) created = NbashMs();
+                    const bool createdHere = NbashMs() - created.load() < 4000;
+                    if (Guest(ch) && (isCreated || (!createdHere && b > 0 && (int)cid == b)))   // (900-999: the created ballers)
                     {
                         roamUser = ctx.r6.u32; g_user = ctx.r6.u32; g_userSeen = NbashMs();
                         if (ctx.r4.u32 == 2 && ctx.r5.u32 != 32) { static int n = 0; if (n++ < 10) Log("[roam] you (%08X): class %u -> 32 (you control him)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
                         if (ctx.r4.u32 == 7 && ctx.r5.u32 != 118) ctx.r5.u64 = 118;      // no ball carrier / inbound gameplay for you either
                         { bool NbashRecruitRoam(); if (NbashRecruitRoam())
-                          {   // recruit court: nothing walks you back to the inbound spot (you are walked by hand, see NbashBlockWalkPeople)
+                          {   // recruit court (alone or with the two team mates: layer 5 113 keeps pulling you back to a spot): nothing walks you back to the inbound spot (you are walked by hand, see NbashBlockWalkPeople)
                               static const uint32_t me3[8] = { 0, 0, 0, 66, 88, 112, 0, 0 };
                               uint32_t L = ctx.r4.u32; if (L < 8 && me3[L] && ctx.r5.u32 != me3[L]) ctx.r5.u64 = me3[L];
                           } }
@@ -1219,11 +1226,20 @@ PPC_FUNC(sub_82164D20)
                 float d = std::max(dt, 0.001f), kv = 1.0f - std::exp(-dt / 0.25f);
                 svx += ((nsx - sx) / d - svx) * kv; svz += ((nsz - sz) / d - svz) * kv; sx = nsx; sz = nsz;
             }
-            const float speed = std::hypot(svx, svz); const bool travelling = speed > 1.4f;
+            const bool roamCam = NbashRoamActive();
+            const float speed = std::hypot(svx, svz); const bool travelling = speed > (roamCam ? 0.6f : 1.4f);
             if (travelling)
             {
-                float dx = svx / speed, dz = svz / speed;
-                if (dx * hx + dz * hz > -0.25f)
+                float dx = svx / speed, dz = svz / speed, dot = dx * hx + dz * hz;
+                if (roamCam)
+                {   // free roam (5 Dec, user: tracking like 2K park / Ballers): the camera swings round behind you whichever way you walk -
+                    // quickly when you turn to the side, slowly when you walk straight at it, so it never loses you and never snaps
+                    float rate = dot > -0.25f ? (speed > 4.0f ? 2.4f : 1.6f) : 0.7f;
+                    float k = 1.0f - std::exp(-rate * dt);
+                    if (dot < -0.97f) { dx = -hz * 0.3f + dx; dz = hx * 0.3f + dz; }   // straight at the camera: turn round one way, not stall
+                    hx += (dx - hx) * k; hz += (dz - hz) * k; float l = std::hypot(hx, hz); if (l > 0.001f) { hx /= l; hz /= l; }
+                }
+                else if (dot > -0.25f)
                 {
                     float k = 1.0f - std::exp(-(speed > 4.0f ? 1.4f : 0.8f) * dt);
                     hx += (dx - hx) * k; hz += (dz - hz) * k; float l = std::hypot(hx, hz); if (l > 0.001f) { hx /= l; hz /= l; }
@@ -1254,6 +1270,7 @@ PPC_FUNC(sub_82164D20)
     if (inbView != wasInb) { wasInb = inbView; modeAt = now; }
     float ramp = float(now - modeAt) / 2000.0f; if (ramp > 1) ramp = 1;
     float kc = 1.0f - std::exp(-(1.6f + 4.4f * ramp * ramp) * dt);
+    if (NbashRoamActive()) kc = 1.0f - std::exp(-9.0f * dt);   // free roam: the camera stays right with you (the follow above is already smooth)
     cx += (nex - cx) * kc; cy += (ney - cy) * kc; cz += (nez - cz) * kc; clx += (lx - clx) * kc; cly += (ly - cly) * kc; clz += (lz - clz) * kc;
     nex = cx; ney = cy; nez = cz; lx = clx; ly = cly; lz = clz;
 
@@ -1485,6 +1502,20 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 bool still = NbashMs() - g_lastStickAt.load() > 500;
                 NbashTableSignal(myTbl, "SigSIM_CreateBaller_Idle", still ? 1.0f : 0.0f);
                 NbashTableSignal(myTbl, "SigSIM_CarryBall", 0.0f); NbashTableSignal(myTbl, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(myTbl, "SigSIM_PracticeMode", 0.0f);
+                {   // recruit court (walked by hand, the game holds him as the inbounder): the walk / run cycle is asked for with the same
+                    // signals the game sets when it walks him itself after recruiting (SigPAD_Locomotion, SigPAD_Walk, stick magnitude, speed)
+                    bool NbashRecruitAlone(); extern std::atomic<int> g_stickX, g_stickY, g_stickRT;
+                    if (NbashRecruitAlone())
+                    {
+                        float sx = g_stickX.load() / 32767.0f, sy = g_stickY.load() / 32767.0f, mag = std::min(1.0f, std::hypot(sx, sy)); bool moving = mag > 0.25f, run = moving && g_stickRT.load() > 100;
+                        NbashTableSignal(myTbl, "SigPAD_Locomotion", moving ? 1.0f : 0.0f);
+                        NbashTableSignal(myTbl, "SigPAD_Walk", moving && !run ? 1.0f : 0.0f);
+                        NbashTableSignal(myTbl, "SigPAD_Lstick_Forward", moving ? 1.0f : 0.0f);
+                        NbashTableSignal(myTbl, "SigDRV_LeftStickMag", moving ? mag : 0.0f);
+                        NbashTableSignal(myTbl, "SigDRV_PlayerSpeed", moving ? (run ? 1.0f : 0.5f) : 0.0f);
+                        if (moving) NbashTableSignal(myTbl, "SigSIM_Idle", 0.0f);
+                    }
+                }
             }
             for (auto& q : plist)
             {
@@ -1542,7 +1573,8 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             static uint64_t lastT = 0; uint64_t t = NbashMs(); float dt = lastT ? std::min(0.1f, (t - lastT) / 1000.0f) : 0.0f; lastT = t;
             float sx = g_stickX.load() / 32767.0f, sy = g_stickY.load() / 32767.0f, mag = std::hypot(sx, sy), fx, fz;
             uint32_t ch = R32(me + 0x119B0);
-            if (NbashRecruitRoam() && mag > 0.25f && Guest(ch) && NbashBlockCamDir(fx, fz))
+            bool NbashRecruitAlone();
+            if (NbashRecruitAlone() && mag > 0.25f && Guest(ch) && NbashBlockCamDir(fx, fz))
             {
                 float rx = -fz, rz = fx;      // right of the camera (same convention as the screen projection)
                 float dx = (fx * sy + rx * sx) / mag, dz = (fz * sy + rz * sx) / mag, sp = g_stickRT.load() > 100 ? 5.0f : 2.2f;
@@ -1559,7 +1591,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                         put(R32(ch + 0x18) + 0x130); put(R32(ch + 0x348) + 0x2C0); put(R32(ch + 0x354) + 0x2C0); put(R32(ch + 0x38C) + 0x70);
                         for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
                         for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(me + k);
-                        float deg = std::atan2(dx, dz) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u2; memcpy(&u2, &deg, 4); W32(ch + 0x74, u2);
+                        float deg = std::atan2(-dx, -dz) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u2; memcpy(&u2, &deg, 4); W32(ch + 0x74, u2);   // (+0x74 points the other way: he faces where he walks)
                     }
                 }
             }

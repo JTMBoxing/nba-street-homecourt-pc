@@ -512,7 +512,7 @@ namespace
 
     // ------------------------------------------------------------------ menus
     enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick };
-    Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk;
+    Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk; uint32_t g_talkId = 0;   // who you are talking to (his id: the crew list is rebuilt as people move)
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
     BlockView g_lastBubble; bool g_haveLast = false; uint64_t g_closeAt = 0;      // the bubble that is closing (exit animation)
     void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; g_talkBody.clear(); g_closeAt = 0; g_haveLast = false; Bump(); }
@@ -586,6 +586,9 @@ namespace
                 Open(BuildBoard, 0); return;
             }
             case CrewTalk:
+                // (5 Dec: the dialog said one name and another joined - the list had been rebuilt under the open dialog) - back to the
+                // person the dialog was opened for
+                if (g_talkId) for (int k = 0; k < (int)g_crews.size(); k++) if (!g_crews[k].ids.empty() && g_crews[k].ids[0] == g_talkId) { g_station = k; break; }
                 if (g_sel == 0 && g_station >= 0)
                 {   // story free roam: the real match through the story; practice court: the old timed game
                     if (NbashRoamActive() && g_crews[g_station].kind == "recruit")
@@ -1116,7 +1119,7 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         for (auto& oc : g_onCourt) { snprintf(t, sizeof t, " %s %.1f m", Lead(g_crews[oc.first]).c_str(), std::hypot(g_ux - Live(oc).x, g_uz - Live(oc).z)); w += t; }
         Log("[theblock] Y at %.2f %.2f: near crew %d station %d |%s\n", g_ux, g_uz, g_nearCrew, g_near, w.c_str());
     }
-    if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); return true; }
+    if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); g_talkId = g_crews[g_nearCrew].ids.empty() ? 0 : g_crews[g_nearCrew].ids[0]; return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
     return false;
 }
@@ -1148,7 +1151,7 @@ void NbashNoteEnvironment(const std::string& name)
 // right stick in the free roam: camera look (drivecam reads it); the handles drill keeps the stick for dribble moves
 std::atomic<float> g_lookX{0}, g_lookY{0};
 bool NbashBlockRightStickIsCamera() { return g_act != DrillHandles; }
-void NbashBlockLook(float x, float y) { g_lookX = x; g_lookY = y; }
+void NbashBlockLook(float x, float y) { g_lookX = x; g_lookY = y; static uint64_t lg = 0; if ((x != 0 || y != 0) && NbashMs() - lg > 1000) { lg = NbashMs(); Log("[theblock] right stick look %.2f %.2f\n", x, y); } }
 void NbashBlockGetLook(float& x, float& y) { x = g_lookX.load(); y = g_lookY.load(); }
 
 // shotswap.cpp: on the Block court your player shoots with the jumper picked at the Build Board (0 = his own / the standard one)

@@ -294,6 +294,13 @@ static void StandInsOff()
     Log("[recruit] stand-ins taken off the team (slots %u %u)\n", R32(c + 2004), R32(c + 2008));
 }
 bool NbashRecruitRoam() { return s_recruitRoam.load(); }
+// 5 Dec 2026 (user: walk with no ball, a real walk and run): alone on his team at the recruit step, the game makes you the inbounder -
+// ball in hand, held in place (walked by hand, no walk cycle). So two of the story's own recruits are signed as team mates (the game's
+// own recruit function) just before the court loads: one of them takes the ball out and you walk and run like after recruiting. Once
+// you have picked your two, whoever you did not pick is taken off the team again (CmdPlayground.RemoveTeammate) and your picks signed.
+// NBASH_RECRUIT_MATES=0: the old way (alone, walked by hand).
+static std::vector<uint32_t> s_placeholders; static std::atomic<bool> s_signPlaceholders{false}, s_teamMates{false};
+bool NbashRecruitAlone() { return s_recruitRoam.load() && !s_teamMates.load(); }
 static std::vector<uint32_t> s_candidates;   // the recruit list as it was when the recruit court was asked for
 std::vector<uint32_t> NbashRecruitCandidates() { std::lock_guard lk(s_recMx); return s_candidates; }
 extern "C" PPC_FUNC(__imp__sub_8215EC10);
@@ -327,6 +334,8 @@ PPC_FUNC(sub_821AB8B0)
     {   // the story wants recruits: the court comes up with them on it
         s_recPhase = 1; s_recruitRoam = true; s_roamPending = true; { std::lock_guard lk(s_recMx); s_candidates = list; }
         BlackOn(30000);   // the recruit list never shows: black until the court is up
+        { static const bool mates = !(getenv("NBASH_RECRUIT_MATES") && *getenv("NBASH_RECRUIT_MATES") == '0');
+          if (mates && list.size() >= 2) { std::lock_guard lk(s_recMx); s_placeholders = { list[0], list[1] }; s_signPlaceholders = true; } }
         Log("[recruit] loading the court - walk up to the recruits\n");
         // the story's "Pick two recruits" note is up over the hub: it is closed first (A), or the court loads behind it and stays black
         // The note can come up a moment after the list, so it gets three presses ~1.8 s apart; a press that lands on the list itself
@@ -456,8 +465,47 @@ static void FlashCall(PPCContext& ctx, uint8_t* base, const std::string& path, c
     Log("[roam] calling %s(%s)\n", path.c_str(), arg ? arg : "");
     __imp__sub_822DFB10(c, base);
 }
+static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
+{
+        {   // sign both with the game's own recruit function (what CmdPlayground.Recruit calls): sub_821E2528(career, player id, slot),
+        // slot 0 or 1 = the first empty of career +2004 / +2008
+        uint32_t g = R32(0x82721850); uint32_t c = g ? R32(R32(g + 28) + 28) : 0;
+        std::vector<uint32_t> picks; { std::lock_guard lk(s_recMx); picks = s_picks; s_picks.clear(); }
+        if (c) for (int slot = 1; slot >= 0; slot--)
+        {   // the recruit court's team mates you did not pick leave the team again
+            uint32_t o = R32(c + 2004 + 4 * slot); if (!o) continue; uint32_t id = R32(o + 0x68);
+            if (std::find(picks.begin(), picks.end(), id) != picks.end()) continue;
+            char a[8]; snprintf(a, sizeof a, "%d", slot); FlashCall(ctx, base, "_global.CmdPlayground.RemoveTeammate", a);
+            if (R32(c + 2004 + 4 * slot)) { Log("[recruit] RemoveTeammate(%d) left %u on the team - slot cleared\n", slot, id); W32(c + 2004 + 4 * slot, 0); }
+            else Log("[recruit] %u off the team again (slot %d)\n", id, slot);
+        }
+        s_teamMates = false;
+        for (uint32_t id : picks)
+        {
+            if (c && ((R32(c + 2004) && R32(R32(c + 2004) + 0x68) == id) || (R32(c + 2008) && R32(R32(c + 2008) + 0x68) == id))) { Log("[recruit] %u is already on the team\n", id); continue; }
+            if (!c) break; int slot = R32(c + 2004) == 0 ? 0 : R32(c + 2008) == 0 ? 1 : -1; if (slot < 0) break;
+            PPCContext cc = ctx; cc.r3.u64 = c; cc.r4.u64 = id; cc.r5.u64 = (uint32_t)slot; cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+            __imp__sub_821E2528(cc, base);
+            Log("[recruit] %u signed into team slot %d (slot now %08X)\n", id, slot, R32(c + 2004 + 4 * slot));
+        }
+    }
+}
 void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
+    if (s_signPlaceholders.exchange(false))
+    {   // the recruit court's two team mates (see NbashRecruitAlone)
+        uint32_t g = R32(0x82721850); uint32_t c = g ? R32(R32(g + 28) + 28) : 0; std::vector<uint32_t> ids; { std::lock_guard lk(s_recMx); ids = s_placeholders; }
+        int signedN = 0;
+        for (uint32_t id : ids)
+        {
+            if (!c) break; int slot = R32(c + 2004) == 0 ? 0 : R32(c + 2008) == 0 ? 1 : -1; if (slot < 0) break;
+            PPCContext cc = ctx; cc.r3.u64 = c; cc.r4.u64 = id; cc.r5.u64 = (uint32_t)slot; cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
+            __imp__sub_821E2528(cc, base);
+            if (R32(c + 2004 + 4 * slot)) signedN++;
+            Log("[recruit] team mate for the recruit court: %u in slot %d (slot now %08X)\n", id, slot, R32(c + 2004 + 4 * slot));
+        }
+        s_teamMates = signedN == 2;
+    }
     {   // test hook: a file "nbash_flashcall" with lines "<flash path>|<argument>" (argument optional) - each is called once
         static uint64_t chk = 0; uint64_t t = NbashMs();
         if (t - chk > 500) { chk = t; if (FILE* f = fopen("nbash_flashcall", "r"))
@@ -481,7 +529,8 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
         else nextAt = 0;
     }
     if (s_showTeam.exchange(false))
-    {   // back on the hub after signing: straight to Team Details (what the game's own recruit screen does once the team is full -
+    {
+        SignFinalTeam(ctx, base);   // back on the hub after signing: straight to Team Details (what the game's own recruit screen does once the team is full -
         // "first time in the playground" off, then gTransMan.gotoScreen(playgroundteam)); the recruit list is never shown
         FlashCall(ctx, base, "_global.CmdPlayground.SetFirstTimeInPG", "0");
         FlashCall(ctx, base, "_global.gTransMan.gotoScreen", "playgroundteam");
@@ -491,20 +540,10 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
     {
         s_swapAt = 0; BlackOn(20000);   // black from leaving the court until Team Details is up
         SwapPicksIn(ctx, base);
-        {   // sign both with the game's own recruit function (what CmdPlayground.Recruit calls): sub_821E2528(career, player id, slot),
-            // slot 0 or 1 = the first empty of career +2004 / +2008
-            uint32_t g = R32(0x82721850); uint32_t c = g ? R32(R32(g + 28) + 28) : 0;
-            std::vector<uint32_t> picks; { std::lock_guard lk(s_recMx); picks = s_picks; s_picks.clear(); }
-            for (uint32_t id : picks)
-            {
-                if (!c) break; int slot = R32(c + 2004) == 0 ? 0 : R32(c + 2008) == 0 ? 1 : -1; if (slot < 0) break;
-                PPCContext cc = ctx; cc.r3.u64 = c; cc.r4.u64 = id; cc.r5.u64 = (uint32_t)slot; cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
-                __imp__sub_821E2528(cc, base);
-                Log("[recruit] %u signed into team slot %d (slot now %08X)\n", id, slot, R32(c + 2004 + 4 * slot));
-            }
-        }
+        // (the team itself is changed on the hub, before Team Details: taking the team mates off while the match still has them
+        //  froze the game - tested 5 Dec)
         s_roamOn = false; g_blockLaunched = false; s_recruitRoam = false; s_recPhase = 5;
-        Log("[recruit] team signed - back to the hub for Team Details\n");
+        Log("[recruit] picks made - back to the hub for Team Details\n");
         RoamQueue("_global.CmdGame.QuitMatch");
     }
     static uint64_t queuedAt = 0; static std::string last;

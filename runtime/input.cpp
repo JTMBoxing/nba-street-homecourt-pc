@@ -202,7 +202,7 @@ namespace
             Pad k;
             if (ReadKeyboard(k) || !connected)
             {
-                if (connected) { p.buttons |= k.buttons; if (k.lx) p.lx = k.lx; if (k.ly) p.ly = k.ly;
+                if (connected) { p.buttons |= k.buttons; if (k.lx) p.lx = k.lx; if (k.ly) p.ly = k.ly; if (k.rx) p.rx = k.rx; if (k.ry) p.ry = k.ry;
                                  if (k.lt) p.lt = k.lt; if (k.rt) p.rt = k.rt; }
                 else p = k;
             }
