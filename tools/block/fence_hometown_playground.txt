@@ -1,0 +1,14 @@
+# The Block free roam: the fence runs of the hometown playground (court frame metres, "x1 z1 x2 z2"), measured 6 Dec 2026 from
+# straight-down shots of the game's own fence art (nbash_camhigh), with the player standing at the wire as the ruler.
+# Deploy to game/mods/theblock/fence_hometown_playground.txt. The openings in the art are not listed, so they stay open:
+#   the gap by the light pole beside the red court (west side, z -34.5 .. -25.8), and both ends of the field fence (north-west and north-east).
+# street side (south)
+-13.0 12.6 11.7 12.3
+# west, from the street corner up to the gap
+-13.0 12.6 -12.9 -25.8
+# west, from the light pole north
+-12.8 -34.5 -12.8 -47.5
+# east, from the street corner to the planter
+11.7 12.3 12.1 -41.1
+# the field fence (runs on west past the building lot, ends short of the east planter)
+-23.0 -52.0 7.9 -45.6

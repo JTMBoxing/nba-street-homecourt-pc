@@ -973,6 +973,28 @@ bool NbashBlockNpcSpot(int i, float& x, float& z)
 // 5 Dec 2026: the ballers on the court are real players - at launch the leaders of the challengers this round (first 5) are put into
 // the game's own selected-player slots (blockmode.cpp), so the practice set-up loads THEM; out = player ids in on-court order
 static const char* CourtFolder(int venue) { switch (venue) { case 1: return "hometown_playground"; case 2: return "goat"; case 3: return "venice"; case 4: return "franklin"; case 5: return "dirt_bowl"; default: return ""; } }
+// 6 Dec 2026 (user: a realistic opening to walk out through the fence): the fence lines of the court's venue, measured from the game's
+// own fence art (top-down shots, see PROJECT_NOTES) - game/mods/theblock/fence_<court>.txt, one "x1 z1 x2 z2" line per fence run, court
+// frame. Free roam stops you at them (drivecam.cpp); the real openings in the art (hometown: the gap by the light pole beside the red
+// court, and the two ends of the field fence) are simply not listed, so you walk out where the fence really stops.
+static std::vector<std::array<float, 4>> g_fence; static int g_fenceFor = -1;
+bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded();
+    if (g_fenceFor != S.court)
+    {
+        g_fenceFor = S.court; g_fence.clear();
+        std::string path = std::string("game/mods/theblock/fence_") + CourtFolder(S.court) + ".txt";
+        if (FILE* f = fopen(path.c_str(), "r"))
+        {
+            char line[160]; float a, b, c, d;
+            while (fgets(line, sizeof line, f)) if (line[0] != '#' && sscanf(line, "%f %f %f %f", &a, &b, &c, &d) == 4) g_fence.push_back({ a, b, c, d });
+            fclose(f);
+        }
+        Log("[theblock] %s: %zu fence runs\n", CourtFolder(S.court), g_fence.size());
+    }
+    out = g_fence; return !out.empty();
+}
 int NbashBlockLaunchLeads(uint32_t* out, int max)
 {
     std::lock_guard lk(g_mx); EnsureLoaded();

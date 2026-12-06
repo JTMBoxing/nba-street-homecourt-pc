@@ -680,6 +680,28 @@ PPC_FUNC(sub_820F6F48)
                     uint32_t L = ctx.r4.u32; if (L >= 2 && L < 8 && idle[L] && ctx.r5.u32 != idle[L]) ctx.r5.u64 = idle[L];
                 }
             }
+            {   // 6 Dec 2026 (user: MyCAREER-style matches - you control ONE player all game; a pass never hands you the teammate who
+                // catches it, defense never switches you to the nearest man; teammates and opponents are AI). The game gives the human's
+                // controller behaviour (layer 2 class 32 cAssignUser) to whoever it wants you to control - the ball carrier, the receiver,
+                // the closest defender. In a story match only your created baller (id 900-999) keeps it: any other player the game offers
+                // it to gets the AI's off-ball role instead (33, what the strategy gives the other team mates), so he plays by himself, and
+                // your baller is put back on 32 whenever the game moves it away. NBASH_ONEPLAYER=0 turns this off.
+                bool NbashStoryMatchActive();
+                static const bool onePlayer = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
+                static std::atomic<uint32_t> mine{0};
+                if (onePlayer && ctx.r4.u32 == 2 && NbashStoryMatchActive() && Guest(ctx.r6.u32))
+                {
+                    uint32_t ch = R32(ctx.r6.u32 + 0x119B0); uint32_t cid = Guest(ch) ? R32(ch + 0x68) : 0;
+                    if (cid >= 900 && cid < 1000) mine = ctx.r6.u32;
+                    if (Guest(mine.load()))
+                    {
+                        if (ctx.r6.u32 == mine.load() && ctx.r5.u32 != 32 && ctx.r5.u32 != 46 && ctx.r5.u32 != 47)
+                        { static int n = 0; if (n++ < 40) Log("[match] you keep control (class %u -> 32)\n", ctx.r5.u32); ctx.r5.u64 = 32; }   // (46/47: the inbound pass itself)
+                        else if (ctx.r6.u32 != mine.load() && ctx.r5.u32 == 32)
+                        { static int n = 0; if (n++ < 40) Log("[match] player %08X (id %u) was to become you - stays AI (class 33)\n", ctx.r6.u32, cid); ctx.r5.u64 = 33; }
+                    }
+                }
+            }
             if (g_storyTestLaunched.load() && ctx.r6.u32 == g_storyControl.load() && ctx.r4.u32 == 2 && ctx.r5.u32 != 32)
             { static int n = 0; if (n++ < 20) Log("[story] kept player %08X on class 32 (game wanted %u)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
             extern std::atomic<bool> g_storySession;
@@ -1206,6 +1228,13 @@ PPC_FUNC(sub_82164D20)
         while (target - g_yaw > 3.14159265f) g_yaw += 6.2831853f;
         while (g_yaw - target > 3.14159265f) g_yaw -= 6.2831853f;
     }
+    {   // 6 Dec 2026 (user: MyCAREER-style matches - a player-focused Drive Cam that follows YOUR player, never switching to the man
+        // with the ball, the pass receiver or the inbounder): in a story match the camera's subject is always your baller; which end it
+        // faces still comes from the play (offense / defense, inbounds) as before
+        bool NbashStoryMatchActive();
+        static const bool onePlayer = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
+        if (onePlayer && NbashStoryMatchActive()) { ux = meX; uz = meZ; }
+    }
     {   // The Block (4 Dec 2026): a park camera like the 2K park - low, close and behind the player, turning to follow the way he walks
         // (court metres).  NBASH_BLOCK_CAM_BACK / _HT / _LOOKH / _AHEAD tune it.
         extern bool NbashBlockMode(); extern bool NbashBlockLaunched();
@@ -1256,9 +1285,15 @@ PPC_FUNC(sub_82164D20)
               while (orbit > 3.14159265f) orbit -= 6.2831853f; while (orbit < -3.14159265f) orbit += 6.2831853f; }
             float co = std::cos(orbit), so = std::sin(orbit), ox = hx * co - hz * so, oz = hx * so + hz * co;
             float back = PB * (1.0f + 0.25f * std::max(0.0f, tilt));
+            {   // test hook: a file "nbash_camhigh" holding "<back> <height>" lifts the camera (aerial look at the venue); an empty file ends it
+                static float hb = 0, hh = 0; static uint64_t chk = 0;
+                if (NbashMs() - chk > 500) { chk = NbashMs(); if (FILE* f = fopen("nbash_camhigh", "r")) { float b2 = 0, h2 = 0; if (fscanf(f, "%f %f", &b2, &h2) != 2) b2 = h2 = 0; fclose(f); DeleteFileA("nbash_camhigh"); hb = b2; hh = h2; Log("[drivecam] high camera %.1f %.1f\n", hb, hh); } }
+                if (hb > 0) { nex = ux - ox * hb; ney = hh; nez = uz - oz * hb; lx = ux; ly = 0.0f; lz = uz; inbView = false; goto camDone; }
+            }
             nex = ux - ox * back; ney = PH + tilt * 3.0f; nez = uz - oz * back;
             lx = ux + ox * PA; ly = PL - tilt * 0.4f; lz = uz + oz * PA;
             inbView = false;
+            camDone:;
         }
     }
     // the final camera position itself is eased too, so nothing ever jumps
@@ -1596,6 +1631,61 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     }
                 }
             }
+        }
+        if (NbashRoamActive())
+        {   // 6 Dec 2026 (user: a realistic opening to walk out through the fence, not a fake one): the venue's fences have no collision of
+            // their own, so free roam keeps you on your side of each fence run (theblock.cpp NbashBlockFence, measured from the fence art):
+            // if a step would take you through one, or closer than 0.35 m to the wire, you are put back on the side you came from and slide
+            // along it. Where the art has an opening there is no run, so that is where you walk out.
+            bool NbashBlockFence(std::vector<std::array<float, 4>>&);
+            static std::vector<std::array<float, 4>> fence; static uint64_t fenceAt = 0;
+            if (NbashMs() - fenceAt > 2000) { fenceAt = NbashMs(); NbashBlockFence(fence); }
+            static float lx = 0, lz = 0; static bool have = false;
+            uint32_t ch = R32(me + 0x119B0); uint32_t court = CourtOf(me);
+            float px = RF(me + kPos), py = RF(me + kPos + 4), pz = RF(me + kPos + 8), cx = px, cy = py, cz = pz;
+            if (!fence.empty() && Guest(ch) && Convert(ctx, base, court, true, cx, cy, cz))
+            {
+                if (!have || std::hypot(cx - lx, cz - lz) > 3.0f) { lx = cx; lz = cz; have = true; }    // first look, or a jump (new world)
+                const float r = 0.35f; float nx = cx, nz = cz; bool moved = false;
+                for (int pass = 0; pass < 2; pass++)
+                    for (auto& fr : fence)
+                    {
+                        float ax = fr[0], az = fr[1], bx = fr[2], bz = fr[3], ex = bx - ax, ez = bz - az, len2 = ex * ex + ez * ez; if (len2 < 1e-4f) continue;
+                        float len = std::sqrt(len2), qx = -ez / len, qz = ex / len;                        // the run's normal
+                        float sPrev = (lx - ax) * qx + (lz - az) * qz, sNow = (nx - ax) * qx + (nz - az) * qz;
+                        float t = ((nx - ax) * ex + (nz - az) * ez) / len2, tc = std::clamp(t, 0.0f, 1.0f);
+                        float kx = ax + ex * tc, kz = az + ez * tc, d = std::hypot(nx - kx, nz - kz);
+                        bool crossed = false;
+                        if ((sPrev > 0) != (sNow > 0) && std::fabs(sPrev - sNow) > 1e-5f)
+                        {   // where the step met the run's line - inside the run?
+                            float f2 = sPrev / (sPrev - sNow), ix = lx + (nx - lx) * f2, iz = lz + (nz - lz) * f2;
+                            float ti = ((ix - ax) * ex + (iz - az) * ez) / len2; crossed = ti >= 0.0f && ti <= 1.0f;
+                        }
+                        if (!crossed && d >= r) continue;
+                        // (tested 6 Dec: putting him back to exactly 0.35 m caught him again every frame, and writing his position every frame
+                        //  froze him at the wire - so he goes back to 0.40 m and is left alone until he presses into the fence again)
+                        float side = sPrev >= 0 ? 1.0f : -1.0f; const float back = r + 0.05f;
+                        if (t > 0.0f && t < 1.0f) { float along = (nx - ax) * (ex / len) + (nz - az) * (ez / len); nx = ax + ex / len * along + qx * side * back; nz = az + ez / len * along + qz * side * back; }
+                        else { float ox = nx - kx, oz = nz - kz, ol = std::hypot(ox, oz); if (ol < 1e-4f) { ox = qx * side; oz = qz * side; ol = 1; } nx = kx + ox / ol * back; nz = kz + oz / ol * back; }   // round the end post
+                        moved = true;
+                    }
+                if (moved)
+                {
+                    float wx = nx, wy = 0, wz = nz;
+                    if (Convert(ctx, base, court, false, wx, wy, wz))
+                    {
+                        auto put = [&](uint32_t o) { if (!Guest(o)) return; uint32_t ux2, uz2; memcpy(&ux2, &wx, 4); memcpy(&uz2, &wz, 4); W32(o, ux2); W32(o + 8, uz2); };
+                        for (uint32_t k : { 0xA0u, 0xB0u, 0x1200u, 0x12C0u, 0x1E50u, 0x1E80u }) put(ch + k);
+                        put(R32(ch + 0x18) + 0x130); put(R32(ch + 0x348) + 0x2C0); put(R32(ch + 0x354) + 0x2C0); put(R32(ch + 0x38C) + 0x70);
+                        for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
+                        for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(me + k);
+                        static int n = 0; if (n++ < 20) Log("[roam] fence: kept you at %.2f %.2f (stepped to %.2f %.2f)\n", nx, nz, cx, cz);
+                    }
+                    else { nx = cx; nz = cz; }
+                }
+                lx = nx; lz = nz;
+            }
+            else have = false;
         }
         if (NbashRoamActive())
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the

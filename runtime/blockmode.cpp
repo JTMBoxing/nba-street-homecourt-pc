@@ -254,6 +254,7 @@ static std::atomic<bool> s_roamOn{false}, s_roamPending{false}, s_wantMatch{fals
 static std::atomic<uint64_t> s_hubCallAt{0};
 static std::string s_roamQueued; static std::mutex s_roamMx;
 bool NbashRoamActive() { return s_roamOn.load(); }
+bool NbashStoryMatchActive() { return g_storySession.load() && s_inMatch.load() && !s_roamOn.load(); }   // a real story match is being played
 static std::string s_lastCall;   // the last call the pump made
 static void RoamQueue(const std::string& path) { std::lock_guard lk(s_roamMx); s_roamQueued = path; }
 // 5 Dec 2026, walk-up recruiting. When the story asks for two recruits, the hub's recruit list (player ids, in the menu's order) is
@@ -490,8 +491,46 @@ static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
         }
     }
 }
+// 6 Dec 2026 (user: his head must aim where he walks/runs): the head and spine turn of every character comes from the game's attitude
+// data (EA::Ant PaAttitudeData: HeadPitchMult, HeadYawMult, SpinePitchMult, SpineYawMult, ...), which makes him glance at random targets
+// and the ball. In free roam the two yaw factors are set to 0, so his head stays straight over his body - the way he walks or runs
+// (the body already turns into the walk); nodding and blinking are left alone. Every record is found by its fixed start (0.5 0.5 0.25
+// 0.25 0.5 0 0 0 0 30), once a few seconds into each free-roam world, and the old values go back when free roam ends (matches keep
+// the game's own head tracking - looking at the ball and the hoop).
+static void RoamHeadForward(uint8_t* base, bool roam)
+{
+    static std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> saved;   // record, (head yaw, spine yaw) as found
+    static int worldDone = -1; static uint64_t worldAt = 0; static int worldSeen = -1;
+    if (!roam)
+    {
+        if (!saved.empty()) { for (auto& r : saved) if (R32(r.first + 4) == 0 && R32(r.first + 12) == 0) { W32(r.first + 4, r.second.first); W32(r.first + 12, r.second.second); }
+            Log("[roam] head: %zu attitude records back to the game's head tracking\n", saved.size()); saved.clear(); }
+        worldDone = -1; return;
+    }
+    int w = g_roamWorld.load();
+    if (w != worldSeen) { worldSeen = w; worldAt = NbashMs(); }
+    if (worldDone == w || NbashMs() - worldAt < 3000) return;
+    worldDone = w;
+    static const uint32_t kStart[10] = { 0x3F000000, 0x3F000000, 0x3E800000, 0x3E800000, 0x3F000000, 0, 0, 0, 0, 0x41F00000 };
+    uint32_t be[10]; for (int k = 0; k < 10; k++) be[k] = __builtin_bswap32(kStart[k]);
+    int n = 0;
+    for (uint64_t a = 0x40000000; a < 0xC0000000; )
+    {
+        MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+        uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+        if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY)))
+            for (uint64_t p = (std::max(rb, a) + 3) & ~3ull; p + 40 <= re; p += 4)
+                if (*(uint32_t*)(base + p) == be[0] && !memcmp(base + p, be, 40))
+                {
+                    uint32_t r = (uint32_t)p; saved.push_back({ r, { R32(r + 4), R32(r + 12) } }); W32(r + 4, 0); W32(r + 12, 0); n++;
+                }
+        a = re;
+    }
+    Log("[roam] head: %d attitude records - head and spine turn off, he looks where he goes\n", n);
+}
 void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
+    RoamHeadForward(base, s_roamOn.load());
     if (s_signPlaceholders.exchange(false))
     {   // the recruit court's two team mates (see NbashRecruitAlone)
         uint32_t g = R32(0x82721850); uint32_t c = g ? R32(R32(g + 28) + 28) : 0; std::vector<uint32_t> ids; { std::lock_guard lk(s_recMx); ids = s_placeholders; }
@@ -692,6 +731,27 @@ void NbashMemGrep(uint8_t* base)
             a = re;
         }
         Log("[sigscan] %s: %d tables, %d with it set\n", want + 4, tables, found); return;
+    }
+    if (!strncmp(want, "hex:", 4))
+    {   // research (6 Dec 2026): "hex:W1 W2 ..." - every aligned run of these big-endian words, with the 48 words from it (data tables)
+        uint32_t w[16]; int nw = 0; char* q = want + 4;
+        while (nw < 16) { char* e2; unsigned long v = strtoul(q, &e2, 16); if (e2 == q) break; w[nw++] = __builtin_bswap32((uint32_t)v); q = e2; }
+        int hits2 = 0;
+        for (uint64_t a = 0x40000000; a < 0xC0000000 && nw && hits2 < 40; )
+        {
+            MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+            uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+            if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                for (uint64_t p2 = (std::max(rb, a) + 3) & ~3ull; p2 + 4 * nw <= re && hits2 < 40; p2 += 4)
+                    if (*(uint32_t*)(base + p2) == w[0] && !memcmp(base + p2, w, 4 * nw))
+                    {
+                        hits2++; char line[700]; int ln = snprintf(line, sizeof line, "[memgrep] hex at %08llX:", (unsigned long long)p2);
+                        for (int k = 0; k < 48 && p2 + 4 * k + 4 <= re; k++) ln += snprintf(line + ln, sizeof line - ln, " %08X", R32((uint32_t)(p2 + 4 * k)));
+                        Log("%s\n", line);
+                    }
+            a = re;
+        }
+        Log("[memgrep] hex: %d runs\n", hits2); return;
     }
     if (!strncmp(want, "0x", 2))
     {   // "0xADDR": every aligned big-endian word holding that value (who points at this object), with the 16 words before it
