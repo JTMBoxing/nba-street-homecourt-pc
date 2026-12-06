@@ -13,7 +13,11 @@ MARGIN = 1.0
 SEATNEAR = 2.0
 # per court, seats taken out on one side (world x below this): tested 5 Dec on the hometown playground - with the seats west of the
 # match court in, the game sat crowd members in the air on the courts; with them out, nobody
-SEATS_WEST_OF = {}   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
+SEATS_WEST_OF = {}
+# (6 Dec 2026, user: people back on the court - to him the court is the whole fenced playground): every crowd spot INSIDE the fence
+# goes (world x0, x1, z0, z1 of the fence, measured for free roam - fence_<court>.txt is the same line in court frame); outside it
+# (the lot, the sidewalks, the street, the far blocks) everyone stays
+ENCLOSURE = { 'hometown_playground': (-8.9, 16.1, -26.9, 32.5) }   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
 def courts(cd):
     pts = [struct.unpack('>3f', cd[i:i+12]) for i in range(0, len(cd) - 11, 32)]; out = []
     for i in range(len(pts) - 3):
@@ -34,6 +38,9 @@ for court in sys.argv[3:]:
         if struct.unpack('>I', d[i*56:i*56+4])[0] == 3 and near:
             # kind 3 = a seat. Tested 5 Dec: with the seats in, the game sat crowd members on the court next to you (in the air);
             # with every seat taken out they are gone - so all seats go (the bleachers are empty)
+            d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1; continue
+        enc = ENCLOSURE.get(court)
+        if enc and enc[0] < x < enc[1] and enc[2] < z < enc[3]:
             d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1; continue
         if any(r[0] - MARGIN < x < r[1] + MARGIN and r[2] - MARGIN < z < r[3] + MARGIN for r in rects):
             d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1
