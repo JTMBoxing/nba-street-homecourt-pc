@@ -302,6 +302,20 @@ bool NbashRecruitRoam() { return s_recruitRoam.load(); }
 // NBASH_RECRUIT_MATES=0: the old way (alone, walked by hand).
 static std::vector<uint32_t> s_placeholders; static std::atomic<bool> s_signPlaceholders{false}, s_teamMates{false};
 bool NbashRecruitAlone() { return s_recruitRoam.load() && !s_teamMates.load(); }
+// 6 Dec 2026 (user: the left stick must walk him smoothly in ANY direction; he kept facing the ball, strafing and backpedalling): the
+// game's own off-ball driver keeps every controlled player facing the play (traced: heading stuck, back-pedal / defensive slide when
+// walking away from it), and no signal turned that off. So in free roam you are always walked by hand, like on the recruit court: the
+// game sees a centred stick (its driver idles), and drivecam.cpp moves you, turns you smoothly into the stick direction and asks for the
+// walk / run cycle. NBASH_ROAM_HANDWALK=0 gives the game's own movement back.
+bool NbashRoamHandWalk()
+{
+    // (6 Dec, later: once his "basket" is kept ahead of him - drivecam.cpp AimPut - the game's own walk / run turns him properly in
+    //  every direction, with its real animations, so the hand walk is only for the recruit court now; NBASH_ROAM_HANDWALK=1 forces it)
+    static const bool on = getenv("NBASH_ROAM_HANDWALK") && *getenv("NBASH_ROAM_HANDWALK") == '1';
+    static bool fileOff = false; static uint64_t chk = 0;   // (test: a file "nbash_nohandwalk" = the game's own movement)
+    if (NbashMs() - chk > 1000) { chk = NbashMs(); fileOff = GetFileAttributesA("nbash_nohandwalk") != INVALID_FILE_ATTRIBUTES; }
+    return s_roamOn.load() && ((on && !fileOff) || NbashRecruitAlone());
+}
 static std::vector<uint32_t> s_candidates;   // the recruit list as it was when the recruit court was asked for
 std::vector<uint32_t> NbashRecruitCandidates() { std::lock_guard lk(s_recMx); return s_candidates; }
 extern "C" PPC_FUNC(__imp__sub_8215EC10);

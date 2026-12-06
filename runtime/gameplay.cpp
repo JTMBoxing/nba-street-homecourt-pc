@@ -115,7 +115,19 @@ PPC_FUNC(sub_823E5DC8)
             if (seen.insert(h).second) Log("[pincall] %s looked up from %08X <- %08X %08X %08X %08X %08X %08X | r5 %08X r6 %08X r7 %08X f1 %.3f t=%llu\n", key == kl ? "BallPinLeft" : "BallPinRight", lr, chain[0], chain[1], chain[2], chain[3], chain[4], chain[5], ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.f1.f64, (unsigned long long)NbashMs());
         }
     }
+    uint32_t keyIn = ctx.r4.u32;
     __imp__sub_823E5DC8(ctx, base);
+    {   // research (6 Dec 2026): who looks up SigDRV_DesiredFacingAngle / SigDRV_Steer (the code that turns a controlled player) -
+        // each caller once
+        static uint32_t kd = 0, ks = 0; static std::set<uint32_t> seen2;
+        if (!kd) { std::lock_guard lk(g_lock); auto a = g_allKeys.find("SigDRV_DesiredFacingAngle"), b = g_allKeys.find("SigDRV_Steer"); if (a != g_allKeys.end()) kd = a->second; if (b != g_allKeys.end()) ks = b->second; }
+        if (kd && (keyIn == kd || keyIn == ks) && seen2.size() < 30 && seen2.insert(lr ^ (keyIn == kd ? 0 : 1)).second)
+        {
+            uint32_t chain[5] = {}; uint32_t fp = ctx.r1.u32;
+            for (int i = 0; i < 5 && fp >= 0x40000000 && fp < 0xC0000000; i++) { uint32_t up = GR32(fp); if (up < 0x40000000 || up >= 0xC0000000) break; chain[i] = GR32(up - 8); fp = up; }
+            Log("[facing] %s looked up from %08X <- %08X %08X %08X %08X (table %08X)\n", keyIn == kd ? "DesiredFacingAngle" : "Steer", lr, chain[0], chain[1], chain[2], chain[3], table);
+        }
+    }
     if (lr == 0x823E85F0) g_lastPadRules = NbashMs();
     if (lr == 0x823E85F0)
     {

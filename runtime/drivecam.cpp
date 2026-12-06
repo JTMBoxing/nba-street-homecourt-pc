@@ -656,7 +656,10 @@ PPC_FUNC(sub_820F6F48)
                     if (Guest(ch) && (isCreated || (!createdHere && b > 0 && (int)cid == b)))   // (900-999: the created ballers)
                     {
                         roamUser = ctx.r6.u32; g_user = ctx.r6.u32; g_userSeen = NbashMs();
-                        if (ctx.r4.u32 == 2 && ctx.r5.u32 != 32) { static int n = 0; if (n++ < 10) Log("[roam] you (%08X): class %u -> 32 (you control him)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
+                        // (test 6 Dec: a file "nbash_userclass31" = you get the bystanders' class 31 instead - no controller driver turning you
+                        //  toward the play; you are walked by hand anyway)
+                        static const uint32_t myCls = GetFileAttributesA("nbash_userclass31") != INVALID_FILE_ATTRIBUTES ? 31u : 32u;
+                        if (ctx.r4.u32 == 2 && ctx.r5.u32 != myCls) { static int n = 0; if (n++ < 10) Log("[roam] you (%08X): class %u -> %u (you control him)\n", ctx.r6.u32, ctx.r5.u32, myCls); ctx.r5.u64 = myCls; }
                         if (ctx.r4.u32 == 7 && ctx.r5.u32 != 118) ctx.r5.u64 = 118;      // no ball carrier / inbound gameplay for you either
                         {   // (5 Dec, user: the created baller must not lock onto anything or anyone, balls included) - everywhere in free roam
                             // his offense / defense / marking layers get the null behaviours (66 / 88 / 112): nothing steers him to a spot, a
@@ -1384,6 +1387,21 @@ PPC_FUNC(sub_82102000)
 // ---------------------------------------------------------------- no full-court press
 // The Block: the extra arguments of the first walk order each person got (f3 / f4 = the game's speed values, r5..r7), reused below
 static double g_npcF3[5], g_npcF4[5]; static uint32_t g_npcR3[5], g_npcR5[5], g_npcR6[5], g_npcR7[5]; static bool g_npcOrderHave[5];
+// 6 Dec 2026 (user: the left stick must turn him to any direction): the game puts the real basket back into pl+0x111D0 every frame
+// (traced), so free roam's "basket ahead of you" is also written right inside the two functions that read it for turning him:
+// sub_820EB388(?, player) (basket - position, the facing-up vector) and sub_820FBE68(?, player). Written just before they run.
+std::atomic<uint32_t> g_aimPl{0}; std::atomic<float> g_aimX{0}, g_aimZ{0}; std::atomic<bool> g_aimOn{false};
+static void AimPut(uint32_t p)
+{
+    if (!g_aimOn.load() || !NbashRoamActive() || p != g_aimPl.load() || !Guest(p)) return;
+    float x = g_aimX.load(), y = 3.05f, z = g_aimZ.load(); uint32_t a, b, c; memcpy(&a, &x, 4); memcpy(&b, &y, 4); memcpy(&c, &z, 4);
+    W32(p + 0x111D0, a); W32(p + 0x111D4, b); W32(p + 0x111D8, c);
+    static int n = 0; if (n < 3) { n++; Log("[walk] basket ahead written inside the facing code for %08X\n", p); }
+}
+extern "C" PPC_FUNC(__imp__sub_820EB388);
+PPC_FUNC(sub_820EB388) { AimPut(ctx.r4.u32); __imp__sub_820EB388(ctx, base); }
+extern "C" PPC_FUNC(__imp__sub_820FBE68);
+PPC_FUNC(sub_820FBE68) { AimPut(ctx.r4.u32); __imp__sub_820FBE68(ctx, base); }
 // sub_820EDBE8(player, player, f1 = x, f2 = z, ..): "walk / run to this spot" used by every cMoveTo* class
 extern "C" PPC_FUNC(__imp__sub_820EDBE8);
 PPC_FUNC(sub_820EDBE8)
@@ -1534,12 +1552,85 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 // (by the stick, not by moving: the standing idle holds a player in place, so it is let go the moment you push the stick)
                 extern std::atomic<uint64_t> g_lastStickAt;
                 bool still = NbashMs() - g_lastStickAt.load() > 500;
-                NbashTableSignal(myTbl, "SigSIM_CreateBaller_Idle", still ? 1.0f : 0.0f);
+                {   // (test 6 Dec: a file "nbash_nocab" = never the create-a-baller idle for you - that screen's idle turns the model to
+                    //  face the camera; suspected of keeping him turned toward the camera)
+                    static bool noCab = false; static uint64_t chk = 0;
+                    if (NbashMs() - chk > 1000) { chk = NbashMs(); noCab = GetFileAttributesA("nbash_nocab") != INVALID_FILE_ATTRIBUTES; }
+                    NbashTableSignal(myTbl, "SigSIM_CreateBaller_Idle", still && !noCab ? 1.0f : 0.0f);
+                    if (noCab) { NbashTableSignal(myTbl, "SigSIM_Idle", still ? 1.0f : 0.0f); NbashTableSignal(myTbl, "SigSIM_Relaxed", 1.0f); }
+                }
                 NbashTableSignal(myTbl, "SigSIM_CarryBall", 0.0f); NbashTableSignal(myTbl, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(myTbl, "SigSIM_PracticeMode", 0.0f);
                 {   // recruit court (walked by hand, the game holds him as the inbounder): the walk / run cycle is asked for with the same
                     // signals the game sets when it walks him itself after recruiting (SigPAD_Locomotion, SigPAD_Walk, stick magnitude, speed)
                     bool NbashRecruitAlone(); extern std::atomic<int> g_stickX, g_stickY, g_stickRT;
-                    if (NbashRecruitAlone())
+                    if (true)
+                    {   // 6 Dec 2026 (user: the left stick only walks him straight back and forth, he keeps facing the ball - he must turn
+                        // smoothly to any direction he is pushed). Traced (nbash_walktrace): the game moved him the right way but kept his
+                        // heading fixed (180 the whole time) - he strafed and backpedalled facing the ball. Now his heading (+0x74, degrees,
+                        // same convention as the walk code: atan2(-dx, -dz)) turns toward the camera-relative stick direction at up to
+                        // 720 deg/s (eased), and is held every frame so nothing turns him back toward the ball; the stick is reported to the
+                        // animation as straight ahead, so he walks / runs forward instead of side-stepping or backpedalling.
+                        bool NbashBlockCamDir(float&, float&);
+                        static float hdg = NAN; static uint64_t lastT = 0; uint64_t t = NbashMs(); float dt = lastT ? std::min(0.1f, (t - lastT) / 1000.0f) : 0.0f; lastT = t;
+                        float sx = g_stickX.load() / 32767.0f, sy = g_stickY.load() / 32767.0f, mag = std::min(1.0f, std::hypot(sx, sy)), fx, fz;
+                        uint32_t ch = R32(me + 0x119B0);
+                        if (Guest(ch))
+                        {
+                            float cur = RF(ch + 0x74); if (std::isnan(hdg)) hdg = std::isfinite(cur) && std::fabs(cur) < 1000.0f ? cur : 0.0f;
+                            bool moving = mag > 0.25f;
+                            if (moving && NbashBlockCamDir(fx, fz))
+                            {
+                                float wx = fx * sy + (-fz) * sx, wz = fz * sy + fx * sx;
+                                float want = std::atan2(-wx, -wz) * 57.29578f;
+                                float d = want - hdg; while (d > 180.0f) d -= 360.0f; while (d < -180.0f) d += 360.0f;
+                                float step = std::clamp(d * std::min(1.0f, 12.0f * dt), -720.0f * dt, 720.0f * dt);
+                                hdg += step; while (hdg < 0) hdg += 360.0f; while (hdg >= 360.0f) hdg -= 360.0f;
+                            }
+                            {   // test: a file "nbash_sethdg" holding degrees sets the heading (he stands that way until he walks)
+                                static uint64_t chk2 = 0; if (NbashMs() - chk2 > 500) { chk2 = NbashMs(); if (FILE* f = fopen("nbash_sethdg", "r")) { float v = 0; if (fscanf(f, "%f", &v) == 1) hdg = v; fclose(f); DeleteFileA("nbash_sethdg"); Log("[walk] heading set to %.0f\n", hdg); } }
+                            }
+                            uint32_t u0; memcpy(&u0, &hdg, 4); W32(ch + 0x74, u0);
+                            {   // (6 Dec, traced) the body really faces along the gameplay facing vector pl+0x11160 / +0x11168 (x, z; copied to
+                                // character +0x12E0 / +0x12E8, and the player's matrix row 0 follows it) - +0x74 alone did not turn him. The
+                                // vector is written every frame from the smoothed heading, so he faces where he walks and nothing turns him away.
+                                // (tested 6 Dec: writing that vector or +0x74 changed nothing - the game rebuilds them. What really turns him is
+                                //  the basket he attacks, pl+0x111D0 (x, y, z world): a controlled player always faces up his basket (standing he
+                                //  faced it whichever way the camera looked; walking away from it he back-pedalled). Poking it turned him. So in
+                                //  free roam "his basket" is kept 60 m ahead of him in the direction he should face - he faces where he walks.)
+                                static const bool aim = !(getenv("NBASH_ROAM_FACEAIM") && *getenv("NBASH_ROAM_FACEAIM") == '0');
+                                {   // trace: what the game left in his basket target since our last write (every 2 s while walktrace is on)
+                                    static float lastX = 0; static uint64_t lt = 0; float gx = RF(me + 0x111D0), gz = RF(me + 0x111D8);
+                                    if (GetFileAttributesA("nbash_walktrace") != INVALID_FILE_ATTRIBUTES && NbashMs() - lt > 300) { lt = NbashMs(); Log("[walk] basket target found %.2f %.2f (we wrote x %.2f)\n", gx, gz, lastX); }
+                                    lastX = RF(me + kPos) - std::sin(hdg / 57.29578f) * 60.0f;
+                                }
+                                if (aim)
+                                {
+                                    extern std::atomic<uint32_t> g_aimPl; extern std::atomic<float> g_aimX, g_aimZ; extern std::atomic<bool> g_aimOn;
+                                    { float r0 = hdg / 57.29578f; float px0 = RF(me + kPos), pz0 = RF(me + kPos + 8); g_aimX = px0 - std::sin(r0) * 60.0f; g_aimZ = pz0 - std::cos(r0) * 60.0f; g_aimPl = me; g_aimOn = true; }
+                                    float r = hdg / 57.29578f, vx = -std::sin(r), vz = -std::cos(r);
+                                    float px = RF(me + kPos), py = RF(me + kPos + 4), pz = RF(me + kPos + 8);   // world
+                                    float tx = px + vx * 60.0f, ty = 3.05f, tz = pz + vz * 60.0f; uint32_t a, b, c2; memcpy(&a, &tx, 4); memcpy(&b, &ty, 4); memcpy(&c2, &tz, 4);
+                                    W32(me + 0x111D0, a); W32(me + 0x111D4, b); W32(me + 0x111D8, c2);
+                                    // (tested 6 Dec: also moving the other copy +0x11000 or the defended basket +0x111B0 broke the walking turn)
+                                }
+                            }
+                            {   // test: a file "nbash_dfa" holding a number k: SigDRV_DesiredFacingAngle is written every frame from the heading
+                                // (k=1: radians of the heading, 2: minus it, 3: heading - 90, 4: 90 - heading, 5: +180), 0 = leave it to the game
+                                static int k = 0; static uint64_t chk = 0;
+                                if (NbashMs() - chk > 1000) { chk = NbashMs(); if (FILE* f = fopen("nbash_dfa", "r")) { if (fscanf(f, "%d", &k) != 1) k = 0; fclose(f); DeleteFileA("nbash_dfa"); Log("[walk] facing test %d\n", k); } }
+                                float r = hdg / 57.29578f, v = NAN;
+                                if (k == 1) v = r; else if (k == 2) v = -r; else if (k == 3) v = r - 1.5708f; else if (k == 4) v = 1.5708f - r; else if (k == 5) v = r + 3.14159f; else if (k == 6) v = 3.14159f - r;
+                                if (k && !std::isnan(v)) { while (v > 3.14159f) v -= 6.28318f; while (v < -3.14159f) v += 6.28318f; NbashTableSignal(myTbl, "SigDRV_DesiredFacingAngle", v); }
+                            }
+                            if (moving)
+                            {
+                                NbashTableSignal(myTbl, "SigPAD_Lstick_Forward", 1.0f); NbashTableSignal(myTbl, "SigPAD_Lstick_FrontLeft", 0.0f);
+                                NbashTableSignal(myTbl, "SigPAD_Lstick_FrontRight", 0.0f); NbashTableSignal(myTbl, "SigPAD_Lstick_Back", 0.0f);
+                            }
+                        }
+                    }
+                    bool NbashRoamHandWalk();
+                    if (NbashRoamHandWalk())
                     {
                         float sx = g_stickX.load() / 32767.0f, sy = g_stickY.load() / 32767.0f, mag = std::min(1.0f, std::hypot(sx, sy)); bool moving = mag > 0.25f, run = moving && g_stickRT.load() > 100;
                         NbashTableSignal(myTbl, "SigPAD_Locomotion", moving ? 1.0f : 0.0f);
@@ -1609,11 +1700,12 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             static uint64_t lastT = 0; uint64_t t = NbashMs(); float dt = lastT ? std::min(0.1f, (t - lastT) / 1000.0f) : 0.0f; lastT = t;
             float sx = g_stickX.load() / 32767.0f, sy = g_stickY.load() / 32767.0f, mag = std::hypot(sx, sy), fx, fz;
             uint32_t ch = R32(me + 0x119B0);
-            bool NbashRecruitAlone();
-            if (NbashRecruitAlone() && mag > 0.25f && Guest(ch) && NbashBlockCamDir(fx, fz))
+            bool NbashRoamHandWalk();
+            if (NbashRoamHandWalk() && mag > 0.25f && Guest(ch) && NbashBlockCamDir(fx, fz))
             {
                 float rx = -fz, rz = fx;      // right of the camera (same convention as the screen projection)
-                float dx = (fx * sy + rx * sx) / mag, dz = (fz * sy + rz * sx) / mag, sp = g_stickRT.load() > 100 ? 5.0f : 2.2f;
+                // (6 Dec: everywhere in free roam now; a light push walks slower, RT runs)
+                float dx = (fx * sy + rx * sx) / mag, dz = (fz * sy + rz * sx) / mag, sp = g_stickRT.load() > 100 ? 5.0f : 2.2f * std::clamp((mag - 0.25f) / 0.6f + 0.35f, 0.35f, 1.0f);
                 uint32_t court = CourtOf(me);
                 float px = RF(me + kPos), py = RF(me + kPos + 4), pz = RF(me + kPos + 8), cx = px, cy = py, cz = pz;
                 if (Convert(ctx, base, court, true, cx, cy, cz))
@@ -1627,7 +1719,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                         put(R32(ch + 0x18) + 0x130); put(R32(ch + 0x348) + 0x2C0); put(R32(ch + 0x354) + 0x2C0); put(R32(ch + 0x38C) + 0x70);
                         for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
                         for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(me + k);
-                        float deg = std::atan2(-dx, -dz) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u2; memcpy(&u2, &deg, 4); W32(ch + 0x74, u2);   // (+0x74 points the other way: he faces where he walks)
+                        // (his heading is turned smoothly toward this direction in the signal block - NbashBlockWalkPeople)
                     }
                 }
             }
@@ -1686,6 +1778,30 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 lx = nx; lz = nz;
             }
             else have = false;
+        }
+        if (NbashRoamActive())
+        {   // research (6 Dec 2026, user: he only walks straight back and forth, locks onto the ball): with a file "nbash_walktrace" in the
+            // game folder, every 150 ms: where the stick asks to go (camera-relative, court frame), which way he really moved, his
+            // heading (+0x74, degrees) and the game's desired facing signal
+            static bool on = false; static uint64_t chk = 0, last = 0; static float px = 0, pz = 0;
+            if (NbashMs() - chk > 1000) { chk = NbashMs(); on = GetFileAttributesA("nbash_walktrace") != INVALID_FILE_ATTRIBUTES; }
+            if (on && NbashMs() - last > 150)
+            {
+                last = NbashMs(); bool NbashBlockCamDir(float&, float&); extern std::atomic<int> g_stickX, g_stickY;
+                float fx = 0, fz = 0; NbashBlockCamDir(fx, fz); float sx = g_stickX.load() / 32767.0f, sy = g_stickY.load() / 32767.0f;
+                float wx = fx * sy + (-fz) * sx, wz = fz * sy + fx * sx;
+                float cx = RF(me + kPos), cy = RF(me + kPos + 4), cz = RF(me + kPos + 8); Convert(ctx, base, CourtOf(me), true, cx, cy, cz);
+                uint32_t ch = R32(me + 0x119B0); float hd = Guest(ch) ? RF(ch + 0x74) : 0;
+                uint32_t NbashLatestPadTable(); float NbashTableSignal(uint32_t, const char*, float);
+                uint32_t car = g_carrier.load(); float bx = 0, by = 0, bz = 0; bool hb = Guest(car) && CourtPos(ctx, base, car, bx, by, bz);
+                uint32_t tb = NbashLatestPadTable(); float dfa = Guest(tb) ? NbashTableSignal(tb, "SigDRV_DesiredFacingAngle", NAN) : NAN;
+                Log("[walk] vec pl+11160 %.2f %.2f ch+12E0 %.2f %.2f | mtx pl+11170 %.2f %.2f %.2f | ch+12C8? %.2f %.2f\n", RF(me + 0x11160), RF(me + 0x11168), Guest(ch) ? RF(ch + 0x12E0) : 0, Guest(ch) ? RF(ch + 0x12E8) : 0,
+                    RF(me + 0x11170), RF(me + 0x11174), RF(me + 0x11178), Guest(ch) ? RF(ch + 0x1290) : 0, Guest(ch) ? RF(ch + 0x1298) : 0);
+                Log("[walk] stick %.2f %.2f -> want %.0f deg | moved %.2f m to %.0f deg | heading %.0f | DFA %.3f rad = %.0f deg | ball dir %.0f deg (atan2(-dx,-dz)) %.0f (atan2(dx,dz))\n", sx, sy, std::atan2(-wx, -wz) * 57.3f,
+                    std::hypot(cx - px, cz - pz), std::atan2(-(cx - px), -(cz - pz)) * 57.3f, hd, dfa, dfa * 57.3f,
+                    hb ? std::atan2(-(bx - cx), -(bz - cz)) * 57.3f : -999.0f, hb ? std::atan2(bx - cx, bz - cz) * 57.3f : -999.0f);
+                px = cx; pz = cz;
+            }
         }
         if (NbashRoamActive())
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
