@@ -23,6 +23,8 @@
 #include <propvarutil.h>
 #include <algorithm>
 #include <atomic>
+extern std::atomic<uint64_t> g_createPlayerAt;   // actiontrace.cpp: when the create-a-player screens started (0 = not on them)
+uint64_t NbashMs();
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -47,7 +49,7 @@ namespace
     std::atomic<float> g_level{0.55f};
     // 6 Dec 2026 (user: no music during the opening movie, none in free roam - only the neighbourhood, people talking, footsteps):
     // the player goes silent while a movie streams and while story free roam is on, and comes back when they end
-    bool Silenced() { return NbashRoamActive() || NbashMovieActive(); }
+    bool Silenced() { uint64_t c = g_createPlayerAt.load(); return NbashRoamActive() || NbashMovieActive() || (c && NbashMs() - c < 20ull * 60 * 1000); }
     float EffLevel() { static std::atomic<int> was{-1}; bool q = Silenced(); if (was.exchange(q ? 1 : 0) != (q ? 1 : 0)) Log("[music] %s\n", q ? "quiet (movie / free roam)" : "back on"); return q ? 0.0f : g_level.load(); }
     std::string g_title, g_artist, g_album;   // UTF-8, for the game's song popup
 

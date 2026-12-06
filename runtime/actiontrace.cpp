@@ -564,6 +564,18 @@ extern "C" PPC_FUNC(__imp__sub_822DFB10);
 PPC_FUNC(sub_822DFB10)
 {
     void BlockFlashCall(PPCContext&, uint8_t*); BlockFlashCall(ctx, base);   // The Block (blockmode.cpp)
+    {   // (6 Dec 2026, user: no music on the create-a-player screens - there is dialogue there) - the create-player screens call their
+        // own UI functions (subtitles "...SubtitleCP...", the morph knob, the photo); from the first of them until a match's HUD starts
+        // (or free roam, which is quiet anyway) the music player stays quiet. 20 minutes at most, in case the screens are left another way.
+        extern std::atomic<uint64_t> g_createPlayerAt;
+        if (ctx.r3.u32 >= 0x82000000 && ctx.r3.u32 < 0x83000000)
+        {
+            const char* nm = reinterpret_cast<const char*>(G2H(ctx.r3.u32));
+            if (strstr(nm, "SubtitleCP") || strstr(nm, "SetBlenderKnob") || strstr(nm, "PlayerPhotoTaken"))
+            { if (!g_createPlayerAt.exchange(NbashMs())) Log("[music] create-a-player screens: music quiet (%s)\n", nm); }
+            else if (strstr(nm, "gHudScreen.screen.InitGUI") && g_createPlayerAt.exchange(0)) Log("[music] create-a-player screens over\n");
+        }
+    }
     bool MusicIsOurTitle(const std::string&);
     if (ctx.r3.u32 == 0x82088910 && MusicReplacesGameMusic() && !MusicIsOurTitle(std::string(reinterpret_cast<const char*>(G2H(ctx.r7.u32))).substr(0, 63)))
     {
@@ -598,3 +610,4 @@ PPC_FUNC(sub_8214CD50)
     std::string title(reinterpret_cast<const char*>(G2H(rec)));
     MusicRequestTitle(title.substr(0, 63));
 }
+std::atomic<uint64_t> g_createPlayerAt{0};
