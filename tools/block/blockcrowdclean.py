@@ -30,6 +30,12 @@ def courts(cd):
             r = (min(xs), max(xs), min(zs), max(zs))
             if r not in out: out.append(r)
     return out
+def gone(d, i):
+    # (6 Dec 2026, seen in the game: a man sitting in the air on the court exactly over a removed standing spot - the game ignores the
+    # spot's height, so sinking it 60 m did not take the person away, it only made him sit on nothing). A removed spot now goes 2 km
+    # away (x and z), far past anything drawn.
+    x, z = struct.unpack('>f', d[i*56+8:i*56+12])[0], struct.unpack('>f', d[i*56+16:i*56+20])[0]
+    d[i*56+8:i*56+12] = struct.pack('>f', x + 2000.0); d[i*56+16:i*56+20] = struct.pack('>f', z + 2000.0)
 env, out = sys.argv[1], sys.argv[2]
 for court in sys.argv[3:]:
     fs = big_files(os.path.join(env, court, 'environment.big'), ['courtdata.bin', 'crowdlocator.bin'])
@@ -42,14 +48,14 @@ for court in sys.argv[3:]:
         if struct.unpack('>I', d[i*56:i*56+4])[0] == 3 and near:
             # kind 3 = a seat. Tested 5 Dec: with the seats in, the game sat crowd members on the court next to you (in the air);
             # with every seat taken out they are gone - so all seats go (the bleachers are empty)
-            d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1; continue
+            gone(d, i); n += 1; continue
         enc = ENCLOSURE.get(court)
         kind = struct.unpack('>I', d[i*56:i*56+4])[0]
         if kind == 3 and any(b[0] < x < b[1] and b[2] < z < b[3] for b in BLEACHERS.get(court, [])): continue   # a bleacher seat stays
         if enc and enc[0] < x < enc[1] and enc[2] < z < enc[3]:
-            d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1; continue
+            gone(d, i); n += 1; continue
         if any(r[0] - MARGIN < x < r[1] + MARGIN and r[2] - MARGIN < z < r[3] + MARGIN for r in rects):
-            d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1
+            gone(d, i); n += 1
     os.makedirs(os.path.join(out, court), exist_ok=True)
     open(os.path.join(out, court, 'crowdlocator.bin'), 'wb').write(bytes(d))
     print(court, len(rects), 'courts,', n, 'of', len(d) // 56, 'crowd spots taken off the courts')
