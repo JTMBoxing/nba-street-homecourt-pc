@@ -1102,6 +1102,7 @@ IMPORT(NtReadFile)
                     (unsigned long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() % 1000000);
         }
     }
+    { void NbashCrowdReadWatch(uint32_t, uint32_t); if (n >= 84 * 56 + 24) NbashCrowdReadWatch(buf, uint32_t(n)); }
     uint32_t st = (n == 0 && len) ? STATUS_END_OF_FILE : STATUS_SUCCESS;
     if (iosb) { W32(iosb, st); W32(iosb + 4, uint32_t(n)); }
     if (ARG(4).u32) Signal(HandleObject(ARG(4).u32), 1);

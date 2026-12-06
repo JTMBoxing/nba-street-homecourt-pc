@@ -542,9 +542,54 @@ static void RoamHeadForward(uint8_t* base, bool roam)
     }
     Log("[roam] head: %d attitude records - head and spine turn off, he looks where he goes\n", n);
 }
+// 6 Dec 2026 (user: people on the bleachers, never on the court - and the game sometimes lays the whole crowd out mirrored, so a seat
+// on the north bleacher can put its person in the air on the main court). Each crowd member is one object (vtable 820ADAA8, 0x878 bytes;
+// +848 how many people it draws, +860 one 28-byte entry per person: world x, y, z, ...) - found with a hardware watch on a seat's
+// position: sub_822215A8 builds the person's matrix from that entry every frame. In free roam the objects are found (every 4 s) and any
+// person standing or sitting where crowdzone_<court>.txt says nobody may be is moved 2 km away - nobody on the courts, every load.
+bool NbashBlockCrowdForbidden(float x, float z, bool* any);
+static void CrowdKeeper(uint8_t* base)
+{
+    static uint64_t last = 0; uint64_t t = NbashMs(); if (t - last < 4000) return; last = t;
+    bool any = false; NbashBlockCrowdForbidden(0, 0, &any); if (!any) return;
+    static int logged = 0; int seen = 0, moved = 0; std::string s_ckList;
+    for (uint64_t a = 0xA0000000; a < 0xC0000000; )
+    {
+        MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+        uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+        if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            for (uint64_t c = (std::max(rb, a) + 15) & ~15ull; c + 0x878 <= re; c += 16)
+            {
+                if (*(const uint32_t*)(base + c) != 0xA8DA0A82u) continue;           // 820ADAA8, big-endian in memory
+                const uint32_t o = (uint32_t)c; if (R32(o - 4) != 0x878) continue;   // the heap block's size word
+                uint32_t n = R32(o + 848); if (n == 0 || n > 40) continue;
+                for (uint32_t k = 0; k < n; k++)
+                {
+                    uint32_t e = o + 860 + 28 * k; float x, y, z; uint32_t w;
+                    w = R32(e); memcpy(&x, &w, 4); w = R32(e + 4); memcpy(&y, &w, 4); w = R32(e + 8); memcpy(&z, &w, 4);
+                    if (!(std::fabs(x) < 500 && std::fabs(z) < 500)) continue;
+                    seen++; if (s_ckList.size() < 2000) { char b[64]; snprintf(b, sizeof b, " (%.1f %.1f %.1f)", x, y, z); s_ckList += b; }
+                    if (y < -3.0f || !NbashBlockCrowdForbidden(x, z, nullptr)) continue;   // (already lowered)
+                    // a person put on a court by the game's front-to-back mirror goes back to the seat he was made for (z and his
+                    // facing mirrored back: tested 6 Dec, the entry's +16 is his heading in radians, mirroring z turns it to -h);
+                    // anyone else in a no-crowd place is lowered 6 m under the ground (moving him km away hid his whole stand)
+                    bool back = false;
+                    { bool dummy; float mz = -z; if (!NbashBlockCrowdForbidden(x, mz, &dummy) && std::fabs(mz) > 0.5f)
+                      { extern bool NbashBlockCrowdKept(float, float); back = NbashBlockCrowdKept(x, mz); } }
+                    if (back) { float nz = -z, h; w = R32(e + 16); memcpy(&h, &w, 4); h = -h; memcpy(&w, &nz, 4); W32(e + 8, w); memcpy(&w, &h, 4); W32(e + 16, w); }
+                    else { float ny = y - 6.0f; memcpy(&w, &ny, 4); W32(e + 4, w); }
+                    moved++;
+                    if (logged < 60) { logged++; Log("[crowdkeep] person at %.2f %.2f %.2f (object %08X) was on a court - %s\n", x, y, z, o, back ? "put back on his bleacher (mirrored)" : "lowered out of sight"); }
+                }
+            }
+        a = re;
+    }
+    static int lastSeen = -1; if (seen != lastSeen || moved) { lastSeen = seen; Log("[crowdkeep] %d crowd people, %d moved off the courts:%s\n", seen, moved, s_ckList.c_str()); }
+}
 void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
     RoamHeadForward(base, s_roamOn.load());
+    if (s_roamOn.load()) CrowdKeeper(base);
     if (s_signPlaceholders.exchange(false))
     {   // the recruit court's two team mates (see NbashRecruitAlone)
         uint32_t g = R32(0x82721850); uint32_t c = g ? R32(R32(g + 28) + 28) : 0; std::vector<uint32_t> ids; { std::lock_guard lk(s_recMx); ids = s_placeholders; }
@@ -669,7 +714,8 @@ void NbashMemGrep(uint8_t* base)
     char want[128] = {}; if (!fgets(want, sizeof want, f)) want[0] = 0; fclose(f); DeleteFileA("nbash_memgrep");
     size_t n = strlen(want); while (n && (want[n - 1] == '\n' || want[n - 1] == '\r')) want[--n] = 0;
     if (!n) return;
-    if (!strncmp(want, "near ", 5))
+    const bool nearSeat = !strncmp(want, "seat ", 5);   // "seat X Z": the same scan for SEATED people (y 0.2 - 2 m: on a bench)
+    if (!strncmp(want, "near ", 5) || nearSeat)
     {   // research: "near X Z" (world) - every 16-aligned object holding a world position (x at +o, z at +o+8, y ~0) within 2.5 m of
         // (X, Z) at one of the usual position offsets, with its first words (who stands there: a player, a crowd member ...)
         float qx = 0, qz = 0; sscanf(want + 5, "%f %f", &qx, &qz); int n = 0;
@@ -681,7 +727,7 @@ void NbashMemGrep(uint8_t* base)
                 for (uint64_t c = (std::max(rb, a) + 15) & ~15ull; c + 16 <= re && n < 60; c += 16)
                 {
                     float x, y, z; uint32_t w; w = R32((uint32_t)c); memcpy(&x, &w, 4); w = R32((uint32_t)c + 4); memcpy(&y, &w, 4); w = R32((uint32_t)c + 8); memcpy(&z, &w, 4);
-                    if (!(std::fabs(x - qx) < 2.5f && std::fabs(z - qz) < 2.5f && std::fabs(y) < 0.05f) || (x == 0 && z == 0)) continue;
+                    if (!(std::fabs(x - qx) < 2.5f && std::fabs(z - qz) < 2.5f && (nearSeat ? (y > 0.2f && y < 2.0f) : std::fabs(y) < 0.05f)) || (x == 0 && z == 0)) continue;
                     if (std::fabs(x - qx) + std::fabs(z - qz) < 0.001f) continue;
                     if (c >= 0x82000000 && c < 0x83000000) continue;   // (the program itself)
                     if (R32((uint32_t)c + 12) != 0x3F800000) continue;   // a matrix's translation row (x y z 1)

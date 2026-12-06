@@ -995,6 +995,38 @@ bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
     }
     out = g_fence; return !out.empty();
 }
+// 6 Dec 2026 (user: people on the bleachers, never on the court): game/mods/theblock/crowdzone_<court>.txt - "clear x0 x1 z0 z1" boxes
+// (world) where no crowd member may be, "keep x0 x1 z0 z1" boxes inside them where they may (the bleachers). blockmode.cpp moves a
+// crowd member found in a clear box (and in no keep box) out of sight, whatever way the game laid the crowd out that load.
+namespace { std::vector<std::array<float, 4>> g_czClear, g_czKeep; int g_czFor = -1; }
+bool NbashBlockCrowdForbidden(float x, float z, bool* any)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded();
+    if (g_czFor != S.court)
+    {
+        g_czFor = S.court; g_czClear.clear(); g_czKeep.clear();
+        std::string path = std::string("game/mods/theblock/crowdzone_") + CourtFolder(S.court) + ".txt";
+        if (FILE* f = fopen(path.c_str(), "r"))
+        {
+            char l[160], w[16]; float a, b, c, d;
+            while (fgets(l, sizeof l, f)) if (l[0] != '#' && sscanf(l, "%15s %f %f %f %f", w, &a, &b, &c, &d) == 5)
+                (std::string(w) == "keep" ? g_czKeep : g_czClear).push_back({ std::min(a, b), std::max(a, b), std::min(c, d), std::max(c, d) });
+            fclose(f);
+            Log("[crowdkeep] %s: %zu clear boxes, %zu keep boxes\n", path.c_str(), g_czClear.size(), g_czKeep.size());
+        }
+    }
+    if (any) *any = !g_czClear.empty();
+    auto in = [&](const std::array<float, 4>& r) { return x > r[0] && x < r[1] && z > r[2] && z < r[3]; };
+    for (auto& k : g_czKeep) if (in(k)) return false;
+    for (auto& c : g_czClear) if (in(c)) return true;
+    return false;
+}
+bool NbashBlockCrowdKept(float x, float z)
+{
+    std::lock_guard lk(g_mx);
+    for (auto& k : g_czKeep) if (x > k[0] && x < k[1] && z > k[2] && z < k[3]) return true;
+    return false;
+}
 int NbashBlockLaunchLeads(uint32_t* out, int max)
 {
     std::lock_guard lk(g_mx); EnsureLoaded();
