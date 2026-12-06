@@ -141,6 +141,7 @@ BLOCK_TRACE(sub_8224B0E8)
 // calls "_level0.gMainScreen.screen.HideAllOverlays" through the game's own Flash call (sub_822DFB10) once the court is up and
 // again every 2 s (the script may show it again).  Called from the camera frame (drivecam.cpp).
 extern "C" PPC_FUNC(__imp__sub_822DFB10);
+extern "C" PPC_FUNC(__imp__sub_821DB798);   // the gear manager's PreviewGear (stores research)
 void NbashBlockHideHelp(PPCContext& ctx, uint8_t* base)
 {
     static uint32_t path = 0; static uint64_t last = 0; static int n = 0;
@@ -480,6 +481,31 @@ static void FlashCall(PPCContext& ctx, uint8_t* base, const std::string& path, c
     Log("[roam] calling %s(%s)\n", path.c_str(), arg ? arg : "");
     __imp__sub_822DFB10(c, base);
 }
+static bool GuestOk(uint32_t a) { return a >= 0x40000000u && a < 0xC0000000u; }
+// stores (6 Dec 2026): sub_821DC080(manager, look, parts out, 18) turns a 68-byte look (17 create-a-player part hashes) into the model
+// parts a player is built from. Your player's look gets what you picked at the clothing store / barber (theblock.cpp
+// NbashBlockLookApply); g_storeBuild = this build was asked for by the stores.
+static bool g_storeBuild = false;
+bool NbashBlockLookApply(uint32_t* w, bool mine);
+bool NbashBlockTakeLookRebuild();
+extern "C" PPC_FUNC(__imp__sub_821DC080);
+PPC_FUNC(sub_821DC080)
+{
+    uint32_t look = ctx.r4.u32; uint32_t lw[17];
+    if (GuestOk(look)) { for (int i = 0; i < 17; i++) lw[i] = R32(look + 4 * i); if (NbashBlockLookApply(lw, g_storeBuild)) for (int i = 0; i < 17; i++) W32(look + 4 * i, lw[i]); }
+    __imp__sub_821DC080(ctx, base);
+}
+// the game's PreviewGear(manager, type, item) rebuilds the career's player (career +2000) from his look; type 2 changes nothing in the
+// look itself (0 = outfit, 1 = shoes), and the item alternates because PreviewGear skips a repeat of the same item
+static void StoreRebuild(PPCContext& ctx, uint8_t* base)
+{
+    uint32_t o = R32(0x8272189C); uint32_t st = o ? R32(o + 5200) : 0; uint32_t mgr = st ? R32(st + 60) : 0;
+    if (!GuestOk(mgr) || !GuestOk(R32(st + 28)) || !GuestOk(R32(R32(st + 28) + 2000))) { Log("[store] no player to dress (manager %08X)\n", mgr); return; }
+    static uint32_t flip = 0; flip ^= 1;
+    PPCContext c = ctx; c.r1.u64 = (ctx.r1.u32 - 2048) & ~15u; c.r3.u64 = mgr; c.r4.u64 = 2; c.r5.u64 = 0x7000 + flip;
+    g_storeBuild = true; __imp__sub_821DB798(c, base); g_storeBuild = false;
+}
+
 static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
 {
         {   // sign both with the game's own recruit function (what CmdPlayground.Recruit calls): sub_821E2528(career, player id, slot),
@@ -613,10 +639,27 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
             for (auto& x : calls) { unsigned ad = 0, vv = 0;
                 if (sscanf(x.c_str(), "w32 %x %x", &ad, &vv) == 2) { Log("[roam] w32 %08X = %X (was %X)\n", ad, vv, R32(ad)); W32(ad, vv); continue; }
                 if (sscanf(x.c_str(), "r32 %x", &ad) == 1) { Log("[roam] r32 %08X = %X\n", ad, R32(ad)); continue; }
+                {   // research (6 Dec 2026, stores): "gear <type> <item>" = the game's own PreviewGear (sub_821DB798) on the gear manager,
+                    // for the career's player (career +2000) - does the outfit change live in free roam?
+                    int gt = 0, gi = 0;
+                    if (sscanf(x.c_str(), "gear %d %d", &gt, &gi) == 2)
+                    {
+                        uint32_t o = R32(0x8272189C); uint32_t st = o ? R32(o + 5200) : 0; uint32_t mgr = st ? R32(st + 60) : 0;
+                        Log("[roam] gear test: state %08X manager %08X player %08X\n", st, mgr, st ? R32(R32(st + 28) + 2000) : 0);
+                        if (mgr)
+                        {
+                            PPCContext c = ctx; c.r1.u64 = (ctx.r1.u32 - 2048) & ~15u; c.r3.u64 = mgr; c.r4.u64 = uint32_t(gt); c.r5.u64 = uint32_t(gi);
+                            __imp__sub_821DB798(c, base);
+                            Log("[roam] PreviewGear(%d, %d) called\n", gt, gi);
+                        }
+                        continue;
+                    }
+                }
                 size_t b = x.find('|'); std::string pth = x.substr(0, b), arg = b == std::string::npos ? "" : x.substr(b + 1);
                 FlashCall(ctx, base, pth, b == std::string::npos ? nullptr : arg.c_str()); }
         } }
     }
+    if (NbashRoamActive() && NbashBlockTakeLookRebuild()) StoreRebuild(ctx, base);   // stores: try-on / wear / your look at the start of free roam
     {   // after Team Details: the hub's message comes up a few seconds later - A every 2.5 s until the hub lists its challenges
         static uint64_t nextAt = 0; static int tries = 0;
         if (s_recPhase.load() == 7)
@@ -848,3 +891,4 @@ void NbashMemGrep(uint8_t* base)
     }
     Log("[memgrep] '%s': %d hits\n", want, hits);
 }
+

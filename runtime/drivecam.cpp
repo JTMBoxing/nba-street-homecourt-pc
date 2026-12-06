@@ -1851,6 +1851,23 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             if (!off && Guest(ch) && Convert(ctx, base, court, true, cx, cy, cz))
             {
                 if (!hHave || std::hypot(cx - hx, cz - hz) > 3.0f) { hx = cx; hz = cz; hHave = true; float h0; roamY = NbashBlockGroundHeight(cx, cz, h0) ? h0 : 0.0f; }
+                {   // test hook: a file "nbash_teleport" with "x z" (court frame) puts you there
+                    static uint64_t tpAt = 0;
+                    if (NbashMs() - tpAt > 500) { tpAt = NbashMs(); if (FILE* f = fopen("nbash_teleport", "r"))
+                    {
+                        float tx = 0, tz = 0; bool ok = fscanf(f, "%f %f", &tx, &tz) == 2; fclose(f); DeleteFileA("nbash_teleport");
+                        float wx2 = tx, wy2 = 0, wz2 = tz;
+                        if (ok && Convert(ctx, base, court, false, wx2, wy2, wz2))
+                        {
+                            auto put2 = [&](uint32_t o) { if (!Guest(o)) return; uint32_t a2, c2; memcpy(&a2, &wx2, 4); memcpy(&c2, &wz2, 4); W32(o, a2); W32(o + 8, c2); };
+                            for (uint32_t k : { 0xA0u, 0xB0u, 0x1200u, 0x12C0u, 0x1E50u, 0x1E80u }) put2(ch + k);
+                            put2(R32(ch + 0x18) + 0x130); put2(R32(ch + 0x348) + 0x2C0); put2(R32(ch + 0x354) + 0x2C0); put2(R32(ch + 0x38C) + 0x70);
+                            for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put2(R32(ch + 0x394) + k);
+                            for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put2(me + k);
+                            Log("[roam] teleported to %.2f %.2f\n", tx, tz); px = wx2; pz = wz2; cx = tx; cz = tz; hx = tx; hz = tz; { float h0; roamY = NbashBlockGroundHeight(tx, tz, h0) ? h0 : 0.0f; }
+                        }
+                    } }
+                }
                 float h = roamY; bool known = NbashBlockGroundHeight(cx, cz, h);
                 bool blocked = known && h - roamY > 0.45f;
                 float wx = px, wz = pz;

@@ -84,6 +84,11 @@ namespace
         std::string star;             // superstar's name (identity 2)
         int capOv[8] = {};            // superstar potential per attribute (identity 2)
         uint32_t jumper = 0;          // character hash whose jump shot your player uses (0 = the game's standard jumper)
+        // stores (6 Dec 2026): your look. lookHead = your own head part (how your player is recognised when the game builds him);
+        // ovr[slot] = the part you chose for that slot of the game's create-a-player parts (1 head/hair, 5 top, 6 shorts, 7 shoes), 0 = your own;
+        // acc = an extra accessory (slot 8), 0 = none
+        uint32_t lookHead = 0, ovr[10] = {}, acc = 0;
+        uint32_t base[10] = {}, baseAcc[9] = {}; bool baseAccSeen = false;       // your own part per slot, seen before anything was changed (the game keeps the look you wear in your player's record)
     } S;
     std::string SavePath() { return "saves/theblock.txt"; }
     void Save()
@@ -511,13 +516,66 @@ namespace
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems };
+
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk; uint32_t g_talkId = 0;   // who you are talking to (his id: the crew list is rebuilt as people move)
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
     BlockView g_lastBubble; bool g_haveLast = false; uint64_t g_closeAt = 0;      // the bubble that is closing (exit animation)
     void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; g_talkBody.clear(); g_closeAt = 0; g_haveLast = false; Bump(); }
     float g_selAnim = 0; uint64_t g_selAnimAt = 0;
     void Close() { if (g_haveLast) g_closeAt = NbashMs(); g_menu = Closed; Bump(); }
+    // ------------------------------------------------------------------ stores (6 Dec 2026, user: a clothing store and a barber shop)
+    // Your player is made of the game's own create-a-player parts (data/database/cpsubobjectDB.bin: hash, id, slot, flags, file name):
+    // slot 1 head (with the hair), 5 top, 6 shorts, 7 shoes, 8 accessories. The stores swap the part of a slot in the look the game
+    // builds your player from (blockmode.cpp hooks sub_821DC080, the look -> model parts step, and asks the game to rebuild him with
+    // its own PreviewGear - the outfit changes right there in free roam, tested). What you wear is kept in saves/theblock.txt.
+    struct StoreSpot { const char* name; const char* who; float x, z; int kind; };     // kind 0 clothing, 1 barber
+    const StoreSpot kStores[2] = { { "CLOTHING STORE", "Threads on the Block", 25.5f, -30.6f, 0 }, { "BARBER SHOP", "Fresh Cutz", -34.1f, -9.6f, 1 } };
+    std::vector<uint32_t> g_parts[10]; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
+    void LoadParts()
+    {
+        if (g_partsLoaded) return; g_partsLoaded = true;
+        FILE* f = fopen("game/data/database/cpsubobjectDB.bin", "rb"); if (!f) { Log("[store] no cpsubobjectDB.bin\n"); return; }
+        std::vector<uint8_t> d; fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n > 0 ? n : 0); if (n > 0 && fread(d.data(), 1, n, f) != size_t(n)) d.clear(); fclose(f);
+        auto be = [&](size_t o) { return uint32_t(d[o]) << 24 | uint32_t(d[o + 1]) << 16 | uint32_t(d[o + 2]) << 8 | d[o + 3]; };
+        for (size_t o = 0; o + 48 < d.size(); o += 4)
+        {   // a record: hash, id (<64), slot (0..9), flags, then its file name ("...msh...f1" / "torso-..." / "tcloth-..." ...)
+            uint32_t h = be(o), id = be(o + 4), slot = be(o + 8); if (!h || id >= 64 || slot > 9) continue;
+            const char* nm = (const char*)&d[o + 16]; size_t len = strnlen(nm, 40); if (len < 6 || len >= 40 || !strstr(nm, ".f1")) continue;
+            bool ok = true; for (size_t i = 0; i < len; i++) if (nm[i] < 32 || nm[i] > 126) ok = false; if (!ok) continue;
+            if (g_partSlot.count(h)) continue;
+            g_partSlot[h] = int(slot); g_parts[slot].push_back(h);
+        }
+        Log("[store] parts: %zu heads, %zu tops, %zu shorts, %zu shoes, %zu accessories\n", g_parts[1].size(), g_parts[5].size(), g_parts[6].size(), g_parts[7].size(), g_parts[8].size());
+    }
+    // what you wear lives with the game's saves in use (NBASH_SAVEDIR, else saves): <dir>/theblock_look.txt
+    std::string LookPath() { const char* d = getenv("NBASH_SAVEDIR"); return std::string(d && *d ? d : "saves") + "/theblock_look.txt"; }
+    void SaveLook()
+    {
+        FILE* f = fopen(LookPath().c_str(), "w"); if (!f) return;
+        fprintf(f, "%08x %08x", S.lookHead, S.acc); for (uint32_t o : S.ovr) fprintf(f, " %08x", o); for (uint32_t o : S.base) fprintf(f, " %08x", o); fprintf(f, " %d", S.baseAccSeen ? 1 : 0); for (uint32_t o : S.baseAcc) fprintf(f, " %08x", o); fprintf(f, "\n"); fclose(f);
+    }
+    bool g_lookLoaded = false;
+    void LoadLook()
+    {
+        if (g_lookLoaded) return; g_lookLoaded = true;
+        FILE* f = fopen(LookPath().c_str(), "r"); if (!f) return;
+        unsigned h = 0, ac = 0; if (fscanf(f, "%x %x", &h, &ac) == 2) { S.lookHead = h; S.acc = ac; for (int i = 0; i < 10; i++) { unsigned o = 0; if (fscanf(f, "%x", &o) != 1) break; S.ovr[i] = o; } for (int i = 0; i < 10; i++) { unsigned o = 0; if (fscanf(f, "%x", &o) != 1) break; S.base[i] = o; }
+            int seen = 0; if (fscanf(f, "%d", &seen) == 1) { S.baseAccSeen = seen != 0; for (int i = 0; i < 9; i++) { unsigned o = 0; if (fscanf(f, "%x", &o) != 1) break; S.baseAcc[i] = o; } } }
+        fclose(f); Log("[store] your look: head %08X, picks for cuts %08X top %08X shorts %08X shoes %08X, accessory %08X\n", S.lookHead, S.ovr[1], S.ovr[5], S.ovr[6], S.ovr[7], S.acc);
+    }
+    int g_storeKind = 0, g_storeSlot = 5, g_nearStore = -1;
+    uint32_t g_prevHash = 0; int g_prevSlot = -1;          // what you are trying on (not bought yet)
+    bool g_lookRebuild = false; uint64_t g_lookRebuildAt = 0;
+    void RequestRebuild() { g_lookRebuild = true; g_lookRebuildAt = NbashMs(); }
+    const char* SlotName(int slot) { switch (slot) { case 1: return "Cuts"; case 5: return "Tops"; case 6: return "Shorts"; case 7: return "Shoes"; case 8: return "Accessories"; default: return "?"; } }
+    uint32_t Worn(int slot) { return slot == 8 ? S.acc : S.ovr[slot]; }
+    void TryOn()
+    {   // the row under the cursor: row 0 = your own (none for accessories), then the parts in the game's order
+        LoadParts(); auto& L = g_parts[g_storeSlot];
+        g_prevSlot = g_storeSlot; g_prevHash = (g_sel <= 0 || g_sel > (int)L.size()) ? 0 : L[g_sel - 1];
+        RequestRebuild();
+    }
     int RowCount()
     {
         switch (g_menu)
@@ -531,6 +589,8 @@ namespace
             case Intro: return 2;
             case StarPick: return std::max(1, (int)g_stars.size());
             case JumpPick: return std::max(1, (int)g_jumpers.size());
+            case StoreCats: return 5;
+            case StoreItems: { LoadParts(); return 1 + (int)g_parts[g_storeSlot].size(); }
             default: return 1;
         }
     }
@@ -603,6 +663,27 @@ namespace
                     int i = g_station; Close(); StartCrewGame(i); return;
                 }
                 Close(); return;
+            case StoreCats:
+            {
+                static const int slots[4] = { 5, 6, 7, 8 };
+                if (g_sel >= 4) { Close(); return; }
+                g_storeSlot = slots[g_sel]; Open(StoreItems, -1);
+                LoadParts(); { auto& L = g_parts[g_storeSlot]; for (int i = 0; i < (int)L.size(); i++) if (L[i] == Worn(g_storeSlot)) g_sel = i + 1; }
+                TryOn(); return;
+            }
+            case StoreItems:
+            {
+                LoadParts(); auto& L = g_parts[g_storeSlot]; uint32_t h = (g_sel <= 0 || g_sel > (int)L.size()) ? 0 : L[g_sel - 1];
+                if (g_storeSlot == 8) S.acc = h; else S.ovr[g_storeSlot] = h;
+                g_prevSlot = -1; g_prevHash = 0; SaveLook(); RequestRebuild();
+                {   // (row names: "Top 2", "Shorts 3", "Shoes 4", "Accessory 5")
+                    std::string one = g_storeSlot == 5 ? "Top" : g_storeSlot == 6 ? "Shorts" : g_storeSlot == 7 ? "Shoes" : "Accessory";
+                    std::string lower = SlotName(g_storeSlot); for (char& c : lower) c = char(tolower((unsigned char)c));
+                    Toast(g_storeKind == 1 ? (h ? "Fresh cut. Looking clean." : "Back to your own cut.") : (h ? "Wearing " + one + " " + std::to_string(g_sel) : "Back to your own " + lower));
+                }
+                if (g_storeKind == 1) Close(); else Open(StoreCats, -1);
+                return;
+            }
             case StoryTalk:
                 if (S.step == 0 && S.chapter < kChapters - 1) { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); }
                 Close(); return;
@@ -702,6 +783,7 @@ namespace
                 v.markers.push_back(m);
             }
         if (g_menu == Closed && g_near >= 0 && g_near <= 1 && g_act == None && g_nearCrew < 0) v.prompt = std::string("Y   ") + (g_near == 0 ? "Build Board" : "The Shop");
+        if (g_menu == Closed && g_act == None && g_nearCrew < 0 && g_nearStore >= 0) v.prompt = std::string("Y   Enter the ") + (kStores[g_nearStore].kind ? "Barber Shop" : "Clothing Store");
         if (g_menu == Closed && g_act == None && (g_nearCrew >= 0 || g_near == 2 || g_near == 4))
         {   // standing with a person: "Y Talk" over his head
             float hx, hz; std::string who;
@@ -773,6 +855,29 @@ namespace
                 for (int i = first; i < std::min(n, first + 8); i++) row(g_jumpers[i].name, g_jumpers[i].hash == S.jumper ? "CURRENT" : (g_jumpers[i].hash ? "signature jumper" : "the game's own"));
                 v.sel = g_sel - first;
                 snprintf(b, sizeof b, "%d of %d   A choose   B back", g_sel + 1, n); v.footer = b; break;
+            }
+            case StoreCats:
+                v.title = "CLOTHING STORE"; v.speaker = kStores[0].who;
+                v.body = "Look around. Everything you try on shows on you right away - wear what you like.";
+                for (int sl : { 5, 6, 7, 8 }) { LoadParts(); row(SlotName(sl), Worn(sl) ? "your pick" : (sl == 8 ? "none" : "your own")); }
+                row("Leave", "");
+                v.footer = "A browse   B leave"; break;
+            case StoreItems:
+            {
+                LoadParts(); auto& L = g_parts[g_storeSlot]; int n = 1 + (int)L.size(), first = std::clamp(g_sel - 3, 0, std::max(0, n - 8));
+                { std::string t = SlotName(g_storeSlot); for (char& c : t) c = char(toupper((unsigned char)c)); v.title = g_storeKind == 1 ? "BARBER SHOP" : t; }
+                v.speaker = g_storeKind == 1 ? kStores[1].who : std::string("Clothing Store  -  ") + kStores[0].who;
+                v.body = g_storeKind == 1 ? "Have a seat. Pick a cut - you see it on you as you go. (A cut comes with its face shape, so try a few.)"
+                                          : "Up / down tries the next one on. A wears it, B puts it back.";
+                for (int i = first; i < std::min(n, first + 8); i++)
+                {
+                    uint32_t h = i == 0 ? 0 : L[i - 1]; bool worn = h == Worn(g_storeSlot);
+                    std::string nm = i == 0 ? (g_storeSlot == 8 ? std::string("No extra accessory") : g_storeKind == 1 ? std::string("Your own cut") : std::string("Your own ") + SlotName(g_storeSlot))
+                                            : (g_storeKind == 1 ? std::string("Cut ") : g_storeSlot == 5 ? std::string("Top ") : g_storeSlot == 6 ? std::string("Shorts ") : g_storeSlot == 7 ? std::string("Shoes ") : std::string("Accessory ")) + std::to_string(i);
+                    row(nm, worn ? "WEARING" : "");
+                }
+                v.sel = g_sel - first;
+                snprintf(b, sizeof b, "%d of %d   A wear   B back   left/right: 8 at a time", g_sel + 1, n); v.footer = b; break;
             }
             case CrewTalk:
             {
@@ -873,6 +978,50 @@ bool NbashBlockGetView(BlockView& v)
     return true;
 }
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
+// stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
+// turns into model parts (17 part hashes); mine = this build was asked for by the stores (it is your player for sure)
+bool NbashBlockTakeLookRebuild()
+{
+    std::lock_guard lk(g_mx);
+    if (!g_lookRebuild || NbashMs() < g_lookRebuildAt) return false;
+    static uint64_t last = 0; if (NbashMs() - last < 200) return false;       // no faster than 5 a second while you scroll
+    last = NbashMs(); g_lookRebuild = false; return true;
+}
+bool NbashBlockLookApply(uint32_t* w, bool mine)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded(); LoadLook();
+    // a build the stores asked for is your player for sure: his own head part is how he is known in every other build (a new career
+    // with a different head takes over the picks)
+    // (the game writes the look it built back into your player's record, so after a cut his record carries the cut's head)
+    if (mine && w[3] && w[3] != S.lookHead && w[3] != S.ovr[1]) { S.lookHead = w[3]; for (uint32_t& o : S.base) o = 0; SaveLook(); Log("[store] your player: head part %08X\n", w[3]); }
+    if (!S.lookHead || (w[3] != S.lookHead && (!S.ovr[1] || w[3] != S.ovr[1]))) return false;
+    LoadParts();
+    {   // your own parts, the first time they are seen
+        bool got = false;
+        for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it == g_partSlot.end()) continue; int sl = it->second;
+            if ((sl == 1 || sl == 5 || sl == 6 || sl == 7) && !S.base[sl] && !S.ovr[sl]) { S.base[sl] = w[i]; got = true; } }
+        if (!S.baseAccSeen && !S.acc) { S.baseAccSeen = true; int k = 0; for (int i = 8; i < 17 && k < 9; i++) if (w[i] && g_partSlot.count(w[i]) && g_partSlot[w[i]] == 8) S.baseAcc[k++] = w[i]; got = true; }
+        if (got) { SaveLook(); Log("[store] your own parts: head %08X top %08X shorts %08X shoes %08X\n", S.base[1], S.base[5], S.base[6], S.base[7]); }
+    }
+    bool changed = false;
+    for (int slot : { 1, 5, 6, 7 })
+    {
+        uint32_t h = (g_prevSlot == slot) ? g_prevHash : S.ovr[slot];
+        if (!h) h = S.base[slot];                            // your own
+        if (!h) continue;
+        for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it != g_partSlot.end() && it->second == slot) { if (w[i] != h) { w[i] = h; changed = true; } break; } }
+    }
+    if (S.baseAccSeen)
+    {   // accessories: your own ones, plus the one from the store
+        uint32_t acc = g_prevSlot == 8 ? g_prevHash : S.acc;
+        uint32_t want[17] = {}; int n = 0; for (uint32_t a : S.baseAcc) if (a) want[n++] = a; if (acc && n < 9) { bool dup = false; for (int i = 0; i < n; i++) if (want[i] == acc) dup = true; if (!dup) want[n++] = acc; }
+        uint32_t nw[17]; memcpy(nw, w, sizeof nw); int k = 0;
+        for (int i = 8; i < 17; i++) { auto it = g_partSlot.find(nw[i]); if (nw[i] && (it == g_partSlot.end() || it->second != 8)) continue; nw[i] = 0; }       // drop the accessories...
+        for (int i = 8; i < 17 && k < n; i++) if (!nw[i]) nw[i] = want[k++];                                                                                    // ...and put back the right ones
+        if (memcmp(nw, w, sizeof nw)) { memcpy(w, nw, sizeof nw); changed = true; }
+    }
+    return changed;
+}
 // saved court choice for the autopilot (bus stop); -1 = no save yet
 int NbashBlockBaller() { const char* e = getenv("NBASH_BLOCK_BALLER"); if (e && *e) return atoi(e); std::lock_guard lk(g_mx); EnsureLoaded(); return S.baller; }
 void NbashBlockSetBaller(int id) { std::lock_guard lk(g_mx); EnsureLoaded(); if (S.baller != id) { S.baller = id; Save(); Log("[theblock] story baller is player %d\n", id); } }
@@ -903,6 +1052,21 @@ void NbashBlockTick(float ux, float uz)
     int nearIdx = -1; float best = kReach;
     for (int i = 0; i < kParkStations; i++) { if (i == kStoryStation || NbashRoamActive()) continue; float d = std::hypot(ux - kSt[i].x, uz - kSt[i].z); if (d < best) { best = d; nearIdx = i; } }
     if (nearIdx != g_near) { g_near = nearIdx; Bump(); }
+    {   // the store doors (free roam, Hometown Park)
+        int ns = -1; float bs = 2.6f;
+        std::string envNow; { std::lock_guard lk2(g_envMx); envNow = g_env; }
+        if (NbashRoamActive() && envNow.find("hometown") != std::string::npos)
+            for (int i = 0; i < 2; i++) { float d = std::hypot(ux - kStores[i].x, uz - kStores[i].z); if (d < bs) { bs = d; ns = i; } }
+        if (ns != g_nearStore) { g_nearStore = ns; Bump(); }
+        if ((g_menu == StoreCats || g_menu == StoreItems) && ns < 0)
+        {   // walked out: what you were trying on goes back
+            if (g_prevSlot >= 0) { g_prevSlot = -1; g_prevHash = 0; RequestRebuild(); }
+            Close();
+        }
+        static bool roamWas = false; bool roamNow = NbashRoamActive();
+        if (roamNow && !roamWas) { LoadLook(); bool any = S.acc != 0; for (uint32_t o : S.ovr) if (o) any = true; if (any) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 4000; } }   // your look, a moment after free roam is up
+        roamWas = roamNow;
+    }
     // a new chapter starts on its own: its goal goes up on the info strip with a short notice (no story stop to walk to)
     if (!NbashRoamActive() && S.identity != 0 && S.step == 0 && S.chapter < kChapters - 1 && g_menu == Closed && g_act == None)
     { S.step = 1; Save(); Toast(std::string("New goal: ") + kStory[S.chapter].goal); Log("[theblock] chapter %d goal up: %s\n", S.chapter + 1, kStory[S.chapter].goal); }
@@ -1249,8 +1413,12 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         int n = RowCount();
         bool talking = (g_menu == CrewTalk || g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger) && NbashMs() < g_talkDoneAt + 120;
         if (talking && (pressed & 0x1000)) { g_talkSkip = true; Bump(); return true; }
+        int was = g_sel;
         if (pressed & UP) { g_sel = (g_sel + n - 1) % n; Bump(); }
         if (pressed & DOWN) { g_sel = (g_sel + 1) % n; Bump(); }
+        if (g_menu == StoreItems && (pressed & 0x0004)) { g_sel = std::max(0, g_sel - 8); Bump(); }
+        if (g_menu == StoreItems && (pressed & 0x0008)) { g_sel = std::min(n - 1, g_sel + 8); Bump(); }
+        if (g_menu == StoreItems && g_sel != was) TryOn();
         if (pressed & A) Activate();
         if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0004)) { g_sel = std::max(0, g_sel - 8); Bump(); }       // left / right: a page of 8
         if ((g_menu == StarPick || g_menu == JumpPick) && (pressed & 0x0008)) { g_sel = std::min(n - 1, g_sel + 8); Bump(); }
@@ -1258,6 +1426,11 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         {   // the first choice has to be made: from the build list / superstar list B goes back to it, the choice screen itself stays
             if (S.identity == 0 && (g_menu == StarPick || g_menu == BuildPick)) Open(Intro, -1);
             else if (g_menu == JumpPick) Open(BuildBoard, 0);
+            else if (g_menu == StoreItems)
+            {   // put it back
+                g_prevSlot = -1; g_prevHash = 0; RequestRebuild();
+                if (g_storeKind == 1) Close(); else Open(StoreCats, -1);
+            }
             else if (g_menu != Intro) Close();
         }
         return true;
@@ -1271,6 +1444,13 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
     }
     if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); g_talkId = g_crews[g_nearCrew].ids.empty() ? 0 : g_crews[g_nearCrew].ids[0]; return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
+    if ((pressed & Y) && g_nearStore >= 0 && g_act == None)
+    {
+        g_storeKind = kStores[g_nearStore].kind; LoadParts(); LoadLook();
+        if (g_storeKind == 1) { g_storeSlot = 1; Open(StoreItems, -1); auto& L = g_parts[1]; for (int i = 0; i < (int)L.size(); i++) if (L[i] == S.ovr[1]) g_sel = i + 1; }
+        else Open(StoreCats, -1);
+        Log("[store] entered the %s\n", kStores[g_nearStore].name); return true;
+    }
     return false;
 }
 
