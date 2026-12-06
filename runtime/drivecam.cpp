@@ -1786,7 +1786,11 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 float f = RF(court + o), nf = 0;
                 if (std::fabs(f - 11.33f) < 0.02f) nf = 70.0f; else if (std::fabs(f - 7.355f) < 0.015f) nf = 60.0f;
                 else if (std::fabs(f - 22.66f) < 0.02f) nf = 140.0f; else if (std::fabs(f - 14.71f) < 0.02f) nf = 120.0f;
-                if (nf != 0) { WF(court + o, nf); n++; }
+                // (5 Dec: the story courts have their own sizes - the hometown playground is 22.6 x 14.48 - so in free roam any value
+                //  near a court half length / half width / length / width is taken; each one is logged)
+                else if (NbashRoamActive() && f > 11.0f && f < 11.6f) nf = 70.0f; else if (NbashRoamActive() && f > 7.0f && f < 7.5f) nf = 60.0f;
+                else if (NbashRoamActive() && f > 22.0f && f < 23.2f) nf = 140.0f; else if (NbashRoamActive() && f > 14.0f && f < 15.0f) nf = 120.0f;
+                if (nf != 0) { Log("[theblock] court +%X: %.3f -> %.0f\n", o, f, nf); WF(court + o, nf); n++; }
             }
             Log("[theblock] court %08X: %d size values opened up (walk anywhere)\n", court, n);
         }
