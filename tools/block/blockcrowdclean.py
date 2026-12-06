@@ -7,11 +7,13 @@
 import struct, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blockspots import big_files
-MARGIN = 3.0
-SEATNEAR = 6.0
+# (6 Dec 2026, user: I don't see the extras all around the map, only keep them off the courts) - standing spots go only when they
+# are ON a court or within 1 m of its lines, seats only within 2 m; the west-seat rule is gone (no seat is on a court - checked)
+MARGIN = 1.0
+SEATNEAR = 2.0
 # per court, seats taken out on one side (world x below this): tested 5 Dec on the hometown playground - with the seats west of the
 # match court in, the game sat crowd members in the air on the courts; with them out, nobody
-SEATS_WEST_OF = { 'hometown_playground': 4.1 }   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
+SEATS_WEST_OF = {}   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
 def courts(cd):
     pts = [struct.unpack('>3f', cd[i:i+12]) for i in range(0, len(cd) - 11, 32)]; out = []
     for i in range(len(pts) - 3):
