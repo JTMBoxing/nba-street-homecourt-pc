@@ -17,7 +17,11 @@ SEATS_WEST_OF = {}
 # (6 Dec 2026, user: people back on the court - to him the court is the whole fenced playground): every crowd spot INSIDE the fence
 # goes (world x0, x1, z0, z1 of the fence, measured for free roam - fence_<court>.txt is the same line in court frame); outside it
 # (the lot, the sidewalks, the street, the far blocks) everyone stays
-ENCLOSURE = { 'hometown_playground': (-8.9, 16.1, -26.9, 32.5) }   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
+ENCLOSURE = { 'hometown_playground': (-8.9, 16.1, -26.9, 32.5) }
+# ...except the seats of the real bleachers inside it (user: I do want people sitting on the bleachers) - checked in the game: the east
+# stand beside the red court and the north stand behind its north basket. The other inside seats (along the west fence, by the field
+# fence) have no bench under them - that is where people sat on nothing.
+BLEACHERS = { 'hometown_playground': [(9.9, 14.0, -9.6, 8.6), (-4.2, 3.7, -18.7, -14.8)] }   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
 def courts(cd):
     pts = [struct.unpack('>3f', cd[i:i+12]) for i in range(0, len(cd) - 11, 32)]; out = []
     for i in range(len(pts) - 3):
@@ -40,6 +44,8 @@ for court in sys.argv[3:]:
             # with every seat taken out they are gone - so all seats go (the bleachers are empty)
             d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1; continue
         enc = ENCLOSURE.get(court)
+        kind = struct.unpack('>I', d[i*56:i*56+4])[0]
+        if kind == 3 and any(b[0] < x < b[1] and b[2] < z < b[3] for b in BLEACHERS.get(court, [])): continue   # a bleacher seat stays
         if enc and enc[0] < x < enc[1] and enc[2] < z < enc[3]:
             d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1; continue
         if any(r[0] - MARGIN < x < r[1] + MARGIN and r[2] - MARGIN < z < r[3] + MARGIN for r in rects):
