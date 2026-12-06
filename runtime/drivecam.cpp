@@ -1304,6 +1304,27 @@ PPC_FUNC(sub_82164D20)
             lx = ux + ox * PA; ly = PL - tilt * 0.4f; lz = uz + oz * PA;
             inbView = false;
             camDone:;
+            if (NbashRoamActive())
+            {   // 6 Dec 2026 (user: the camera goes through walls - dark, odd colours on screen): the camera may not sit inside a solid box
+                // (solid_<court>.txt, with its height): along the line from you to the camera, the first wall it would cross stops it 0.35 m
+                // short, on your side
+                bool NbashBlockSolidBoxes(std::vector<std::array<float, 5>>&);
+                static std::vector<std::array<float, 5>> boxes; static uint64_t boxAt = 0;
+                if (NbashMs() - boxAt > 2000) { boxAt = NbashMs(); NbashBlockSolidBoxes(boxes); }
+                float dx = nex - ux, dz = nez - uz, best = 1.0f;
+                for (auto& b : boxes)
+                {
+                    // slab test of the segment (ux,uz) -> (nex,nez) against the box grown by 0.35 m
+                    const float g = 0.35f; float t0 = 0.0f, t1 = 1.0f; bool ok = true;
+                    auto slab = [&](float p, float d, float lo, float hi) { if (std::fabs(d) < 1e-6f) { if (p < lo || p > hi) ok = false; return; }
+                        float a = (lo - p) / d, c = (hi - p) / d; if (a > c) std::swap(a, c); t0 = std::max(t0, a); t1 = std::min(t1, c); if (t0 > t1) ok = false; };
+                    slab(ux, dx, b[0] - g, b[1] + g); slab(uz, dz, b[2] - g, b[3] + g);
+                    if (!ok || t0 <= 0.0f) continue;                                   // (you are inside it, or it is behind the camera)
+                    float camY = ney * t0; if (camY > b[4]) continue;                  // passes over its top
+                    best = std::min(best, t0);
+                }
+                if (best < 1.0f) { nex = ux + dx * best; nez = uz + dz * best; ney = std::max(1.2f, ney * best + 1.2f * (1.0f - best)); }
+            }
         }
     }
     // the final camera position itself is eased too, so nothing ever jumps

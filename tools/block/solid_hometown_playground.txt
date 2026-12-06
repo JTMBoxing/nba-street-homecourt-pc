@@ -1,20 +1,21 @@
 # solid boxes for free roam (court frame = world - (4.1, 20.1)): "box x0 x1 z0 z1  name". Made 6 Dec 2026 from the venue's aabb.bin
 # (render-mesh bounds, 40-byte records: min, centre, max, radius) - the buildings, hoops, bins, bleachers and parked cars you could walk through.
-box -47.30 -20.90 -44.90 -5.60  school/gym building west of the park
-box 18.10 35.90 -29.90 3.90  building east of the park
-box 38.80 69.10 -77.00 -42.10  building south-east
-box -76.20 -62.20 -32.50 0.90  building far west
-box -78.20 -51.90 9.00 31.20  building north-west
-box -46.40 -37.90 -7.70 1.30  object by the west building
-box 10.10 11.50 -0.80 0.50  main court hoop east
-box -11.70 -10.40 -0.80 0.50  main court hoop west
-box -5.00 -3.10 -32.20 -30.40  red court hoop south
-box -5.00 -3.10 -9.80 -8.00  red court hoop north
-box 7.70 9.10 -11.00 -10.40  trash can
-box -0.90 0.70 -35.20 -34.50  trash can
-box 5.80 9.90 -29.90 -10.30  east bleachers
-box -8.30 0.50 -38.90 -34.90  north bleachers
-box -6.70 -0.70 16.30 18.70  car
-box -42.70 -37.90 16.30 18.60  car
-box -35.50 -29.90 16.30 18.90  car
-box -19.50 -13.80 27.20 29.80  car
+# 5th number = height in metres (the camera passes over anything lower than itself; walking is blocked by all of them).
+box -47.30 -20.90 -44.90 -5.60 10.0  school/gym building west of the park
+box 18.10 35.90 -29.90 3.90 10.0  building east of the park
+box 38.80 69.10 -77.00 -42.10 10.0  building south-east
+box -76.20 -62.20 -32.50 0.90 10.0  building far west
+box -78.20 -51.90 9.00 31.20 10.0  building north-west
+box -46.40 -37.90 -7.70 1.30 10.0  object by the west building
+box 10.10 11.50 -0.80 0.50 4.0  main court hoop east
+box -11.70 -10.40 -0.80 0.50 4.0  main court hoop west
+box -5.00 -3.10 -32.20 -30.40 4.0  red court hoop south
+box -5.00 -3.10 -9.80 -8.00 4.0  red court hoop north
+box 7.70 9.10 -11.00 -10.40 1.0  trash can
+box -0.90 0.70 -35.20 -34.50 1.0  trash can
+box 5.80 9.90 -29.90 -10.30 1.6  east bleachers
+box -8.30 0.50 -38.90 -34.90 1.6  north bleachers
+box -6.70 -0.70 16.30 18.70 1.5  car
+box -42.70 -37.90 16.30 18.60 1.5  car
+box -35.50 -29.90 16.30 18.90 1.5  car
+box -19.50 -13.80 27.20 29.80 1.5  car

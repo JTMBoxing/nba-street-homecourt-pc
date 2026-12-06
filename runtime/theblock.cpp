@@ -1039,6 +1039,27 @@ bool NbashBlockCrowdKept(float x, float z)
     for (auto& k : g_czKeep) if (x > k[0] && x < k[1] && z > k[2] && z < k[3]) return true;
     return false;
 }
+// the solid boxes with their heights (solid_<court>.txt "box x0 x1 z0 z1 [h] name", court frame; h missing = 12 m) - for the camera
+bool NbashBlockSolidBoxes(std::vector<std::array<float, 5>>& out)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded();
+    static int forCourt = -1; static std::vector<std::array<float, 5>> boxes;
+    if (forCourt != S.court)
+    {
+        forCourt = S.court; boxes.clear();
+        if (FILE* f = fopen((std::string("game/mods/theblock/solid_") + CourtFolder(S.court) + ".txt").c_str(), "r"))
+        {
+            char line[200]; float a, b, c, d, h;
+            while (fgets(line, sizeof line, f)) if (!strncmp(line, "box ", 4))
+            {
+                int n = sscanf(line + 4, "%f %f %f %f %f", &a, &b, &c, &d, &h); if (n < 4) continue; if (n < 5) h = 12.0f;
+                boxes.push_back({ std::min(a, b), std::max(a, b), std::min(c, d), std::max(c, d), h });
+            }
+            fclose(f);
+        }
+    }
+    out = boxes; return !out.empty();
+}
 int NbashBlockLaunchLeads(uint32_t* out, int max)
 {
     std::lock_guard lk(g_mx); EnsureLoaded();
