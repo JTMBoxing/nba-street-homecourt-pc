@@ -991,7 +991,19 @@ bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
             while (fgets(line, sizeof line, f)) if (line[0] != '#' && sscanf(line, "%f %f %f %f", &a, &b, &c, &d) == 4) g_fence.push_back({ a, b, c, d });
             fclose(f);
         }
-        Log("[theblock] %s: %zu fence runs\n", CourtFolder(S.court), g_fence.size());
+        // 6 Dec 2026 (user: the solid items and buildings must be solid - I can walk through everything): solid_<court>.txt boxes (court
+        // frame, "box x0 x1 z0 z1 name") become four runs each, so the same push-back keeps you out of them
+        size_t runs = g_fence.size(), boxes = 0;
+        if (FILE* f = fopen((std::string("game/mods/theblock/solid_") + CourtFolder(S.court) + ".txt").c_str(), "r"))
+        {
+            char line[200]; float a, b, c, d;
+            while (fgets(line, sizeof line, f)) if (!strncmp(line, "box ", 4) && sscanf(line + 4, "%f %f %f %f", &a, &b, &c, &d) == 4)
+            {
+                g_fence.push_back({ a, c, b, c }); g_fence.push_back({ b, c, b, d }); g_fence.push_back({ b, d, a, d }); g_fence.push_back({ a, d, a, c }); boxes++;
+            }
+            fclose(f);
+        }
+        Log("[theblock] %s: %zu fence runs, %zu solid boxes\n", CourtFolder(S.court), runs, boxes);
     }
     out = g_fence; return !out.empty();
 }
