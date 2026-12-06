@@ -616,6 +616,29 @@ void NbashMemGrep(uint8_t* base)
     char want[128] = {}; if (!fgets(want, sizeof want, f)) want[0] = 0; fclose(f); DeleteFileA("nbash_memgrep");
     size_t n = strlen(want); while (n && (want[n - 1] == '\n' || want[n - 1] == '\r')) want[--n] = 0;
     if (!n) return;
+    if (!strncmp(want, "near ", 5))
+    {   // research: "near X Z" (world) - every 16-aligned object holding a world position (x at +o, z at +o+8, y ~0) within 2.5 m of
+        // (X, Z) at one of the usual position offsets, with its first words (who stands there: a player, a crowd member ...)
+        float qx = 0, qz = 0; sscanf(want + 5, "%f %f", &qx, &qz); int n = 0;
+        for (uint64_t a = 0x40000000; a < 0xC0000000 && n < 60; )
+        {
+            MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+            uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+            if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                for (uint64_t c = (std::max(rb, a) + 15) & ~15ull; c + 16 <= re && n < 60; c += 16)
+                {
+                    float x, y, z; uint32_t w; w = R32((uint32_t)c); memcpy(&x, &w, 4); w = R32((uint32_t)c + 4); memcpy(&y, &w, 4); w = R32((uint32_t)c + 8); memcpy(&z, &w, 4);
+                    if (!(std::fabs(x - qx) < 2.5f && std::fabs(z - qz) < 2.5f && std::fabs(y) < 0.05f) || (x == 0 && z == 0)) continue;
+                    if (std::fabs(x - qx) + std::fabs(z - qz) < 0.001f) continue;
+                    if (c >= 0x82000000 && c < 0x83000000) continue;   // (the program itself)
+                    if (R32((uint32_t)c + 12) != 0x3F800000) continue;   // a matrix's translation row (x y z 1)
+                    if (std::fabs(x) < 0.02f || std::fabs(z) < 0.02f) continue;
+                    n++; Log("[near] %08X: %.2f %.2f %.2f | +C %08X | -0x10 %08X -0x20 %08X -0x40 %08X -0xA0 %08X\n", (uint32_t)c, x, y, z, R32((uint32_t)c + 12), R32((uint32_t)c - 0x10), R32((uint32_t)c - 0x20), R32((uint32_t)c - 0x40), R32((uint32_t)c - 0xA0));
+                }
+            a = re;
+        }
+        Log("[near] %d positions\n", n); return;
+    }
     if (!strcmp(want, "chars"))
     {   // research: every character object (+68 a database id 900..1100, +350 a sub-object, +A0 a position) with its position, heading
         // and pose signals (table = *(*(*(ch+350)+o)+18), o searched) - where the story's own scenes stand their people

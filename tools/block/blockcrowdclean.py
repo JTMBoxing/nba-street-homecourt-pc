@@ -1,13 +1,14 @@
 # The Block (5 Dec 2026, user: get rid of the people standing on the court): the court's crowd spots (crowdlocator.bin, 56-byte
 # records: kind, ?, x, y, z, ...) that lie on or within 3 m of a basketball court (any court rectangle in courtdata.bin) -
-# except the bleacher seats (kind 3) - are moved
+# and every seat (kind 3: the game sat people on the court in the air from them) - are moved
 # 60 m under the ground, so the game's crowd never stands a person there. Written as a mod file (the game's own archive stays as it
-# is): game/mods/environment/data/environment/<court>/crowdlocator.bin. Delete that file to undo. Made from the INSTALLED data.
-#   python blockcrowdclean.py <game/data/environment> <game/mods/environment/data/environment> court [court ...]
+# is): game/mods/envdb/data/environment/<court>/crowdlocator.bin (the crowd files are read from envdb.big). Delete that file to undo. Made from the INSTALLED data.
+#   python blockcrowdclean.py <game/data/environment> <game/mods/envdb/data/environment> court [court ...]
 import struct, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blockspots import big_files
 MARGIN = 3.0
+SEATNEAR = 6.0   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
 def courts(cd):
     pts = [struct.unpack('>3f', cd[i:i+12]) for i in range(0, len(cd) - 11, 32)]; out = []
     for i in range(len(pts) - 3):
@@ -23,7 +24,11 @@ for court in sys.argv[3:]:
     rects = courts(fs.get('courtdata.bin', b'')); d = bytearray(fs['crowdlocator.bin']); n = 0
     for i in range(len(d) // 56):
         x, y, z = struct.unpack('>3f', d[i*56+8:i*56+20])
-        if struct.unpack('>I', d[i*56:i*56+4])[0] == 3: continue   # kind 3: a seat on the bleachers - people sitting there stay
+        near = any(r[0] - SEATNEAR < x < r[1] + SEATNEAR and r[2] - SEATNEAR < z < r[3] + SEATNEAR for r in rects)
+        if struct.unpack('>I', d[i*56:i*56+4])[0] == 3 and near:
+            # kind 3 = a seat. Tested 5 Dec: with the seats in, the game sat crowd members on the court next to you (in the air);
+            # with every seat taken out they are gone - so all seats go (the bleachers are empty)
+            d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1; continue
         if any(r[0] - MARGIN < x < r[1] + MARGIN and r[2] - MARGIN < z < r[3] + MARGIN for r in rects):
             d[i*56+12:i*56+16] = struct.pack('>f', y - 60.0); n += 1
     os.makedirs(os.path.join(out, court), exist_ok=True)

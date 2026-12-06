@@ -94,11 +94,18 @@ namespace
             if (n == Lower(base) + ".bh") bh = e.path();
             if (n == Lower(base) + ".big") big = e.path();
         }
-        if (bh.empty() || big.empty()) return nullptr;
-        std::vector<uint8_t> idx = ReadAll(bh);
-        if (idx.size() < 32 || memcmp(idx.data(), "Viv4", 4) != 0) { Log("[mods] %s: index format not recognised\n", bh.string().c_str()); return nullptr; }
-        uint32_t count = BE(&idx[8]);
-        if (idx.size() != 16 + size_t(count) * 16 + 16) { Log("[mods] %s: unexpected index size\n", bh.string().c_str()); return nullptr; }
+        if (big.empty()) return nullptr;
+        // 5 Dec 2026: an archive with no .bh (envdb.big - the courts' crowd data) is read through its own BIG4 name table only: mod
+        // files can replace its entries there (no files added)
+        const bool bigOnly = bh.empty();
+        std::vector<uint8_t> idx; uint32_t count = 0;
+        if (!bigOnly)
+        {
+            idx = ReadAll(bh);
+            if (idx.size() < 32 || memcmp(idx.data(), "Viv4", 4) != 0) { Log("[mods] %s: index format not recognised\n", bh.string().c_str()); return nullptr; }
+            count = BE(&idx[8]);
+            if (idx.size() != 16 + size_t(count) * 16 + 16) { Log("[mods] %s: unexpected index size\n", bh.string().c_str()); return nullptr; }
+        }
 
         auto ov = std::make_unique<ArchiveOverlay>();
         ov->realSize = fs::file_size(big, ec);
@@ -134,6 +141,16 @@ namespace
             std::string rel = Lower(fs::relative(e.path(), modDir, ec).generic_string());
             std::vector<uint8_t> d = ReadAll(e.path());
             if (d.empty()) continue;
+            if (bigOnly)
+            {
+                auto ne = nameEntry.find(rel); if (ne == nameEntry.end()) { Log("[mods] %s: %s is not in the archive (skipped)\n", base.c_str(), rel.c_str()); continue; }
+                while (ov->blob.size() % 16) ov->blob.push_back(0);
+                uint32_t off = uint32_t(ov->realSize + ov->blob.size());
+                ov->blob.insert(ov->blob.end(), d.begin(), d.end());
+                std::array<uint8_t, 8> pe; PutBE(pe.data(), off); PutBE(pe.data() + 4, uint32_t(d.size())); ov->hdrPatches.push_back({ ne->second, pe });
+                replaced++; Log("[mods] %s: replaces %s (%zu bytes, name table)\n", base.c_str(), rel.c_str(), d.size());
+                continue;
+            }
             while (ov->blob.size() % 16) ov->blob.push_back(0);
             uint32_t off = uint32_t(ov->realSize + ov->blob.size());
             ov->blob.insert(ov->blob.end(), d.begin(), d.end());
@@ -147,6 +164,12 @@ namespace
             Log("[mods] %s: %s %s (%zu bytes)\n", base.c_str(), h != byHash.end() ? "replaces" : "adds", rel.c_str(), d.size());
         }
         if (!added && !replaced) return nullptr;
+        if (bigOnly)
+        {
+            Log("[mods] %s: %d files replaced (%zu KB, name table)\n", base.c_str(), replaced, ov->blob.size() / 1024);
+            g_archives[key] = std::move(ov);
+            return g_archives[key].get();
+        }
         // new index: header, original entries (some replaced), added entries, tail
         std::vector<uint8_t> out(idx.begin(), idx.begin() + 16 + size_t(count) * 16);
         out.insert(out.end(), extra.begin(), extra.end());
