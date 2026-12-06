@@ -1232,12 +1232,9 @@ PPC_FUNC(sub_82164D20)
             {
                 float dx = svx / speed, dz = svz / speed, dot = dx * hx + dz * hz;
                 if (roamCam)
-                {   // free roam (5 Dec, user: tracking like 2K park / Ballers): the camera swings round behind you whichever way you walk -
-                    // quickly when you turn to the side, slowly when you walk straight at it, so it never loses you and never snaps
-                    float rate = dot > -0.25f ? (speed > 4.0f ? 2.4f : 1.6f) : 0.7f;
-                    float k = 1.0f - std::exp(-rate * dt);
-                    if (dot < -0.97f) { dx = -hz * 0.3f + dx; dz = hx * 0.3f + dz; }   // straight at the camera: turn round one way, not stall
-                    hx += (dx - hx) * k; hz += (dz - hz) * k; float l = std::hypot(hx, hz); if (l > 0.001f) { hx /= l; hz /= l; }
+                {   // free roam (5 Dec, user's spec: the right stick alone turns the camera; walking never turns it, nothing is tracked):
+                    // the camera's direction is left as it is - only the right stick (orbit below) changes it
+                    (void)dot;
                 }
                 else if (dot > -0.25f)
                 {
@@ -1253,7 +1250,7 @@ PPC_FUNC(sub_82164D20)
               static const float INV = Env("NBASH_BLOCK_CAM_INVERT", 0.0f);
               orbit += lkx * 2.6f * dt; tilt += (INV > 0 ? lky : -lky) * 1.2f * dt;
               if (tilt > 0.9f) tilt = 0.9f; if (tilt < -0.45f) tilt = -0.45f;
-              if (lkx == 0 && travelling) orbit -= orbit * (1.0f - std::exp(-0.6f * dt));
+              if (lkx == 0 && travelling && !NbashRoamActive()) orbit -= orbit * (1.0f - std::exp(-0.6f * dt));   // (free roam: no drift back)
               while (orbit > 3.14159265f) orbit -= 6.2831853f; while (orbit < -3.14159265f) orbit += 6.2831853f; }
             float co = std::cos(orbit), so = std::sin(orbit), ox = hx * co - hz * so, oz = hx * so + hz * co;
             float back = PB * (1.0f + 0.25f * std::max(0.0f, tilt));
