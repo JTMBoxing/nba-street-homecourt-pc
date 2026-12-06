@@ -1008,6 +1008,35 @@ bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
     }
     out = g_fence; return !out.empty();
 }
+// 6 Dec 2026 (user: steps, curbs and ramps must be solid and walkable): game/mods/theblock/height_<court>.bin - ground height
+// in the court frame, made from the venue's own walkable triangles (tools/block/blockheight.py): "HMAP", x0 z0 cell (float),
+// nx nz (int), then nx*nz uint16 = height in cm + 1 (0 = no ground known there). Returns false when unknown.
+static std::vector<uint16_t> g_hmap; static float g_hx0 = 0, g_hz0 = 0, g_hs = 0.1f; static int g_hnx = 0, g_hnz = 0, g_hmapFor = -1;
+bool NbashBlockGroundHeight(float x, float z, float& h)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded();
+    if (g_hmapFor != S.court)
+    {
+        g_hmapFor = S.court; g_hmap.clear(); g_hnx = g_hnz = 0;
+        if (FILE* f = fopen((std::string("game/mods/theblock/height_") + CourtFolder(S.court) + ".bin").c_str(), "rb"))
+        {
+            char tag[4] = {}; float hd[3]; int n[2];
+            if (fread(tag, 1, 4, f) == 4 && !memcmp(tag, "HMAP", 4) && fread(hd, 4, 3, f) == 3 && fread(n, 4, 2, f) == 2 && n[0] > 0 && n[1] > 0 && n[0] * n[1] < 20000000)
+            {
+                g_hmap.resize(size_t(n[0]) * n[1]);
+                if (fread(g_hmap.data(), 2, g_hmap.size(), f) == g_hmap.size()) { g_hx0 = hd[0]; g_hz0 = hd[1]; g_hs = hd[2]; g_hnx = n[0]; g_hnz = n[1]; }
+                else g_hmap.clear();
+            }
+            fclose(f);
+        }
+        Log("[theblock] %s: ground heights %s (%dx%d)\n", CourtFolder(S.court), g_hmap.empty() ? "none" : "loaded", g_hnx, g_hnz);
+    }
+    if (g_hmap.empty()) return false;
+    int i = int(std::floor((x - g_hx0) / g_hs)), j = int(std::floor((z - g_hz0) / g_hs));
+    if (i < 0 || j < 0 || i >= g_hnx || j >= g_hnz) return false;
+    uint16_t v = g_hmap[size_t(j) * g_hnx + i]; if (!v) return false;
+    h = (v - 1) * 0.01f; return true;
+}
 // just the fence runs (no box edges) - the camera stays on your side of a fence (drivecam.cpp)
 bool NbashBlockFenceOnly(std::vector<std::array<float, 4>>& out)
 {

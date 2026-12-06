@@ -1609,6 +1609,42 @@ void Draw(const DrawCall& d)
         return;
     }
 
+    {   // test (6 Dec 2026, walkable steps / curbs / ramps): "dumpgeo HASH ..." in nbash_rtest writes, for one frame, every triangle
+        // drawn with those pixel shaders (vertex position = first 3 floats of fetch slot of the first vertex binding) to
+        // capture\geo.txt, with each draw's world-view matrix (VS c4..c7), so the ground's shape can be turned into heights
+        static uint64_t geoReadAt = ~0ull, geoFrame = 0; static std::vector<uint64_t> geoPs; static FILE* geoF = nullptr; static bool geoDone = true;
+        if (g_frame % 60 == 4 && geoReadAt != g_frame)
+        {
+            geoReadAt = g_frame; char buf[512] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); }
+            const char* q = strstr(buf, "dumpgeo");
+            if (q && geoDone && geoPs.empty()) { q += 7; char* e; for (int k = 0; k < 16; k++) { uint64_t v = strtoull(q, &e, 16); if (e == q) break; geoPs.push_back(v); q = e; }
+                                                 geoFrame = g_frame + 1; geoDone = false; }
+            if (!q) { geoPs.clear(); geoDone = true; }
+        }
+        if (!geoDone && g_frame == geoFrame + 1 && geoF) { fclose(geoF); geoF = nullptr; geoDone = true; Logf("[rtest] wrote capture/geo.txt\n"); }
+        if (!geoDone && g_frame == geoFrame && std::find(geoPs.begin(), geoPs.end(), d.psHash) != geoPs.end() && !vs->shader->vertex_bindings().empty()
+            && (prim == 4 || prim == 6) && source == 0)
+        {
+            if (!geoF) geoF = fopen("capture/geo.txt", "w");
+            if (geoF)
+            {
+                const auto& vb = vs->shader->vertex_bindings()[0];
+                uint32_t fc = vb.fetch_constant, d0 = regs[0x4800 + fc * 2], d1 = regs[0x4800 + fc * 2 + 1];
+                uint32_t addr = d0 >> 2, size = (d1 >> 2) & 0xFFFFFF, endian = d1 & 3, stride = vb.stride_words ? vb.stride_words : 1;
+                uint32_t io = regs[XE_GPU_REG_VGT_INDX_OFFSET];
+                float wv[16]; memcpy(wv, &regs[XE_GPU_REG_SHADER_CONSTANT_000_X + 4 * 4], 64);
+                fprintf(geoF, "d ps %016llx prim %u n %u wv", (unsigned long long)d.psHash, prim, count);
+                for (float x : wv) fprintf(geoF, " %g", x);
+                fprintf(geoF, "\n");
+                auto pos = [&](uint32_t i, float* o) { uint64_t w = uint64_t(i + io) * stride; if (w + 3 > size) { o[0] = o[1] = o[2] = 0; return false; }
+                    const uint32_t* p = (const uint32_t*)PhysToHost((addr + uint32_t(w)) * 4); for (int k = 0; k < 3; k++) { uint32_t u = Swap32(p[k], endian); memcpy(&o[k], &u, 4); } return true; };
+                auto tri = [&](uint32_t a, uint32_t b, uint32_t c) { float A[3], B[3], C[3]; if (!pos(a, A) || !pos(b, B) || !pos(c, C)) return;
+                    fprintf(geoF, "t %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", A[0], A[1], A[2], B[0], B[1], B[2], C[0], C[1], C[2]); };
+                if (prim == 4) for (uint32_t i = 0; i + 2 < indices.size(); i += 3) tri(indices[i], indices[i + 1], indices[i + 2]);
+                else for (uint32_t i = 0; i + 2 < indices.size(); i++) { if (indices[i] == 0xFFFF || indices[i + 1] == 0xFFFF || indices[i + 2] == 0xFFFF) continue; tri(indices[i], indices[i + 1], indices[i + 2]); }
+            }
+        }
+    }
     Mark(1);
     // ---- constants
     SystemConstants sys{};

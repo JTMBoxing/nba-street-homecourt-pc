@@ -72,6 +72,7 @@ void NbashTrickMark(const char* name)
 
 namespace
 {
+    float g_roamGroundY = 0.0f;      // free roam: your height above the court (steps, ramp) - the camera rises with you
     const uint32_t kPos = 0x110D0, kBrain = 0x119B0, kTeam = 0x110C0, kInboundType = 0x114A4;   // kTeam: team object (same for the 3 team mates); kBrain: per-player AI data
     float Env(const char* n, float d) { const char* v = getenv(n); return v && *v ? float(atof(v)) : d; }
     int CamMode() { static const int m = [] { const char* v = getenv("NBASH_DRIVECAM"); return !v || !*v || *v == '0' ? 0 : !strcmp(v, "log") ? 1 : 2; }(); return m; }
@@ -1341,7 +1342,17 @@ PPC_FUNC(sub_82164D20)
                         if (t <= 0.0f || t >= 1.0f || u < 0.0f || u > 1.0f) continue;
                         best = std::min(best, std::max(0.0f, t - 0.35f / segLen));
                     }
-                if (best < 1.0f) { nex = ux + dx * best; nez = uz + dz * best; ney = std::max(1.2f, ney * best + 1.2f * (1.0f - best)); }
+                if (best < 1.0f)
+                {   // (user 6 Dec: when the camera comes in close it messes up the player) - it used to drop to chest height (1.2 m) as it
+                    //  came in, so near a wall it sat inside his head and shoulders. Now it rises instead and looks down over him: the
+                    //  closer the wall forces it, the higher it goes (up to 1.6 m above where it was)
+                    nex = ux + dx * best; nez = uz + dz * best;
+                    float dist = segLen * best, lift = std::clamp((2.2f - dist) / 2.2f, 0.0f, 1.0f);
+                    ney = ney + 1.1f * lift;
+                    // ...and looks at you rather than past you (tested: right against a wall it looked at the ground ahead and you
+                    //  were under the camera, off the picture)
+                    lx += (ux - lx) * lift * 0.8f; lz += (uz - lz) * lift * 0.8f; ly += (1.1f - ly) * lift * 0.8f;
+                }
             }
         }
     }
@@ -1354,6 +1365,7 @@ PPC_FUNC(sub_82164D20)
     float ramp = float(now - modeAt) / 2000.0f; if (ramp > 1) ramp = 1;
     float kc = 1.0f - std::exp(-(1.6f + 4.4f * ramp * ramp) * dt);
     if (NbashRoamActive()) kc = 1.0f - std::exp(-9.0f * dt);   // free roam: the camera stays right with you (the follow above is already smooth)
+    if (NbashRoamActive()) { ney += g_roamGroundY; ly += g_roamGroundY; }   // up a ramp or steps the camera keeps the same height above you
     cx += (nex - cx) * kc; cy += (ney - cy) * kc; cz += (nez - cz) * kc; clx += (lx - clx) * kc; cly += (ly - cly) * kc; clz += (lz - clz) * kc;
     nex = cx; ney = cy; nez = cz; lx = clx; ly = cly; lz = clz;
 
@@ -1824,6 +1836,41 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 lx = nx; lz = nz;
             }
             else have = false;
+        }
+        if (NbashRoamActive())
+        {   // 6 Dec 2026 (user: make steps, curbs and the ramp solid so I can walk up on them): the game keeps everyone at height 0, so
+            // free roam sets your height from the venue's ground map (NbashBlockGroundHeight): up a curb, a step or the ramp you rise
+            // with it; a rise of more than 0.45 m in one step (a ledge, a table, a wall) stops you like a wall; off an edge you drop.
+            // Where the map knows no ground, your height stays as it is. "nbash_noheights" in the game folder turns it off.
+            bool NbashBlockGroundHeight(float, float, float&);
+            static float roamY = 0.0f, hx = 0, hz = 0; static bool hHave = false; static uint64_t offAt = 0; static bool off = false;
+            if (NbashMs() - offAt > 1000) { offAt = NbashMs(); off = GetFileAttributesA("nbash_noheights") != INVALID_FILE_ATTRIBUTES; }
+            uint32_t ch = R32(me + 0x119B0); uint32_t court = CourtOf(me);
+            float px = RF(me + kPos), py = RF(me + kPos + 4), pz = RF(me + kPos + 8), cx = px, cy = py, cz = pz;
+            if (off) g_roamGroundY = 0.0f;
+            if (!off && Guest(ch) && Convert(ctx, base, court, true, cx, cy, cz))
+            {
+                if (!hHave || std::hypot(cx - hx, cz - hz) > 3.0f) { hx = cx; hz = cz; hHave = true; float h0; roamY = NbashBlockGroundHeight(cx, cz, h0) ? h0 : 0.0f; }
+                float h = roamY; bool known = NbashBlockGroundHeight(cx, cz, h);
+                bool blocked = known && h - roamY > 0.45f;
+                float wx = px, wz = pz;
+                if (blocked) { float bx = hx, by = 0, bz = hz; if (Convert(ctx, base, court, false, bx, by, bz)) { wx = bx; wz = bz; } cx = hx; cz = hz; }
+                else if (known) roamY = h > roamY ? h : std::max(h, roamY - 0.12f);       // up at once, down at a falling pace
+                float wy = roamY;
+                auto put = [&](uint32_t o) { if (!Guest(o)) return; uint32_t a, b2, c; memcpy(&a, &wx, 4); memcpy(&b2, &wy, 4); memcpy(&c, &wz, 4);
+                    W32(o, a); W32(o + 4, b2); W32(o + 8, c); };
+                if (blocked || std::fabs(py - wy) > 0.004f)
+                {
+                    for (uint32_t k : { 0xA0u, 0xB0u, 0x1200u, 0x12C0u, 0x1E50u, 0x1E80u }) put(ch + k);
+                    put(R32(ch + 0x18) + 0x130); put(R32(ch + 0x348) + 0x2C0); put(R32(ch + 0x354) + 0x2C0); put(R32(ch + 0x38C) + 0x70);
+                    for (uint32_t k : { 0x10u, 0x5F0u, 0x600u, 0x610u, 0x630u }) put(R32(ch + 0x394) + k);
+                    for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put(me + k);
+                }
+                static int nlog = 0; static float lastLogY = -99;
+                if (std::fabs(roamY - lastLogY) > 0.1f && nlog < 60) { nlog++; lastLogY = roamY; Log("[roam] ground: height %.2f at %.2f %.2f%s\n", roamY, cx, cz, blocked ? " (too high a step - stopped)" : ""); }
+                hx = cx; hz = cz; g_roamGroundY = roamY;
+            }
+            else { hHave = false; g_roamGroundY = 0.0f; }
         }
         if (NbashRoamActive())
         {   // research (6 Dec 2026, user: he only walks straight back and forth, locks onto the ball): with a file "nbash_walktrace" in the
