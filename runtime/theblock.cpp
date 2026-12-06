@@ -1054,15 +1054,17 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         // distances off both sidelines and by the corners, like the story's own scenes: each group faces its middle, a person alone
         // faces the court. Court frame: x along the length (half 11.33), z across (half 7.355).
         struct G { float x, z; }; struct Grp { std::vector<G> at; };
+        // (5 Dec, user: spread everyone out more, more natural) - well off the lines (3 - 8 m), groups 1.5 - 2 m apart, uneven
         static const Grp kGroups[] = {
-            { { { -7.6f, 9.1f }, { -6.4f, 10.3f } } },                    // two talking, near side
-            { { { 2.4f, 9.0f }, { 3.7f, 10.0f }, { 4.7f, 9.1f } } },      // three together
-            { { { -1.8f, 11.6f } } },                                     // one further back
-            { { { 8.8f, 10.4f } } },                                      // one by the near corner
-            { { { -4.6f, -9.5f }, { -3.3f, -10.4f } } },                  // two on the far side
-            { { { 3.0f, -11.2f } } },                                     // one far back on the far side
-            { { { 7.8f, -9.0f } } },
-            { { { 13.4f, -5.0f } } },                                     // one behind the far basket's corner
+            { { { -8.4f, 11.6f }, { -6.7f, 12.9f } } },                   // two talking, near side, well back
+            { { { 1.8f, 12.2f }, { 3.6f, 13.6f }, { 4.9f, 11.9f } } },    // three together further back
+            { { { -2.6f, 15.0f } } },                                     // one hanging back by the fence
+            { { { 10.5f, 13.4f } } },                                     // one off the near corner
+            { { { -5.6f, -11.8f }, { -3.8f, -13.1f } } },                 // two on the far side
+            { { { 3.4f, -14.6f } } },                                     // one far back on the far side
+            { { { 9.0f, -11.5f } } },
+            { { { 15.5f, -6.0f } } },                                     // one behind the far basket's corner
+            { { { -15.8f, 3.5f } } },                                     // one behind the near basket
         };
         for (auto& g : kGroups)
         {

@@ -658,8 +658,10 @@ PPC_FUNC(sub_820F6F48)
                         roamUser = ctx.r6.u32; g_user = ctx.r6.u32; g_userSeen = NbashMs();
                         if (ctx.r4.u32 == 2 && ctx.r5.u32 != 32) { static int n = 0; if (n++ < 10) Log("[roam] you (%08X): class %u -> 32 (you control him)\n", ctx.r6.u32, ctx.r5.u32); ctx.r5.u64 = 32; }
                         if (ctx.r4.u32 == 7 && ctx.r5.u32 != 118) ctx.r5.u64 = 118;      // no ball carrier / inbound gameplay for you either
-                        { bool NbashRecruitRoam(); if (NbashRecruitRoam())
-                          {   // recruit court (alone or with the two team mates: layer 5 113 keeps pulling you back to a spot): nothing walks you back to the inbound spot (you are walked by hand, see NbashBlockWalkPeople)
+                        {   // (5 Dec, user: the created baller must not lock onto anything or anyone, balls included) - everywhere in free roam
+                            // his offense / defense / marking layers get the null behaviours (66 / 88 / 112): nothing steers him to a spot, a
+                            // man or the ball (the game had 113 there - a spot to go back to)
+                          {
                               static const uint32_t me3[8] = { 0, 0, 0, 66, 88, 112, 0, 0 };
                               uint32_t L = ctx.r4.u32; if (L < 8 && me3[L] && ctx.r5.u32 != me3[L]) ctx.r5.u64 = me3[L];
                           } }
@@ -1794,12 +1796,13 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             for (uint32_t o = 0; o < 0x1000; o += 4)
             {
                 float f = RF(court + o), nf = 0;
-                if (std::fabs(f - 11.33f) < 0.02f) nf = 70.0f; else if (std::fabs(f - 7.355f) < 0.015f) nf = 60.0f;
-                else if (std::fabs(f - 22.66f) < 0.02f) nf = 140.0f; else if (std::fabs(f - 14.71f) < 0.02f) nf = 120.0f;
+                // (5 Dec, user: the whole venue walkable) - 400 x 400 m
+                if (std::fabs(f - 11.33f) < 0.02f) nf = 200.0f; else if (std::fabs(f - 7.355f) < 0.015f) nf = 200.0f;
+                else if (std::fabs(f - 22.66f) < 0.02f) nf = 400.0f; else if (std::fabs(f - 14.71f) < 0.02f) nf = 400.0f;
                 // (5 Dec: the story courts have their own sizes - the hometown playground is 22.6 x 14.48 - so in free roam any value
                 //  near a court half length / half width / length / width is taken; each one is logged)
-                else if (NbashRoamActive() && f > 11.0f && f < 11.6f) nf = 70.0f; else if (NbashRoamActive() && f > 7.0f && f < 7.5f) nf = 60.0f;
-                else if (NbashRoamActive() && f > 22.0f && f < 23.2f) nf = 140.0f; else if (NbashRoamActive() && f > 14.0f && f < 15.0f) nf = 120.0f;
+                else if (NbashRoamActive() && f > 11.0f && f < 11.6f) nf = 200.0f; else if (NbashRoamActive() && f > 7.0f && f < 7.5f) nf = 200.0f;
+                else if (NbashRoamActive() && f > 22.0f && f < 23.2f) nf = 400.0f; else if (NbashRoamActive() && f > 14.0f && f < 15.0f) nf = 400.0f;
                 if (nf != 0) { Log("[theblock] court +%X: %.3f -> %.0f\n", o, f, nf); WF(court + o, nf); n++; }
             }
             Log("[theblock] court %08X: %d size values opened up (walk anywhere)\n", court, n);

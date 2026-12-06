@@ -8,7 +8,10 @@ import struct, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blockspots import big_files
 MARGIN = 3.0
-SEATNEAR = 6.0   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
+SEATNEAR = 6.0
+# per court, seats taken out on one side (world x below this): tested 5 Dec on the hometown playground - with the seats west of the
+# match court in, the game sat crowd members in the air on the courts; with them out, nobody
+SEATS_WEST_OF = { 'hometown_playground': 4.1 }   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
 def courts(cd):
     pts = [struct.unpack('>3f', cd[i:i+12]) for i in range(0, len(cd) - 11, 32)]; out = []
     for i in range(len(pts) - 3):
@@ -24,7 +27,8 @@ for court in sys.argv[3:]:
     rects = courts(fs.get('courtdata.bin', b'')); d = bytearray(fs['crowdlocator.bin']); n = 0
     for i in range(len(d) // 56):
         x, y, z = struct.unpack('>3f', d[i*56+8:i*56+20])
-        near = any(r[0] - SEATNEAR < x < r[1] + SEATNEAR and r[2] - SEATNEAR < z < r[3] + SEATNEAR for r in rects)
+        west = court in SEATS_WEST_OF and x < SEATS_WEST_OF[court]
+        near = west or any(r[0] - SEATNEAR < x < r[1] + SEATNEAR and r[2] - SEATNEAR < z < r[3] + SEATNEAR for r in rects)
         if struct.unpack('>I', d[i*56:i*56+4])[0] == 3 and near:
             # kind 3 = a seat. Tested 5 Dec: with the seats in, the game sat crowd members on the court next to you (in the air);
             # with every seat taken out they are gone - so all seats go (the bleachers are empty)
