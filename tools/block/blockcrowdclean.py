@@ -30,7 +30,10 @@ ENCLOSURE = { 'hometown_playground': (-8.9, 16.1, -26.9, 32.5) }
 # there is no mirror. What did change between loads: the court's crowd file is in TWO archives - envdb.big (modded) and the court's
 # own environment.big (it was NOT modded, so some loads used the original spots). The mod file now goes into both:
 # game/mods/envdb/... and game/mods/environment/data/environment/<court>/crowdlocator.bin.)
-MIRROR_EITHER = {}
+MIRROR_EITHER = { 'hometown_playground': True }
+# (6 Dec 2026, user's screen right after: two men sitting in the air on the main court, between the player (world -0.6, 22.2) and the
+#  red court - exactly where the north stand's seats land mirrored. So the mirror IS real, just not every load (three loads in a row
+#  had none). Back to the both-ways test: the north stand stays empty, nobody sits on the main court.)
 COMPENSATE_Z = {}
 BLEACHERS = { 'hometown_playground': [(9.9, 14.0, -9.8, 9.8), (-4.2, 4.6, -18.8, -14.8)] }   # seats this close to a court go (tested: one of them sat a person on the court); the bleachers further out stay
 def courts(cd):
