@@ -390,6 +390,11 @@ static std::atomic<uint64_t> s_swapAt{0};
 // 6 Dec 2026 (user: a cool transition after you pick your team mates): the camera cranes up high over the court (2 s), that aerial view
 // holds (drifting) while the game reloads the court with your team, then it swoops back down behind you (2.4 s)
 static std::atomic<uint64_t> s_craneUpAt{0}, s_craneDownAt{0};
+static std::atomic<uint64_t> s_acceptAt{0}, s_holdSince{0}; static std::atomic<int> s_acceptIdx{0}; static std::atomic<bool> s_holdForMatch{false};
+extern std::atomic<uint64_t> g_matchCamAt;   // drivecam.cpp
+// (6 Dec 2026, user: after I make my player the recruit music must not play) - the story's loading / transition steps count as free
+// roam for the music: the recruit court loading, the team swap after recruiting, and the hold between them (music.cpp)
+bool NbashRoamLoading() { int ph = s_recPhase.load(); return s_roamPending.load() || (ph >= 1 && ph <= 7) || s_freezeShow.load() || s_craneUpAt.load() != 0; }
 int NbashCranePhase(float& t)
 {
     uint64_t n = NbashMs();
@@ -454,9 +459,17 @@ void NbashRoamHudInit()
 static std::atomic<int> s_wantIdx{0};
 void NbashStoryRoamAccept(int hubIdx)
 {
-    if (!s_roamOn.load()) return;
-    s_roamOn = false; g_blockLaunched = false; s_wantMatch = true; s_wantIdx = hubIdx < 0 ? 0 : hubIdx;
-    Log("[roam] challenge %d accepted - back to the story for the real match\n", s_wantIdx.load());
+    if (!s_roamOn.load() || s_acceptAt.load()) return;
+    // (6 Dec 2026, user: the original select screen pops up when a match starts) - the camera cranes up over the court first, then the
+    // court's last picture holds (drifting) through the hub until the match is on screen, and the match fades in
+    s_acceptIdx = hubIdx < 0 ? 0 : hubIdx; s_acceptAt = NbashMs() + 2300; s_craneUpAt = NbashMs() + 150; s_craneDownAt = 0;
+    Log("[roam] challenge %d accepted - craning up, then back to the story for the real match\n", s_acceptIdx.load());
+}
+static void AcceptNow()
+{
+    s_roamOn = false; g_blockLaunched = false; s_wantMatch = true; s_wantIdx = s_acceptIdx.load();
+    BlackOn(40000); s_freezeShow = true; s_holdForMatch = true; s_holdSince = NbashMs();
+    Log("[roam] challenge %d - back to the story for the real match\n", s_wantIdx.load());
     RoamQueue("_global.CmdGame.QuitMatch");
 }
 // the hub's challenge ids: GetChallengeList asks sub_821DF6C8(list, ids out, count out) for them
@@ -490,7 +503,7 @@ PPC_FUNC(sub_821AB450)
     uint64_t now = NbashMs(); if (now - s_hubCallAt.load() < 2000) return; s_hubCallAt = now;   // (it lists twice in a row)
     { void NbashStoryPlayersReset(); NbashStoryPlayersReset(); }   // the next world brings its own players
     if (s_roamOn.exchange(false)) { g_blockLaunched = false; }
-    if (s_wantMatch.exchange(false)) { s_inMatch = true; Log("[roam] hub: starting the real match\n"); }
+    if (s_wantMatch.exchange(false)) { s_inMatch = true; void NbashBlockCourtRestore(); NbashBlockCourtRestore(); Log("[roam] hub: starting the real match\n"); }
     else { s_inMatch = false; s_roamPending = true; s_wantIdx = 0; Log("[roam] hub: loading the court for free roam\n"); }
     if (s_recPhase.load() == 3) { s_recPhase = 4; NbashScriptPress("J", 200, 600); Log("[recruit] team signed - Team Details accepted\n"); }   // it is up over the hub
     if (GetFileAttributesA("nbash_stayhub") != INVALID_FILE_ATTRIBUTES) { Log("[roam] research: nbash_stayhub - staying on the hub\n"); return; }   // (the Start menu work: see the hub)
@@ -788,6 +801,18 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
         else { s_teamCloseAt = 0; BlackOff(900); Log("[recruit] Team Details would not close - shown\n"); }
     }
     if (s_teamCloseAt && s_recPhase.load() != 6) s_teamCloseAt = 0;
+    if (s_acceptAt.load() && NbashMs() >= s_acceptAt.load()) { s_acceptAt = 0; AcceptNow(); }
+    if (s_holdForMatch.load())
+    {   // the hold into the match ends once the match camera has been running with you in it for a moment (or after 30 s)
+        static uint64_t seenFrom = 0; uint64_t n = NbashMs(), cam = g_matchCamAt.load();
+        bool live = s_inMatch.load() && cam > s_holdSince.load() + 1500 && n - cam < 200;
+        if (!live) seenFrom = 0; else if (!seenFrom) seenFrom = n;
+        if ((seenFrom && n - seenFrom > 900) || n - s_holdSince.load() > 30000)
+        {
+            s_holdForMatch = false; s_craneUpAt = 0; s_freezeShow = false; BlackOff(0); seenFrom = 0;
+            Log("[roam] the match is on screen - the hold ends\n");
+        }
+    }
     if (s_swapAt.load() && NbashMs() >= s_swapAt.load())
     {
         s_swapAt = 0; BlackOn(20000); s_freezeShow = true;   // held from leaving the court until free roam is back - on the court's last picture (user: no black screen)

@@ -59,7 +59,11 @@ int NbashAnyTrickMs(const char** name) { uint64_t t = g_trickMs.load(); if (!t) 
 // story free roam: each person's pose at his spot (pl -> 1 leaning back on the fence, 0 standing), set where he is placed
 static std::mutex g_roamPoseMx; static std::map<uint32_t, int> g_roamPose; static std::map<uint32_t, int> g_roamPoseAge;   // passes since the pose was given
 
+#include <atomic>
+extern std::atomic<uint64_t> g_matchCamAt;
+std::atomic<uint64_t> g_matchCamAt{0};   // blockmode.cpp: a match world with you in it is on screen
 namespace render { extern std::atomic<int> g_shotBurstFrames; }
+bool NbashStoryMatchActive();   // blockmode.cpp
 void NbashTrickMark(const char* name)
 {
     g_trickName = name; g_trickMs = NbashMs();
@@ -72,11 +76,15 @@ void NbashTrickMark(const char* name)
 
 namespace
 {
-    float g_roamGroundY = 0.0f;      // free roam: your height above the court (steps, ramp) - the camera rises with you
+    struct CourtOpen { uint32_t addr; float orig, now; }; static std::vector<CourtOpen> g_courtOpened; static uint32_t opened = 0;   // walk-anywhere court sizes (put back for matches)
+float g_roamGroundY = 0.0f;      // free roam: your height above the court (steps, ramp) - the camera rises with you
     const uint32_t kPos = 0x110D0, kBrain = 0x119B0, kTeam = 0x110C0, kInboundType = 0x114A4;   // kTeam: team object (same for the 3 team mates); kBrain: per-player AI data
     float Env(const char* n, float d) { const char* v = getenv(n); return v && *v ? float(atof(v)) : d; }
     int CamMode() { static const int m = [] { const char* v = getenv("NBASH_DRIVECAM"); return !v || !*v || *v == '0' ? 0 : !strcmp(v, "log") ? 1 : 2; }(); return m; }
-    bool Baseline() { static const bool b = [] { const char* v = getenv("NBASH_INBOUND"); return v && !strcmp(v, "baseline"); }(); return b; }
+    bool StoryMatchNow() { return ::NbashStoryMatchActive(); }
+    // (6 Dec 2026, user: in the story match my player is not playing right - he stood behind the fence with the ball) - the story
+    //  playgrounds are fenced right behind the baseline, so story matches keep the game's own inbound
+    bool Baseline() { static const bool b = [] { const char* v = getenv("NBASH_INBOUND"); return v && !strcmp(v, "baseline"); }(); return b && !StoryMatchNow(); }
     bool NoPress() { static const bool b = [] { const char* v = getenv("NBASH_NOPRESS"); return v && *v == '1'; }(); return b; }
     bool Any() { return CamMode() || Baseline() || NoPress(); }
     bool Guest(uint32_t a) { return a >= 0x40000000 && a < 0xF0000000; }
@@ -825,6 +833,7 @@ PPC_FUNC(sub_82164D20)
     float ux, uy, uz;
     if (!CourtPos(ctx, base, u, ux, uy, uz)) return;
     const float meX = ux, meZ = uz;   // the user himself (free roam: the camera always follows him, never the ball)
+    g_matchCamAt = NbashMs();         // a match world with you in it is on screen (blockmode.cpp: the hold into a story match ends)
     { extern bool NbashBlockMode(); extern bool NbashBlockLaunched(); void NbashBlockTick(float, float);
       if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive()))
       {
@@ -1387,10 +1396,16 @@ PPC_FUNC(sub_82164D20)
         }
         {   // the crane after you pick your team (blockmode.cpp): up over the court, then back down to you
             int NbashCranePhase(float&); float ct = 0; int cp = NbashCranePhase(ct);
+            // test: a file "nbash_cranetest" with "ex ey ez lx lz" holds the aerial shot in free roam (to frame it)
+            static uint64_t ctChk = 0; static bool ctOn = false; static float ctv[5] = { 0, 19, 27, 0, 3 };
+            if (NbashMs() - ctChk > 500) { ctChk = NbashMs(); ctOn = false; if (FILE* f = fopen("nbash_cranetest", "r")) { ctOn = fscanf(f, "%f %f %f %f %f", &ctv[0], &ctv[1], &ctv[2], &ctv[3], &ctv[4]) == 5; fclose(f); } }
+            static float cv[5] = { 0.0f, 26.0f, 19.0f, 0.0f, 4.5f };   // the aerial shot: eye x, height, z; look x, z
+            if (ctOn) { memcpy(cv, ctv, sizeof cv); cp = 1; ct = 1; }
             if (cp)
             {
                 float t = std::clamp(ct, 0.0f, 1.0f), e = t * t * (3 - 2 * t); if (cp == 2) e = 1 - e;
-                const float ax = 0.0f, ay = g_roamGroundY + 24.0f, az = 19.0f, bx = 0.0f, by = g_roamGroundY, bz = -2.0f;   // high over the court
+                // high over the court, the whole court and everyone on it in the picture (user: so it is not a separate scene)
+                const float ax = cv[0], ay = g_roamGroundY + cv[1], az = cv[2], bx = cv[3], by = g_roamGroundY, bz = cv[4];
                 nex += (ax - nex) * e; ney += (ay - ney) * e; nez += (az - nez) * e;
                 lx += (bx - lx) * e; ly += (by - ly) * e; lz += (bz - lz) * e;
             }
@@ -2167,7 +2182,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
     // 4 Dec scan) and the player stopped exactly at that corner.  The Block makes them big so the whole park is open.
     // NBASH_BLOCK_OPEN=0 keeps the court limits.
     {
-        static uint32_t opened = 0; uint32_t court = CourtOf(me);
+        uint32_t court = CourtOf(me);
         static const bool open = !(getenv("NBASH_BLOCK_OPEN") && *getenv("NBASH_BLOCK_OPEN") == '0');
         if (open && Guest(court) && opened != court)
         {
@@ -2182,7 +2197,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 //  near a court half length / half width / length / width is taken; each one is logged)
                 else if (NbashRoamActive() && f > 11.0f && f < 11.6f) nf = 200.0f; else if (NbashRoamActive() && f > 7.0f && f < 7.5f) nf = 200.0f;
                 else if (NbashRoamActive() && f > 22.0f && f < 23.2f) nf = 400.0f; else if (NbashRoamActive() && f > 14.0f && f < 15.0f) nf = 400.0f;
-                if (nf != 0) { Log("[theblock] court +%X: %.3f -> %.0f\n", o, f, nf); WF(court + o, nf); n++; }
+                if (nf != 0) { Log("[theblock] court +%X: %.3f -> %.0f\n", o, f, nf); g_courtOpened.push_back({ court + o, f, nf }); WF(court + o, nf); n++; }
             }
             Log("[theblock] court %08X: %d size values opened up (walk anywhere)\n", court, n);
         }
@@ -2197,6 +2212,17 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
     }
 }
 
+// 6 Dec 2026 (user: after recruiting the match ran outside the court, my player kept backing up): the court object is kept for the real
+// match, so the walk-anywhere sizes (200 / 400 m) were still in it - the match laid itself out on a 400 m court (players at 200, 200).
+// Every value opened up is put back when the real match comes (blockmode.cpp calls this) and the court is opened again in free roam.
+void NbashBlockCourtRestore()
+{
+    if (g_courtOpened.empty()) return;
+    int n = 0;
+    for (auto& c : g_courtOpened) if (Guest(c.addr) && std::fabs(RF(c.addr) - c.now) < 0.01f) { WF(c.addr, c.orig); n++; }
+    Log("[theblock] court sizes put back for the real match (%d of %zu values)\n", n, g_courtOpened.size());
+    g_courtOpened.clear(); opened = 0;
+}
 // 6 Dec 2026 (user: the people on the bleachers and outside the fence must stay, not pop out as I move / turn the camera). The crowd
 // draw (sub_822215A8) tests each person against the GAME's camera frustum (sub_82232730, 6 planes) - in free roam the picture comes
 // from our own camera, so people the game thinks are out of its view vanished from ours. In The Block the crowd's test always passes.
