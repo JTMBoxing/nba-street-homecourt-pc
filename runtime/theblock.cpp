@@ -1095,7 +1095,7 @@ namespace
                     auto it = g_ratings.find(id); int t = 0;
                     for (int a = 0; a < 8; a++) { int r = it != g_ratings.end() ? it->second.r[a] : 0; t += r; v.cardLabels.push_back(kAttr[a]); v.cardVals.push_back(r); }
                     v.cardName = c.names; v.cardOvr = (t + 4) / 8;
-                    snprintf(b, sizeof b, "%s  -  %d of 2 picked", c.kind == "joined" ? "On your team" : "Playground baller", joined); v.cardSub = b;
+                    snprintf(b, sizeof b, "%s  -  %d of 2 picked", c.kind == "joined" ? "On your team" : "Playground baller", std::min(joined, 2)); v.cardSub = b;
                 }
                 v.footer = "A recruit   B leave"; break;
             }
@@ -1266,31 +1266,39 @@ bool NbashBlockRecruitCam(float& ex, float& ez, float& lx, float& lz)
     // (from the line to you when his facing is not known)
     // (user 6 Dec: it has to be his FRONT) - the camera goes on your side of him, off to an angle so you are not in the way, and he is
     // turned to face the camera while the card is open (drivecam.cpp writes his heading every frame: NbashBlockRecruitFaceCam)
-    float bx = d0x, bz = d0z; const bool faced = false;
-    const float dist = 3.9f, side = 0.75f;
-    // (he turns to face you when you walk up, so his front is toward you: the camera is over your shoulder, 20-45 degrees off)
+    // (he does not turn for us - the game decides how he stands - so the camera goes where his body really faces: drivecam.cpp
+    //  reports it from character +0xE0; over your shoulder only when that is not known)
+    float bx = d0x, bz = d0z; bool faced = false;
+    { uint32_t id = g_crews[g_station].ids.empty() ? 0 : g_crews[g_station].ids[0]; auto f = g_facing.find(id); if (f != g_facing.end()) { bx = f->second.first; bz = f->second.second; faced = true; } }
+    const float side = 0.75f;
+    static const float kAngFace[] = { 0.0f, 0.3f, -0.3f, 0.55f, -0.55f, 0.8f, -0.8f };
     static const float kAngYou[] = { 0.45f, -0.45f, 0.35f, -0.35f, 0.6f, -0.6f, 0.8f, -0.8f };
-    const float* kAng = kAngYou; const int nAng = 8;
+    const float* kAng = faced ? kAngFace : kAngYou; const int nAng = faced ? 7 : 8;
     float bestS = -1e9f;
+    // (v284, test: Bobby's front was outside the fence and the camera swung 46 degrees round Alonzo, to his side) - in front of him it
+    //  comes closer (3.9 / 3.0 / 2.4 m) before it turns off his front
+    static const float kDist[] = { 3.9f, 3.0f, 2.4f };
+    for (int di = 0; di < 3; di++)
     for (int ai = 0; ai < nAng; ai++)
     {
-        float a = kAng[ai];
+        float a = kAng[ai]; const float dist = kDist[di];
         float dx = bx * std::cos(a) - bz * std::sin(a), dz = bx * std::sin(a) + bz * std::cos(a);
         float cx = rx + dx * dist, cz = rz + dz * dist;
         float fx = -dx, fz = -dz, sx = -fz, sz = fx;               // camera forward; its right
-        float score = 0;
+        float score = -(3.9f - dist) * 1.5f;   // (closer only when it has to be)
         auto blocks = [&](float px, float pz, float r) {          // within r of the camera, or of the line camera -> him
             float vx = rx - cx, vz = rz - cz, L = vx * vx + vz * vz; float t = L > 0 ? std::clamp(((px - cx) * vx + (pz - cz) * vz) / L, 0.0f, 0.9f) : 0;
             return std::hypot(px - (cx + vx * t), pz - (cz + vz * t)) < r; };
         for (auto& oc : g_onCourt) { if (oc.first == g_station) continue; Spot p = Live(oc); if (blocks(p.x, p.z, 0.75f)) score -= 100; }
         if (std::hypot(g_ux - cx, g_uz - cz) < 0.9f) score -= 100;
         if (blocks(g_ux, g_uz, 0.55f)) score -= 60;                 // you in front of him
-        score += 2.0f * ((g_ux - rx) * sx + (g_uz - rz) * sz);      // you to the right of him (behind the card)
-        score -= std::fabs(a);                                        // as near his front (your side) as it can be
+        score += (faced ? 0.3f : 2.0f) * ((g_ux - rx) * sx + (g_uz - rz) * sz);   // you to the right of him (behind the card)
+        score -= std::fabs(a) * (faced ? 4.0f : 1.0f);                          // as square on to his front as the court allows
         if (faced) score -= std::fabs(a) * 2.0f;                     // as square on to his front as the court allows
-        if (std::fabs(cx) > 12.3f || std::fabs(cz) > 12.3f) score -= 40;  // (outside the fence: looking through the wire)
+        if (std::fabs(cx) > 12.3f || std::fabs(cz) > 12.3f) score -= 200;  // (outside the fence: looking through the wire)
         if (score > bestS) { bestS = score; ex = cx; ez = cz; lx = rx + sx * side; lz = rz + sz * side; }
     }
+    { static uint64_t lg = 0; if (NbashMs() - lg > 3000) { lg = NbashMs(); Log("[recruit] card cam: him %.2f %.2f facing %s %.2f %.2f -> camera %.2f %.2f\n", rx, rz, faced ? "known" : "unknown", bx, bz, ex, ez); } }
     return true;
 }
 bool NbashBlockRecruitView(float& x, float& z) { float a, b; return NbashBlockRecruitCam(a, b, x, z); }

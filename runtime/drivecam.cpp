@@ -62,6 +62,7 @@ static std::mutex g_roamPoseMx; static std::map<uint32_t, int> g_roamPose; stati
 #include <atomic>
 extern std::atomic<uint64_t> g_matchCamAt;
 std::atomic<uint64_t> g_matchCamAt{0};   // blockmode.cpp: a match world with you in it is on screen
+std::atomic<uint32_t> g_myBaller{0};     // your created baller (id 900-999) in a story match
 namespace render { extern std::atomic<int> g_shotBurstFrames; }
 bool NbashStoryMatchActive();   // blockmode.cpp
 void NbashTrickMark(const char* name)
@@ -710,7 +711,7 @@ PPC_FUNC(sub_820F6F48)
                 static uint64_t opChk = 0; static bool opOff = false;   // research: a file "nbash_oneplayer_off" turns it off live
                 if (NbashMs() - opChk > 1000) { opChk = NbashMs(); opOff = GetFileAttributesA("nbash_oneplayer_off") != INVALID_FILE_ATTRIBUTES; }
                 const bool onePlayer = onePlayerEnv && !opOff;
-                static std::atomic<uint32_t> mine{0};
+                auto& mine = g_myBaller;
                 if (onePlayer && ctx.r4.u32 == 2 && NbashStoryMatchActive() && Guest(ctx.r6.u32))
                 {
                     uint32_t ch = R32(ctx.r6.u32 + 0x119B0); uint32_t cid = Guest(ch) ? R32(ch + 0x68) : 0;
@@ -723,7 +724,28 @@ PPC_FUNC(sub_820F6F48)
                         if (ctx.r6.u32 == mine.load() && (ctx.r5.u32 == 31 || ctx.r5.u32 == 33 || ctx.r5.u32 == 34))
                         { static int n = 0; if (n++ < 40) Log("[match] you keep control (class %u -> 32)\n", ctx.r5.u32); ctx.r5.u64 = 32; }   // (46/47: the inbound pass itself)
                         else if (ctx.r6.u32 != mine.load() && ctx.r5.u32 == 32)
-                        { static int n = 0; if (n++ < 40) Log("[match] player %08X (id %u) was to become you - stays AI (class 33)\n", ctx.r6.u32, cid); ctx.r5.u64 = 33; }
+                        {
+                            static int n = 0; if (n++ < 40) Log("[match] player %08X (id %u) was to become you - stays AI (class 33) (called from %08X, table %08X)\n", ctx.r6.u32, cid, (uint32_t)ctx.lr, ctx.r3.u32); ctx.r5.u64 = 33;
+                            // (6 Dec 2026: the class alone left your stick driving nobody - the controller follows its own "controlled player"
+                            //  pointer) - in his team's object and the player itself every field pointing at him is pointed at your baller
+                            uint32_t tm = R32(ctx.r6.u32 + kTeam), me2 = mine.load();
+                            // one level deeper too: objects the team points to (a controller / user object holding "his" player)
+                            if (Guest(tm) && Guest(me2) && R32(me2 + kTeam) == tm)
+                                for (uint32_t po = 0; po < 0x400; po += 4)
+                                {
+                                    uint32_t obj = R32(tm + po); if (!Guest(obj) || obj == ctx.r6.u32 || obj == me2 || R32(obj + kTeam) == tm) continue;   // (not a player)
+                                    for (uint32_t o = 0; o < 0x200; o += 4)
+                                        if (R32(obj + o) == ctx.r6.u32 && [&] {
+                                                for (int k = -2; k <= 2; k++) { if (!k) continue; uint32_t q = R32(obj + o + 4 * k); if (Guest(q) && q != ctx.r6.u32 && R32(q + kTeam) == tm) return false; }
+                                                return true; }())
+                                        { static int m = 0; if (m++ < 30) Log("[match] team %08X +%X -> %08X +%X pointed at %08X - now at your baller %08X\n", tm, po, obj, o, ctx.r6.u32, me2); W32(obj + o, me2); }
+                                }
+                            if (Guest(tm) && Guest(me2) && R32(me2 + kTeam) == tm)
+                                for (uint32_t o = 4; o < 0x800; o += 4)
+                                    if (R32(tm + o) == ctx.r6.u32 && [&] {   // (not a roster slot: no team mate in the fields next to it)
+                                            for (int k = -2; k <= 2; k++) { if (!k) continue; uint32_t q = R32(tm + o + 4 * k); if (Guest(q) && q != ctx.r6.u32 && R32(q + kTeam) == tm) return false; }
+                                            return true; }()) { static int m = 0; if (m++ < 30) Log("[match] team %08X +%X pointed at %08X - now at your baller %08X\n", tm, o, ctx.r6.u32, me2); W32(tm + o, me2); }
+                        }
                     }
                 }
             }
@@ -827,11 +849,38 @@ PPC_FUNC(sub_820F6F48)
     __imp__sub_820F6F48(ctx, base);
 }
 
+// 6 Dec 2026 (user: it still switches me to whoever has the ball) - the game's human control is a controller port on the player's
+// character object (+0x119B0, field +684 = 0x2AC; -1 = AI). sub_821236A0 gives class 32 (cAssignUser) to whichever player has a port,
+// and a pass / steal / switch moves the port to another team mate. In a story match the port is pinned to your created baller:
+// any team mate holding it gives it back. nbash_oneplayer_off / NBASH_ONEPLAYER=0 turn it off.
+bool NbashStoryMatchActive();
+static void PinControlToMine()
+{
+    static const bool onePlayerEnv = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
+    static uint64_t chk = 0; static bool off = false;
+    if (NbashMs() - chk > 1000) { chk = NbashMs(); off = GetFileAttributesA("nbash_oneplayer_off") != INVALID_FILE_ATTRIBUTES; }
+    if (!onePlayerEnv || off || !NbashStoryMatchActive() || NbashRoamActive()) return;
+    uint32_t mine = g_myBaller.load(); if (!Guest(mine)) return;
+    uint32_t myCh = R32(mine + kBrain); if (!Guest(myCh)) return; uint32_t myTeam = R32(mine + kTeam);
+    for (auto& a : g_players)
+    {
+        uint32_t pl = a.load(); if (!Guest(pl) || pl == mine || R32(pl + kTeam) != myTeam) continue;
+        uint32_t ch = R32(pl + kBrain); if (!Guest(ch)) continue;
+        int32_t port = int32_t(R32(ch + 684)); if (port == -1) continue;
+        if (int32_t(R32(myCh + 684)) == -1) W32(myCh + 684, uint32_t(port));
+        W32(ch + 684, 0xFFFFFFFFu);
+        static int n = 0; if (n++ < 40) Log("[match] controller %d was moved to team mate %08X - back on your baller %08X\n", port, pl, mine);
+    }
+}
+extern "C" PPC_FUNC(__imp__sub_821236A0);
+PPC_FUNC(sub_821236A0) { PinControlToMine(); __imp__sub_821236A0(ctx, base); }
+
 // ---------------------------------------------------------------- camera
 extern "C" PPC_FUNC(__imp__sub_82164D20);
 PPC_FUNC(sub_82164D20)
 {
     uint32_t out = ctx.r7.u32, camSelf = ctx.r3.u32, camIface = ctx.r4.u32;
+    PinControlToMine();
     __imp__sub_82164D20(ctx, base);
     if (!CamMode() || !Guest(out)) return;
     uint32_t u = g_user.load();
@@ -1041,6 +1090,7 @@ PPC_FUNC(sub_82164D20)
             target = rim > 0 ? 0.0f : 3.14159265f;
         }
     }
+    const float playTarget = target;   // (story match: the end the play goes toward, before the inbound view changes it)
     // shot / lay-up / dunk: the camera keeps its distance (no zoom) and just travels with the ball to the hoop
     float lookUp = 0;
     {
@@ -1192,6 +1242,14 @@ PPC_FUNC(sub_82164D20)
         if (end) { g_tpArm = 0; g_tpHave = false; phase = 0; LX.clear(); LZ.clear(); LC.clear(); }
     }
 
+    {   // 6 Dec 2026 (user: don't track the ball, track my created player - 2K MyPLAYER style): in a story match the camera's
+        // subject is always your created baller, never the ball carrier, a pass receiver, a loose ball or the inbounder. Which end it
+        // looks toward still comes from the play (offense / defense). The inbound / made-basket wide views are not used.
+        bool NbashStoryMatchActive();
+        uint32_t mb = g_myBaller.load(); float mx2, my2, mz2;
+        if (NbashStoryMatchActive() && !NbashRoamActive() && Guest(mb) && CourtPos(ctx, base, mb, mx2, my2, mz2))
+        { ux = mx2; uz = mz2; follow = mb; loose = false; inbView = false; ballUp = 0; lookUp = 0; target = playTarget; }
+    }
     float dt = (g_lastCam && now - g_lastCam < 200) ? float(now - g_lastCam) / 1000.0f : 0.016f; g_lastCam = now;
     static float sx = 0, sz = 0, side = 1.0f;
     if (!g_yawInit) { g_yaw = target; g_yawInit = true; sx = ux; sz = uz; }
@@ -1320,7 +1378,11 @@ PPC_FUNC(sub_82164D20)
             lx = ux + ox * PA; ly = PL - tilt * 0.4f; lz = uz + oz * PA;
             inbView = false;
             camDone:;
-            if (NbashRoamActive())
+            // (6 Dec 2026, user: 2K-style match camera - the gate and trees must never block the view in a match, without touching the
+            //  gameplay) - in story matches the same fence / wall check keeps the camera inside the fence; there it rises instead of
+            //  coming in close, so it looks down over the wire with the floor in view
+            const bool matchCam = NbashStoryMatchActive() && !NbashRoamActive();
+            if (NbashRoamActive() || matchCam)
             {   // 6 Dec 2026 (user: the camera goes through walls - dark, odd colours on screen): the camera may not sit inside a solid box
                 // (solid_<court>.txt, with its height): along the line from you to the camera, the first wall it would cross stops it 0.35 m
                 // short, on your side
@@ -1357,7 +1419,14 @@ PPC_FUNC(sub_82164D20)
                         if (t <= 0.0f || t >= 1.0f || u < 0.0f || u > 1.0f) continue;
                         best = std::min(best, std::max(0.0f, t - 0.35f / segLen));
                     }
-                if (best < 1.0f)
+                if (best < 1.0f && matchCam)
+                {   // match: at most 30% closer (it keeps its distance to see the play), the rest is made up in height
+                    float keep = std::max(best, 0.7f), pulled = 1.0f - best;
+                    if (best < 0.7f) { nex = ux + dx * keep; nez = uz + dz * keep; }
+                    else { nex = ux + dx * best; nez = uz + dz * best; }
+                    ney += 6.0f * pulled; ly += (0.6f - ly) * std::min(1.0f, pulled);
+                }
+                else if (best < 1.0f)
                 {   // (user 6 Dec: when the camera comes in close it messes up the player) - it used to drop to chest height (1.2 m) as it
                     //  came in, so near a wall it sat inside his head and shoulders. Now it rises instead and looks down over him: the
                     //  closer the wall forces it, the higher it goes (up to 1.6 m above where it was)
@@ -2024,10 +2093,6 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 // facing the court, every pass (5 Dec: the heading at +0x74 points the other way round from the walking direction's
                 // atan2 - the story's own fence leaner at the left baseline has 270, facing the court)
                 // facing his group's middle, or the court's (0, 0)
-                {   // (6 Dec 2026, user: the recruit card must show his FRONT) - the baller whose card is open faces the camera instead
-                    uint32_t NbashBlockRecruitFaceCam(float&, float&); float fcx, fcz;
-                    if (NbashBlockRecruitFaceCam(fcx, fcz) == R32(ch + 0x68)) { ftx = fcx; ftz = fcz; }
-                }
                 { float deg0 = std::atan2(-(ftx - hx), -(ftz - hz)) * 57.29578f; if (deg0 < 0) deg0 += 360.0f; uint32_t u0; memcpy(&u0, &deg0, 4); W32(ch + 0x74, u0); }
                 uint32_t court = CourtOf(R32(pl + kTeam) ? pl : me);
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), cx = px, cy = py, cz = pz;
@@ -2073,11 +2138,10 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 static uint32_t logged[16]; static int nl = 0; bool seen = false; for (int i = 0; i < nl; i++) if (logged[i] == id) seen = true;
                 if (!seen && nl < 16) { logged[nl++] = id; Log("[roam] player %u team %X raw %.1f %.1f -> court %s %.1f %.1f\n", id, team, rx, rz, ok ? "ok" : "FAILED", px, pz); }
                 if (ok) NbashBlockPersonAt(id, rel, px, pz);
-                {   // the baller whose recruit card is open faces the camera - also when he is not on a side spot (the side-spot loop
-                    // stops when the spots run out); same heading rule as there (character +0x74, degrees)
-                    uint32_t NbashBlockRecruitFaceCam(float&, float&); float fcx, fcz;
-                    if (ok && NbashBlockRecruitFaceCam(fcx, fcz) == id)
-                    { float deg = std::atan2(-(fcx - px), -(fcz - pz)) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u; memcpy(&u, &deg, 4); W32(ch + 0x74, u); }
+                {   // (6 Dec 2026, user: the recruit card must show his FRONT - turning him did not stick, the game decides how he stands)
+                    // where his body really faces: character +0xE0, radians, facing = (sin, -cos) (tested: 0 faced south, pi north)
+                    void NbashBlockPersonFacing(uint32_t id, float fx, float fz);
+                    float yaw = RF(ch + 0xE0); if (ok && yaw == yaw && std::fabs(yaw) < 20.0f) NbashBlockPersonFacing(id, std::sin(yaw), std::cos(yaw));   // (v283: (sin, -cos) put the camera behind Conrad and beside Alonzo - z was mirrored)
                 }
             }
         }
