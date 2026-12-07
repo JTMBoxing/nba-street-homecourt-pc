@@ -228,11 +228,8 @@ namespace
                 v[0] = in(0, i) + c + in(4, i) * 0.7071f + lfe;
                 v[1] = in(1, i) + c + in(5, i) * 0.7071f + lfe;
             }
-            { // 6 Dec 2026 (user: no music during the opening movie): the game's opening movie (homecourt_ntsc) has a song for its sound -
-              // while it streams, the game's sound is faded out (kernel.cpp NbashOpeningMovieActive)
-              static float mg = 1.0f; static uint32_t chk = 0; static bool quiet = false;
-              if ((chk++ & 255) == 0) { quiet = NbashOpeningMovieActive(); }
-              mg += ((quiet ? 0.0f : 1.0f) - mg) * 0.0005f; for (int ch = 0; ch < nc; ch++) v[ch] *= mg; }
+            // (6 Dec 2026, user: keep the intro movie's own song - only YOUR music is off during movies, music.cpp Silenced) - the
+            //  opening movie's sound is no longer faded out here
             float pk = 0.0f; for (int ch = 0; ch < nc; ch++) { float a = v[ch] < 0 ? -v[ch] : v[ch]; if (a > pk) pk = a; }
             if (pk > g_peak) g_peak = pk;
             if (pk * g_limGain > ceil_) { g_limGain = ceil_ / pk; limited = true; }

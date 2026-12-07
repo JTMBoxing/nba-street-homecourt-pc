@@ -495,6 +495,24 @@ static void AcceptNow()
 }
 // the hub's challenge ids: GetChallengeList asks sub_821DF6C8(list, ids out, count out) for them
 static bool s_inChallengeList = false;
+// 6 Dec 2026 (user: fix the freezing) - both freezes after recruiting / accepting a challenge hung the game's main thread in
+// sub_8211B630(?, player): it slides a point from the player (+0x110D0) toward the basket (+0x111D0) in fixed steps until the point is
+// within a small radius of it, then walks him there. A player the game had hidden 2 km away (the recruit court's team mate taken off
+// with RemoveTeammate is parked at ~2013, 2031) makes every step jump ~29 m, the point never lands inside the radius and the loop
+// never ends. Such a player (more than 60 m from the basket) is skipped: there is nowhere on a court for him to walk anyway.
+extern "C" PPC_FUNC(__imp__sub_8211B630);
+PPC_FUNC(sub_8211B630)
+{
+    uint32_t pl = ctx.r4.u32;
+    if (pl >= 0x40000000u && pl < 0xC0000000u)
+    {
+        auto F = [&](uint32_t a) { uint32_t u = R32(a); float f; memcpy(&f, &u, 4); return f; };
+        float dx = F(pl + 0x110D0) - F(pl + 0x111D0), dz = F(pl + 0x110D8) - F(pl + 0x111D8), d2 = dx * dx + dz * dz;
+        if (!(d2 < 3600.0f))
+        { static int n = 0; if (n++ < 20) Log("[guard] player %08X is %.0f m from the basket (hidden) - the game's walk-to-the-basket step skipped (it would loop forever)\n", pl, d2 == d2 ? std::sqrt(d2) : -1.0f); return; }
+    }
+    __imp__sub_8211B630(ctx, base);
+}
 extern "C" PPC_FUNC(__imp__sub_821DF6C8);
 PPC_FUNC(sub_821DF6C8)
 {

@@ -717,7 +717,10 @@ PPC_FUNC(sub_820F6F48)
                     if (cid >= 900 && cid < 1000) mine = ctx.r6.u32;
                     if (Guest(mine.load()))
                     {
-                        if (ctx.r6.u32 == mine.load() && ctx.r5.u32 != 32 && ctx.r5.u32 != 46 && ctx.r5.u32 != 47)
+                        // (6 Dec 2026: in story matches he stood frozen at the court's corner - the game had given him 45, the walk to the
+                        //  inbound spot, and this turned it into 32, so he never got there and was held as the inbounder for good) - only the
+                        //  off-ball / idle classes the game gives when it moves your control away (31 idle, 33 / 34 off the ball) become 32
+                        if (ctx.r6.u32 == mine.load() && (ctx.r5.u32 == 31 || ctx.r5.u32 == 33 || ctx.r5.u32 == 34))
                         { static int n = 0; if (n++ < 40) Log("[match] you keep control (class %u -> 32)\n", ctx.r5.u32); ctx.r5.u64 = 32; }   // (46/47: the inbound pass itself)
                         else if (ctx.r6.u32 != mine.load() && ctx.r5.u32 == 32)
                         { static int n = 0; if (n++ < 40) Log("[match] player %08X (id %u) was to become you - stays AI (class 33)\n", ctx.r6.u32, cid); ctx.r5.u64 = 33; }
@@ -2021,6 +2024,10 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 // facing the court, every pass (5 Dec: the heading at +0x74 points the other way round from the walking direction's
                 // atan2 - the story's own fence leaner at the left baseline has 270, facing the court)
                 // facing his group's middle, or the court's (0, 0)
+                {   // (6 Dec 2026, user: the recruit card must show his FRONT) - the baller whose card is open faces the camera instead
+                    uint32_t NbashBlockRecruitFaceCam(float&, float&); float fcx, fcz;
+                    if (NbashBlockRecruitFaceCam(fcx, fcz) == R32(ch + 0x68)) { ftx = fcx; ftz = fcz; }
+                }
                 { float deg0 = std::atan2(-(ftx - hx), -(ftz - hz)) * 57.29578f; if (deg0 < 0) deg0 += 360.0f; uint32_t u0; memcpy(&u0, &deg0, 4); W32(ch + 0x74, u0); }
                 uint32_t court = CourtOf(R32(pl + kTeam) ? pl : me);
                 float px = RF(pl + kPos), py = RF(pl + kPos + 4), pz = RF(pl + kPos + 8), cx = px, cy = py, cz = pz;
@@ -2066,6 +2073,12 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 static uint32_t logged[16]; static int nl = 0; bool seen = false; for (int i = 0; i < nl; i++) if (logged[i] == id) seen = true;
                 if (!seen && nl < 16) { logged[nl++] = id; Log("[roam] player %u team %X raw %.1f %.1f -> court %s %.1f %.1f\n", id, team, rx, rz, ok ? "ok" : "FAILED", px, pz); }
                 if (ok) NbashBlockPersonAt(id, rel, px, pz);
+                {   // the baller whose recruit card is open faces the camera - also when he is not on a side spot (the side-spot loop
+                    // stops when the spots run out); same heading rule as there (character +0x74, degrees)
+                    uint32_t NbashBlockRecruitFaceCam(float&, float&); float fcx, fcz;
+                    if (ok && NbashBlockRecruitFaceCam(fcx, fcz) == id)
+                    { float deg = std::atan2(-(fcx - px), -(fcz - pz)) * 57.29578f; if (deg < 0) deg += 360.0f; uint32_t u; memcpy(&u, &deg, 4); W32(ch + 0x74, u); }
+                }
             }
         }
         else
