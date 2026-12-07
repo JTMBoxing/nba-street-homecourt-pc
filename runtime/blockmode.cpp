@@ -463,6 +463,11 @@ PPC_FUNC(sub_821AB450)
     Log("[roam] hub challenge list | menu context %d\n", (int)R32(0x825609C0));
     if (s_recPhase.load() == 7) s_recPhase = 8;   // the message is closed: no more presses
     if (s_recPhase.load() == 5) { s_recPhase = 6; s_showTeam = true; Log("[recruit] hub back - showing Team Details\n"); return; }
+    // (6 Dec 2026, user: after recruiting the match glitched - it did not start, then it started outside the court) - the hub lists its
+    // challenges as Team Details comes up (and while it is up): nothing starts then; a challenge you accepted waits until Team Details
+    // is closed and the story moves on
+    if (s_recPhase.load() == 6 || s_recPhase.load() == 5) { Log("[roam] hub challenge list while Team Details is up - left alone%s\n", s_wantMatch.load() ? " (your challenge waits)" : ""); return; }
+
     if (s_recPhase.load() == 1 || s_recPhase.load() == 2 || NbashScriptBusy()) { Log("[roam] hub challenge list while recruiting - left alone\n"); return; }
     uint64_t now = NbashMs(); if (now - s_hubCallAt.load() < 2000) return; s_hubCallAt = now;   // (it lists twice in a row)
     { void NbashStoryPlayersReset(); NbashStoryPlayersReset(); }   // the next world brings its own players

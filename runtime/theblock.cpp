@@ -1560,22 +1560,24 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         std::sort(side.begin(), side.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
         auto add = [&](const std::vector<Cand>& v, float pose, size_t upTo) { for (auto& k : v) { if (g_side.size() >= upTo) break; bool ok = true; for (auto& q : g_side) if (std::hypot(k.x - q[0], k.z - q[1]) < 1.8f) ok = false; if (ok) g_side.push_back({ k.x, k.z, k.h, pose, 0.0f, 0.0f }); } };
         // (the fence spots first: the people who are not in the match take the first spots)
+        for (auto& k : lean) k.x = std::clamp(k.x, -12.4f, 11.3f);    // leaning on the end fence, not through it
         add(lean, 1.0f, 2);
         // (5 Dec, user: not everyone in a straight line - different spots) - the rest stand in small groups and alone at different
         // distances off both sidelines and by the corners, like the story's own scenes: each group faces its middle, a person alone
         // faces the court. Court frame: x along the length (half 11.33), z across (half 7.355).
         struct G { float x, z; }; struct Grp { std::vector<G> at; };
         // (5 Dec, user: spread everyone out more, more natural) - well off the lines (3 - 8 m), groups 1.5 - 2 m apart, uneven
+        // (6 Dec, user: all the ballers inside the gate) - every spot inside the fence: the street fence is at z 12.3, the side fences at
+        // x -13 / +11.7, so the near side keeps z 8.6 .. 11.4 and |x| < 11; the far side stays east of the red court (x > 4) and off
+        // the east bleachers (z > -10)
         static const Grp kGroups[] = {
-            { { { -8.4f, 11.6f }, { -6.7f, 12.9f } } },                   // two talking, near side, well back
-            { { { 1.8f, 12.2f }, { 3.6f, 13.6f }, { 4.9f, 11.9f } } },    // three together further back
-            { { { -2.6f, 15.0f } } },                                     // one hanging back by the fence
-            { { { 10.5f, 13.4f } } },                                     // one off the near corner
-            { { { -5.6f, -11.8f }, { -3.8f, -13.1f } } },                 // two on the far side
-            { { { 3.4f, -14.6f } } },                                     // one far back on the far side
-            { { { 9.0f, -11.5f } } },
-            { { { 15.5f, -6.0f } } },                                     // one behind the far basket's corner
-            { { { -15.8f, 3.5f } } },                                     // one behind the near basket
+            { { { -8.4f, 9.6f }, { -6.8f, 10.8f } } },                    // two talking, near side
+            { { { 1.8f, 9.8f }, { 3.6f, 11.0f }, { 4.9f, 9.3f } } },      // three together
+            { { { -2.6f, 11.8f } } },                                     // one leaning back on the street fence (pose set below)
+            { { { 9.6f, 11.8f } } },                                      // one leaning on the fence by the near corner
+            { { { -10.9f, 8.9f } } },                                     // one by the other near corner
+            { { { 5.2f, -8.7f }, { 6.8f, -9.5f } } },                     // two on the far side
+            { { { 10.4f, -8.9f } } },                                     // one by the far corner
         };
         for (auto& g : kGroups)
         {
@@ -1585,6 +1587,7 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
                 bool ok = true; for (auto& q : g_side) if (std::hypot(a.x - q[0], a.z - q[1]) < 1.2f) ok = false;
                 if (!ok || g_side.size() >= 14) continue;
                 float tx = g.at.size() > 1 ? mx : 0.0f, tz = g.at.size() > 1 ? mz : 0.0f;
+                if (g.at.size() == 1 && a.z > 11.5f) { g_side.push_back({ a.x, a.z, 3.14159f, 1.0f, a.x, 0.0f }); continue; }   // back to the street fence, facing the court
                 g_side.push_back({ a.x, a.z, 0.0f, 0.0f, tx, tz });
             }
         }
@@ -1593,6 +1596,7 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         for (int i = 0; g_side.size() < 12 && i < 20; i++)
         {
             float x = -8.0f + (i % 10) * 1.8f, z = (i < 10 ? 1.0f : -1.0f) * (7.355f + 1.4f); bool ok = true;
+            if (z < 0 && x < 4.0f) continue;       // (the red court is there)
             for (auto& q : g_side) if (std::hypot(x - q[0], z - q[1]) < 1.8f) ok = false;
             if (ok) g_side.push_back({ x, z, 0.0f, 0.0f, 0.0f, 0.0f });
         }
