@@ -706,7 +706,10 @@ PPC_FUNC(sub_820F6F48)
                 // it to gets the AI's off-ball role instead (33, what the strategy gives the other team mates), so he plays by himself, and
                 // your baller is put back on 32 whenever the game moves it away. NBASH_ONEPLAYER=0 turns this off.
                 bool NbashStoryMatchActive();
-                static const bool onePlayer = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
+                static const bool onePlayerEnv = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
+                static uint64_t opChk = 0; static bool opOff = false;   // research: a file "nbash_oneplayer_off" turns it off live
+                if (NbashMs() - opChk > 1000) { opChk = NbashMs(); opOff = GetFileAttributesA("nbash_oneplayer_off") != INVALID_FILE_ATTRIBUTES; }
+                const bool onePlayer = onePlayerEnv && !opOff;
                 static std::atomic<uint32_t> mine{0};
                 if (onePlayer && ctx.r4.u32 == 2 && NbashStoryMatchActive() && Guest(ctx.r6.u32))
                 {
@@ -1399,7 +1402,7 @@ PPC_FUNC(sub_82164D20)
             // test: a file "nbash_cranetest" with "ex ey ez lx lz" holds the aerial shot in free roam (to frame it)
             static uint64_t ctChk = 0; static bool ctOn = false; static float ctv[5] = { 0, 19, 27, 0, 3 };
             if (NbashMs() - ctChk > 500) { ctChk = NbashMs(); ctOn = false; if (FILE* f = fopen("nbash_cranetest", "r")) { ctOn = fscanf(f, "%f %f %f %f %f", &ctv[0], &ctv[1], &ctv[2], &ctv[3], &ctv[4]) == 5; fclose(f); } }
-            static float cv[5] = { 0.0f, 26.0f, 19.0f, 0.0f, 4.5f };   // the aerial shot: eye x, height, z; look x, z
+            static float cv[5] = { 0.0f, 22.0f, 17.0f, 0.0f, 4.0f };   // the aerial shot: eye x, height, z; look x, z
             if (ctOn) { memcpy(cv, ctv, sizeof cv); cp = 1; ct = 1; }
             if (cp)
             {
@@ -1448,7 +1451,9 @@ PPC_FUNC(sub_82164D20)
     WF(out, nex); WF(out + 4, ney); WF(out + 8, nez);
     { extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive())) { void NbashBlockCamera(float, float, float, float, float, float, float); static const float FV = Env("NBASH_DC_FOV", 0.54f); NbashBlockCamera(nex, ney, nez, lx, ly, lz, FV); } }
     // same lens all the time: the game widens it and tilts the picture when the gamebreaker meter is full (+32 = field of view, +36 = roll)
-    { static const float FOVV = Env("NBASH_DC_FOV", 0.54f); if (FOVV > 0) { WF(out + 32, FOVV); WF(out + 36, 0.0f); } }
+    { static const float FOVV = Env("NBASH_DC_FOV", 0.54f);
+      float NbashCraneFovK(); const float k = NbashCraneFovK();   // the crane's wider lens (blockmode.cpp)
+      if (FOVV > 0) { WF(out + 32, k > 1.0001f ? 2.0f * std::atan(std::tan(FOVV * 0.5f) * k) : FOVV); WF(out + 36, 0.0f); } }
     // 6 Dec 2026 (user: bodies tear into shards when the camera is close - you and the recruits): +40 is the camera's near clip plane,
     // which the game keeps at ~4.2 m (its match camera is never closer). Anything nearer than that was crushed to one depth and fought
     // itself. In free roam the near plane comes in to 1 m, and to 0.5 m for the close-ups (locker, recruit card); never pushed out.

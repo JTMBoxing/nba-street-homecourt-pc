@@ -1250,6 +1250,7 @@ bool NbashBlockPauseOpen() { std::lock_guard lk(g_mx); return g_menu == PauseMen
 std::vector<std::string> NbashBlockTakeOptCalls() { std::lock_guard lk(g_mx); std::vector<std::string> r; r.swap(g_optReq); return r; }
 bool NbashBlockTakeSaveReq() { std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false; return r; }
 // the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
+std::map<uint32_t, std::pair<float, float>> g_facing;   // story free roam: which way each baller faces (unit x, z)
 // 6 Dec 2026: the recruit card is open - the camera for it (court metres): he stands on the left of the picture, whole body, nobody
 // else in the way (user: lock on to HIM). Angles round him are tried, side on first; a spot is skipped when another baller stands at
 // the camera or in the line to him; you end up to the right of him (behind the card) when that can be had.
@@ -1261,12 +1262,20 @@ bool NbashBlockRecruitCam(float& ex, float& ez, float& lx, float& lz)
     if (!found) return false;
     float d0x = g_ux - rx, d0z = g_uz - rz, dl = std::hypot(d0x, d0z); if (dl < 0.01f) { d0x = 0; d0z = 1; dl = 1; }
     d0x /= dl; d0z /= dl;
+    // (user 6 Dec: it has to show his front, not his back) - the camera goes round in front of him: angles from the way he faces
+    // (from the line to you when his facing is not known)
+    // (user 6 Dec: it has to be his FRONT) - the camera goes on your side of him, off to an angle so you are not in the way, and he is
+    // turned to face the camera while the card is open (drivecam.cpp writes his heading every frame: NbashBlockRecruitFaceCam)
+    float bx = d0x, bz = d0z; const bool faced = false;
     const float dist = 3.9f, side = 0.75f;
-    static const float kAng[] = { 1.57f, -1.57f, 1.2f, -1.2f, 1.95f, -1.95f, 0.85f, -0.85f, 2.4f, -2.4f, 3.14f };
+    // (he turns to face you when you walk up, so his front is toward you: the camera is over your shoulder, 20-45 degrees off)
+    static const float kAngYou[] = { 0.45f, -0.45f, 0.35f, -0.35f, 0.6f, -0.6f, 0.8f, -0.8f };
+    const float* kAng = kAngYou; const int nAng = 8;
     float bestS = -1e9f;
-    for (float a : kAng)
+    for (int ai = 0; ai < nAng; ai++)
     {
-        float dx = d0x * std::cos(a) - d0z * std::sin(a), dz = d0x * std::sin(a) + d0z * std::cos(a);
+        float a = kAng[ai];
+        float dx = bx * std::cos(a) - bz * std::sin(a), dz = bx * std::sin(a) + bz * std::cos(a);
         float cx = rx + dx * dist, cz = rz + dz * dist;
         float fx = -dx, fz = -dz, sx = -fz, sz = fx;               // camera forward; its right
         float score = 0;
@@ -1275,14 +1284,22 @@ bool NbashBlockRecruitCam(float& ex, float& ez, float& lx, float& lz)
             return std::hypot(px - (cx + vx * t), pz - (cz + vz * t)) < r; };
         for (auto& oc : g_onCourt) { if (oc.first == g_station) continue; Spot p = Live(oc); if (blocks(p.x, p.z, 0.75f)) score -= 100; }
         if (std::hypot(g_ux - cx, g_uz - cz) < 0.9f) score -= 100;
-        if (blocks(g_ux, g_uz, 0.6f)) score -= 20;                  // you in front of him
-        score += (g_ux - rx) * sx + (g_uz - rz) * sz;               // you to the right of him
-        if (std::fabs(cx) > 13.5f || std::fabs(cz) > 15.5f) score -= 5;   // (outside the fence)
+        if (blocks(g_ux, g_uz, 0.55f)) score -= 60;                 // you in front of him
+        score += 2.0f * ((g_ux - rx) * sx + (g_uz - rz) * sz);      // you to the right of him (behind the card)
+        score -= std::fabs(a);                                        // as near his front (your side) as it can be
+        if (faced) score -= std::fabs(a) * 2.0f;                     // as square on to his front as the court allows
+        if (std::fabs(cx) > 12.3f || std::fabs(cz) > 12.3f) score -= 40;  // (outside the fence: looking through the wire)
         if (score > bestS) { bestS = score; ex = cx; ez = cz; lx = rx + sx * side; lz = rz + sz * side; }
     }
     return true;
 }
 bool NbashBlockRecruitView(float& x, float& z) { float a, b; return NbashBlockRecruitCam(a, b, x, z); }
+// drivecam.cpp: the baller whose card is open (player id) and where the camera is - he is turned to face it
+uint32_t NbashBlockRecruitFaceCam(float& cx, float& cz)
+{
+    float lx, lz; if (!NbashBlockRecruitCam(cx, cz, lx, lz)) return 0;
+    std::lock_guard lk(g_mx); if (g_station < 0 || g_crews[g_station].ids.empty()) return 0; return g_crews[g_station].ids[0];
+}
 int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
 // stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
 // turns into model parts (17 part hashes); mine = this build was asked for by the stores (it is your player for sure)
@@ -1719,6 +1736,7 @@ void NbashBlockPersonAt(uint32_t id, int rel, float x, float z)
     if (!have) { g_people.push_back({ id, rel, { x, z }, now }); Bump(); Log("[theblock] on the court: %s (%u) %s\n", NameOf(id).c_str(), id, rel == 1 ? "crew of the loaded challenge" : rel == 2 ? "your teammate" : "hanging around"); }
     RoamAssign();
 }
+void NbashBlockPersonFacing(uint32_t id, float fx, float fz) { std::lock_guard lk(g_mx); g_facing[id] = { fx, fz }; }
 // drivecam.cpp: the camera's direction on the court (unit x, z) for stick-relative movement
 bool NbashBlockCamDir(float& fx, float& fz) { std::lock_guard lk(g_mx); fx = g_cam[3] - g_cam[0]; fz = g_cam[5] - g_cam[2]; float l = std::hypot(fx, fz); if (l < 1e-3f) return false; fx /= l; fz /= l; return true; }
 // blockmode.cpp: the challenge ids the story hub just listed (in its order)

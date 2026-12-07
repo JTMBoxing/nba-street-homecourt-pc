@@ -83,6 +83,10 @@ void BlockFlashCall(PPCContext& ctx, uint8_t* base)
 {
     static const uint32_t kShowHud = 0x82088394, kHideHud = 0x820883B0;
     const uint32_t path = ctx.r3.u32;
+    {   // (6 Dec 2026, user: the intro video sound is messed up) - the opening movie's mute lasts until the game says the movie is over
+        extern std::atomic<uint64_t> g_openingDoneAt;
+        if (path == 0x820888E4 && !strcmp((const char*)base + path, "_level0.gMainScreen.screen.MovieComplete")) g_openingDoneAt = NbashMs();
+    }
     if (!NbashBlockMode()) return;
     {
         static uint32_t seen[256]; static int nSeen = 0; bool known = false;
@@ -275,7 +279,7 @@ static void BlackOn(uint64_t maxMs) { s_blackHold = true; s_blackMax = NbashMs()
 static void BlackOff(uint64_t tailMs) { s_blackUntil = NbashMs() + tailMs; s_blackHold = false; }
 static std::atomic<bool> s_freezeShow{false};
 bool NbashPresentFreeze() { return s_freezeShow.load(); }
-bool NbashPresentFreezeArm() { return s_recruitRoam.load() && s_roamOn.load(); }
+bool NbashPresentFreezeArm() { return s_roamOn.load(); }   // any free roam (the crane into a match starts there too)
 bool NbashPresentHold() { uint64_t n = NbashMs(); return (s_blackHold.load() && n < s_blackMax.load()) || n < s_blackUntil.load(); }
 // 5 Dec 2026: at the recruit step you are alone on your team, and the match then starts with YOU taking the ball out (held in place).
 // For the recruit court only, the career's two empty team slots (career +2004 / +2008; career = *(*(*(0x82721850)+28)+28), what
@@ -390,11 +394,28 @@ static std::atomic<uint64_t> s_swapAt{0};
 // 6 Dec 2026 (user: a cool transition after you pick your team mates): the camera cranes up high over the court (2 s), that aerial view
 // holds (drifting) while the game reloads the court with your team, then it swoops back down behind you (2.4 s)
 static std::atomic<uint64_t> s_craneUpAt{0}, s_craneDownAt{0};
-static std::atomic<uint64_t> s_acceptAt{0}, s_holdSince{0}; static std::atomic<int> s_acceptIdx{0}; static std::atomic<bool> s_holdForMatch{false};
+static std::atomic<uint64_t> s_acceptAt{0}, s_holdSince{0}; static std::atomic<int> s_acceptIdx{0}; static std::atomic<bool> s_holdForMatch{false}; static std::atomic<uint64_t> s_matchCalledAt{0}, s_roamCalledAt{0};
 extern std::atomic<uint64_t> g_matchCamAt;   // drivecam.cpp
 // (6 Dec 2026, user: after I make my player the recruit music must not play) - the story's loading / transition steps count as free
 // roam for the music: the recruit court loading, the team swap after recruiting, and the hold between them (music.cpp)
 bool NbashRoamLoading() { int ph = s_recPhase.load(); return s_roamPending.load() || (ph >= 1 && ph <= 7) || s_freezeShow.load() || s_craneUpAt.load() != 0; }
+// (user 6 Dec: after it pans out it must keep zooming up slowly) - the crane ends on a lens 1 / kCrop wider, its picture cropped back to
+// the normal view (renderer); the held picture then widens from that crop to the whole frame (the camera still rising), and on the way
+// down the lens comes back to normal
+static const float kCrop = 0.80f;
+int NbashCranePhase(float& t);
+float NbashCraneCrop()
+{
+    float t; int cp = NbashCranePhase(t); if (cp != 1) return 1.0f;
+    float u = std::clamp(t, 0.0f, 1.0f), e = u * u * (3 - 2 * u); return 1.0f - (1.0f - kCrop) * e;
+}
+float NbashCraneFovK()
+{
+    float t; int cp = NbashCranePhase(t);
+    if (cp == 1) return 1.0f / NbashCraneCrop();
+    if (cp == 2) { float u = std::clamp(t, 0.0f, 1.0f), e = u * u * (3 - 2 * u); return 1.0f / kCrop + (1.0f - 1.0f / kCrop) * e; }
+    return 1.0f;
+}
 int NbashCranePhase(float& t)
 {
     uint64_t n = NbashMs();
@@ -617,6 +638,7 @@ static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
             char a[8]; snprintf(a, sizeof a, "%d", slot); FlashCall(ctx, base, "_global.CmdPlayground.RemoveTeammate", a);
             if (R32(c + 2004 + 4 * slot)) { Log("[recruit] RemoveTeammate(%d) left %u on the team - slot cleared\n", slot, id); W32(c + 2004 + 4 * slot, 0); }
             else Log("[recruit] %u off the team again (slot %d)\n", id, slot);
+            // (6 Dec 2026: emptying the slot by hand instead left the game thinking your team was empty - RemoveTeammate stays)
         }
         s_teamMates = false;
         for (uint32_t id : picks)
@@ -802,14 +824,24 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
     }
     if (s_teamCloseAt && s_recPhase.load() != 6) s_teamCloseAt = 0;
     if (s_acceptAt.load() && NbashMs() >= s_acceptAt.load()) { s_acceptAt = 0; AcceptNow(); }
+    {   // (6 Dec 2026, user: the ballers played a game on the recruit court and then the game's own Recruit Player screen came up) -
+        // free roam starts when the match HUD initialises, and once the game did not initialise it: the court ran as the game's own
+        // match. Fallback: the court is on screen with you in it 5 s after it was asked for, and still no HUD - free roam starts anyway
+        uint64_t called = s_roamCalledAt.load(), n = NbashMs(), cam = g_matchCamAt.load();
+        if (called && s_roamPending.load() && n - called > 5000 && cam > called + 3000 && n - cam < 300)
+        { s_roamCalledAt = 0; Log("[roam] the court is up but the game did not start its HUD - free roam starts anyway\n"); void NbashRoamHudInit(); NbashRoamHudInit(); }
+        if (!s_roamPending.load()) s_roamCalledAt = 0;
+    }
     if (s_holdForMatch.load())
     {   // the hold into the match ends once the match camera has been running with you in it for a moment (or after 30 s)
         static uint64_t seenFrom = 0; uint64_t n = NbashMs(), cam = g_matchCamAt.load();
-        bool live = s_inMatch.load() && cam > s_holdSince.load() + 1500 && n - cam < 200;
+        // (6 Dec: the hub's own 3D scene ended the hold and its challenge list showed) - only after the match was asked for
+        uint64_t called = s_matchCalledAt.load();
+        bool live = s_inMatch.load() && called > s_holdSince.load() && cam > called + 2500 && n - cam < 200;
         if (!live) seenFrom = 0; else if (!seenFrom) seenFrom = n;
         if ((seenFrom && n - seenFrom > 900) || n - s_holdSince.load() > 30000)
         {
-            s_holdForMatch = false; s_craneUpAt = 0; s_freezeShow = false; BlackOff(0); seenFrom = 0;
+            s_holdForMatch = false; s_craneUpAt = 0; s_freezeShow = false; BlackOff(0); seenFrom = 0; s_matchCalledAt = 0;
             Log("[roam] the match is on screen - the hold ends\n");
         }
     }
@@ -856,6 +888,8 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
     PPCContext c = ctx; c.r3.u64 = buf; c.r4.u64 = 0; c.r5.u64 = 0; c.r6.u64 = 0; c.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
     if (chal) { memcpy(base + buf + 128, idx.c_str(), idx.size() + 1); c.r6.u64 = 1; c.r7.u64 = buf + 128; }
     Log("[roam] calling %s%s\n", path.c_str(), chal ? ("(" + idx + ")").c_str() : "");
+    if (chal && s_holdForMatch.load()) s_matchCalledAt = NbashMs();
+    if (chal && s_roamPending.load()) s_roamCalledAt = NbashMs();   // (the free-roam fallback below waits from here)   // the hold into the match waits for the match itself, not the hub
     __imp__sub_822DFB10(c, base);
 }
 

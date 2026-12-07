@@ -976,7 +976,10 @@ static std::string ObjectName(uint32_t objAttr)
 uint64_t NbashMs();
 std::atomic<uint64_t> g_movieReadAt{0};
 std::atomic<uint64_t> g_openingReadAt{0};   // the opening movie (homecourt_ntsc): its sound is a song - muted (audio.cpp)
-bool NbashOpeningMovieActive() { uint64_t t = g_openingReadAt.load(); return t && NbashMs() - t < 1500; }
+std::atomic<uint64_t> g_openingDoneAt{0};    // the game said MovieComplete (blockmode.cpp)
+// (6 Dec 2026, user: the intro video sound is messed up) - the movie reads ~4 s ahead, so the mute let go before the movie ended and
+// its song came in loud for the last seconds: it now lasts until the game reports the movie complete (at most 12 s after the last read)
+bool NbashOpeningMovieActive() { uint64_t t = g_openingReadAt.load(); if (!t) return false; uint64_t d = g_openingDoneAt.load(); if (d > t) return NbashMs() - d < 300; return NbashMs() - t < 12000; }
 bool NbashMovieActive() { uint64_t t = g_movieReadAt.load(); return t && NbashMs() - t < 1500; }
 static bool SkippedMovie(const std::string& name)
 {

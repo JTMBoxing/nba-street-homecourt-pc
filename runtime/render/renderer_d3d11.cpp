@@ -3,6 +3,7 @@ bool NbashBlockLaunched();   // blockmode.cpp
 bool NbashPresentHold();     // blockmode.cpp: screen held black (story hub screens that must not show)
 bool NbashPresentFreeze();   // blockmode.cpp: a hold that shows the last picture (not black), then crossfades
 bool NbashPresentFreezeArm(); // blockmode.cpp: keep a copy of each picture (a frozen hold may start)
+float NbashCraneCrop();       // blockmode.cpp: the crane's crop of the live picture (1 = none)
 #include <cmath>
 #include <chrono>
 // Direct3D 11 renderer for Xenos draws.
@@ -2467,17 +2468,21 @@ float4 ps_main(V i) : SV_Target
                 if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &frz))) { g_dev->CreateShaderResourceView(frz, nullptr, &frzSrv); frzW = bd.Width; frzH = bd.Height; }
             }
             const bool fading = frzFadeAt && nowMs - frzFadeAt < 900;
-            if (frz && !holdNow && !fading && NbashPresentFreezeArm()) { g_ctx->CopyResource(frz, bb); frzValid = true; }
+            const float crop = NbashCraneCrop();
+            if (frz && !holdNow && !fading && (NbashPresentFreezeArm() || crop < 0.999f)) { g_ctx->CopyResource(frz, bb); frzValid = true; }
+            bool cropLive = frz && !holdNow && !fading && crop < 0.999f;   // the crane's wider lens, cropped back to the normal view
             static uint64_t frzHoldAt = 0; static float frzScale = 1;
             if (frzShowing && !frzHoldAt) frzHoldAt = nowMs;
             if (!frzShowing && !fading) frzHoldAt = 0;
             static float frzTurn = 0;
             if (frzShowing)
-            {   // (user: it must not feel like a pause) - the held aerial shot keeps moving like a drone: pushing in and turning slowly
-                float ht = std::min(1.0f, (nowMs - frzHoldAt) / 9000.0f), e = ht * (2 - ht);
-                frzScale = 1.0f - 0.16f * e; frzTurn = 0.10f * e;
+            {   // (user: keep zooming up slowly after it pans out) - the held picture starts at the crane's crop and widens to the whole
+                // frame (the camera still rising), turning a touch, eased so it never stops dead
+                float ht = std::min(1.0f, (nowMs - frzHoldAt) / 8000.0f), e = ht * (2 - ht);
+                frzScale = 0.80f + 0.20f * e; frzTurn = 0.06f * e;
             }
-            if (frz && frzSrv && frzValid && (frzShowing || fading))
+            if (cropLive) { frzScale = crop; frzTurn = 0; }
+            if (frz && frzSrv && frzValid && (frzShowing || fading || cropLive))
             {   // held: the frozen picture (slowly pushing in); after: the live picture fades in over it (900 ms)
                 if (!fadePs)
                 {
@@ -2492,7 +2497,7 @@ float4 ps_main(V i) : SV_Target
                 }
                 if (fadePs && fadeBl && fadeCb)
                 {
-                    float t = frzShowing ? 0.0f : std::min(1.0f, float(nowMs - frzFadeAt) / 900.0f); float al[4] = { 1.0f - t * t * (3 - 2 * t), frzScale, frzTurn, float(bd.Width) / float(std::max<UINT>(1, bd.Height)) };
+                    float t = (frzShowing || cropLive) ? 0.0f : std::min(1.0f, float(nowMs - frzFadeAt) / 900.0f); float al[4] = { 1.0f - t * t * (3 - 2 * t), frzScale, frzTurn, float(bd.Width) / float(std::max<UINT>(1, bd.Height)) };
                     g_ctx->UpdateSubresource(fadeCb, 0, nullptr, al, 0, 0);
                     D3D11_VIEWPORT fvp{ 0, 0, float(bd.Width), float(bd.Height), 0, 1 };
                     g_ctx->OMSetRenderTargets(1, &backRtv, nullptr); g_ctx->RSSetViewports(1, &fvp);
