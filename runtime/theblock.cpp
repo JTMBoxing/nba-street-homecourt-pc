@@ -36,6 +36,8 @@
 #include <mmsystem.h>
 #include <windows.h>
 bool NbashRoamActive(); void NbashStoryRoamAccept(int hubIdx);
+int NbashCranePhase(float& t);   // blockmode.cpp: the camera crane after you pick your team
+int NbashStoryTeam(uint32_t ids[3], int live[3][8], bool haveLive[3], const int want[3][8], std::string* names);   // blockmode.cpp: your team
 bool NbashRecruitRoam(); std::vector<uint32_t> NbashRecruitCandidates(); void NbashStoryRecruitPick(uint32_t id);   // blockmode.cpp: walk-up recruiting   // blockmode.cpp: story free roam
 void Log(const char* fmt, ...);
 uint64_t NbashMs();
@@ -522,7 +524,7 @@ namespace
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu, PauseSettings, RecruitPick };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu, PauseSettings, RecruitPick, PauseTeam };
 
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk; uint32_t g_talkId = 0;   // who you are talking to (his id: the crew list is rebuilt as people move)
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
@@ -749,11 +751,11 @@ namespace
             case Coach: return 3;
             case Challenger: return 2;
             case CrewTalk: return 2;
-            case RecruitPick: return std::max(1, (int)g_recRows.size());
+            case RecruitPick: return 1;
             case Intro: return 2;
             case StarPick: return std::max(1, (int)g_stars.size());
             case JumpPick: return std::max(1, (int)g_jumpers.size());
-            case PauseMenu: return 4;
+            case PauseMenu: return 5;
             case PauseSettings: return 4;
             case StoreCats: return kCuts + 2;      // the clothing categories + Jumpshot + Leave
             case StoreItems: { LoadParts(); return 1 + (int)g_cats[g_storeCat].items.size(); }
@@ -823,7 +825,7 @@ namespace
                         uint32_t id = g_crews[g_station].ids.empty() ? 0 : g_crews[g_station].ids[0]; std::string nm = g_crews[g_station].names;
                         g_crews[g_station].kind = "joined"; Close();
                         int n = 0; for (auto& c : g_crews) if (c.kind == "joined") n++;
-                        Toast(nm + " joined your team  (" + std::to_string(n) + " of 2)");
+                        (void)n;   // (user: no box after you pick a team mate)
                         NbashStoryRecruitPick(id); return;
                     }
                     if (NbashRoamActive()) { int hub = g_crews[g_station].hubIdx; Close(); NbashStoryRoamAccept(hub); return; }
@@ -831,24 +833,24 @@ namespace
                 }
                 Close(); return;
             case RecruitPick:
-            {   // A on a name: he joins (same as the old "Recruit him"); with two joined the game's own Recruit screen signs them
-                if (g_recRows.empty()) { Close(); return; }
-                int ci = g_recRows[std::clamp(g_sel, 0, (int)g_recRows.size() - 1)]; Crew& c = g_crews[ci];
+            {   // A: he joins (same as the old "Recruit him"); with two joined the game's own Recruit screen signs them
+                if (g_station < 0) { Close(); return; }
+                Crew& c = g_crews[g_station];
                 if (c.kind == "joined") { Toast(c.names + " is already on your team"); return; }
                 uint32_t id = c.ids.empty() ? 0 : c.ids[0]; std::string nm = c.names;
-                c.kind = "joined";
+                c.kind = "joined"; Close();
                 int n = 0; for (auto& o : g_crews) if (o.kind == "joined") n++;
                 Toast(nm + " joined your team  (" + std::to_string(n) + " of 2)");
-                if (n >= 2) Close();
                 NbashStoryRecruitPick(id); return;
             }
             case PauseMenu:
                 switch (g_sel)
                 {
                     case 0: Close(); return;
-                    case 1: Save(); SaveLook(); g_saveReq = true; Toast("Game saved"); Close(); return;
-                    case 2: LoadVol(); Open(PauseSettings, -1); return;      // our own settings (user: the game's mid-game settings must not come up in free roam)
-                    case 3:
+                    case 1: Open(PauseTeam, -1); return;                     // your team's ratings (the game's Team Details, drawn here)
+                    case 2: Save(); SaveLook(); g_saveReq = true; Toast("Game saved"); Close(); return;
+                    case 3: LoadVol(); Open(PauseSettings, -1); return;      // our own settings (user: the game's mid-game settings must not come up in free roam)
+                    case 4:
                     {   // the game's own quit (its pause screen: Quit is the last choice, then its confirmation)
                         Close(); g_passStartUntil = NbashMs() + 6000; NbashScriptPress("G", 150, 900);
                         for (int k = 0; k < 9; k++) NbashScriptPress("V", 120, 220);
@@ -856,7 +858,8 @@ namespace
                     }
                 }
                 return;
-            case PauseSettings: if (g_sel == 3) { Open(PauseMenu, -1); g_sel = 2; } return;
+            case PauseSettings: if (g_sel == 3) { Open(PauseMenu, -1); g_sel = 3; } return;
+            case PauseTeam: Open(PauseMenu, -1); g_sel = 1; return;
             case StoreCats:
             {
                 if (g_sel == kCuts) { LoadStars(); g_fromPause = true; Open(JumpPick, 0); for (int i = 0; i < (int)g_jumpers.size(); i++) if (g_jumpers[i].hash == S.jumper) g_sel = i; return; }
@@ -923,7 +926,7 @@ namespace
             int left = std::max(0, g_actSecs - int((now - g_actStart) / 1000));
             snprintf(b, sizeof b, "%s   %d / %d   0:%02d", ActName(g_act), g_actCount, g_actGoal, left); v.timer = b;
         }
-        if (!g_toast.empty() && now - g_toastAt < 3500) v.toast = g_toast;
+        { float ct_; if (!g_toast.empty() && now - g_toastAt < 3500 && NbashCranePhase(ct_) == 0) v.toast = g_toast; }   // (no notes over the crane shot)
         if (now - g_camAt < 500 && g_menu == Closed)
             for (int i = 0; i < kParkStations; i++)
             {
@@ -1050,30 +1053,51 @@ namespace
             case PauseMenu:
                 v.pause = true; v.title = "Pause"; v.body = "";
                 v.pop = std::clamp((NbashMs() - g_pauseAt) / 450.0f, 0.0f, 1.0f); if (v.pop < 1) Bump();
-                row("Resume", "Back to the block."); row("Save Game", "Save your career, your look and your progress.");
+                row("Resume", "Back to the block."); row("Team", "Your team's ratings."); row("Save Game", "Save your career, your look and your progress.");
                 row("Settings", "Controls, sound, music and camera."); row("Quit Game", "Leave The Block and go back to the main menu.");
                 v.footer = "A choose   B resume"; break;
+            case PauseTeam:
+            {   // 6 Dec 2026 (user: the team stats screen only from the Start menu): you and your two team mates, the game's own order
+                v.team = true; v.pause = false; v.title = "Team Details"; LoadStoryData();
+                uint32_t ids[3] = {}; int live[3][8] = {}, want[3][8] = {}; bool have[3] = {};
+                { uint32_t c0[3] = {}; bool h0[3] = {}; int l0[3][8] = {}; NbashStoryTeam(c0, l0, h0, want, nullptr);    // ids first
+                  for (int k = 0; k < 3; k++) { auto it = g_ratings.find(c0[k]); if (it != g_ratings.end()) for (int a = 0; a < 8; a++) want[k][a] = it->second.r[a]; } }
+                std::string live_nm[3]; NbashStoryTeam(ids, live, have, want, live_nm);
+                int sum[8] = {};
+                for (int k = 0; k < 3; k++)
+                {
+                    if (!ids[k]) continue;
+                    auto n = g_names.find(ids[k]); std::string nm = !live_nm[k].empty() ? live_nm[k] : n != g_names.end() ? n->second : "Player " + std::to_string(ids[k]);
+                    if (nm.find("cpfirst") != std::string::npos || nm.find("cplast") != std::string::npos) nm = "You";
+                    v.teamNames.push_back(nm);
+                    std::vector<int> r(8); for (int a = 0; a < 8; a++) r[a] = have[k] ? live[k][a] : want[k][a];
+                    if (k == 0 && !have[0])
+                    {   // you: The Block's own ratings (the Build Board), in the game's order (its 6th is steals, 8th speed)
+                        static const int kFromBlock[8] = { 0, 1, 2, 3, 4, 7, 6, 5 };
+                        for (int a = 0; a < 8; a++) r[a] = S.rating[kFromBlock[a]];
+                    }
+                    for (int a = 0; a < 8; a++) sum[a] += r[a];
+                    v.teamVals.push_back(r);
+                }
+                static const char* kNm[8] = { "SHOOTING", "PASSING", "DUNKING", "BOARDS/BLOCKS", "HANDLES", "STEALS", "POWER", "SPEED" };
+                int a1 = 0; for (int a = 1; a < 8; a++) if (sum[a] > sum[a1]) a1 = a;
+                int a2 = a1 == 0 ? 1 : 0; for (int a = 0; a < 8; a++) if (a != a1 && sum[a] > sum[a2]) a2 = a;
+                v.teamNote = std::string("TEAM STRENGTHS: ") + kNm[a1] + " AND " + kNm[a2];
+                v.footer = "B back"; break;
+            }
             case RecruitPick:
-            {   // 6 Dec 2026 (user: like the locker - the players down the side, their stats on the right, no yes / no question)
+            {   // 6 Dec 2026 (user: like the locker - he stands on the left of the screen, his stats on the right; no yes / no question)
                 v.recruit = true; v.title = "RECRUIT"; int joined = 0;
-                for (int ci : g_recRows) if (g_crews[ci].kind == "joined") joined++;
-                snprintf(b, sizeof b, "Pick two  -  %d of 2", joined); v.speaker = b;
-                int n = (int)g_recRows.size(), first = std::clamp(g_sel - 5, 0, std::max(0, n - 12));
-                auto ovr = [&](uint32_t id) { auto it = g_ratings.find(id); if (it == g_ratings.end()) return 0; int t = 0; for (int a = 0; a < 8; a++) t += it->second.r[a]; return (t + 4) / 8; };
-                for (int i = first; i < std::min(n, first + 12); i++)
+                for (auto& o : g_crews) if (o.kind == "joined") joined++;
+                if (g_station >= 0)
                 {
-                    const Crew& c = g_crews[g_recRows[i]]; uint32_t id = c.ids.empty() ? 0 : c.ids[0];
-                    BlockRow r{ c.names, c.kind == "joined" ? "ON TEAM" : std::to_string(ovr(id)), c.kind == "joined" }; v.rows.push_back(r);
+                    const Crew& c = g_crews[g_station]; uint32_t id = c.ids.empty() ? 0 : c.ids[0];
+                    auto it = g_ratings.find(id); int t = 0;
+                    for (int a = 0; a < 8; a++) { int r = it != g_ratings.end() ? it->second.r[a] : 0; t += r; v.cardLabels.push_back(kAttr[a]); v.cardVals.push_back(r); }
+                    v.cardName = c.names; v.cardOvr = (t + 4) / 8;
+                    snprintf(b, sizeof b, "%s  -  %d of 2 picked", c.kind == "joined" ? "On your team" : "Playground baller", joined); v.cardSub = b;
                 }
-                v.sel = g_sel - first;
-                if (n > 0)
-                {
-                    const Crew& c = g_crews[g_recRows[std::clamp(g_sel, 0, n - 1)]]; uint32_t id = c.ids.empty() ? 0 : c.ids[0];
-                    v.cardName = c.names; v.cardOvr = ovr(id); v.cardSub = c.kind == "joined" ? "On your team" : "Playground baller";
-                    auto it = g_ratings.find(id);
-                    for (int a = 0; a < 8; a++) { v.cardLabels.push_back(kAttr[a]); v.cardVals.push_back(it != g_ratings.end() ? it->second.r[a] : 0); }
-                }
-                snprintf(b, sizeof b, "%d of %d   A recruit   B leave", std::min(g_sel + 1, n), n); v.footer = b; break;
+                v.footer = "A recruit   B leave"; break;
             }
             case PauseSettings:
             {
@@ -1222,10 +1246,43 @@ bool NbashBlockGetView(BlockView& v)
     return true;
 }
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
-bool NbashBlockPauseOpen() { std::lock_guard lk(g_mx); return g_menu == PauseMenu || g_menu == PauseSettings; }
+bool NbashBlockPauseOpen() { std::lock_guard lk(g_mx); return g_menu == PauseMenu || g_menu == PauseSettings || g_menu == PauseTeam; }
 std::vector<std::string> NbashBlockTakeOptCalls() { std::lock_guard lk(g_mx); std::vector<std::string> r; r.swap(g_optReq); return r; }
 bool NbashBlockTakeSaveReq() { std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false; return r; }
 // the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
+// 6 Dec 2026: the recruit card is open - the camera for it (court metres): he stands on the left of the picture, whole body, nobody
+// else in the way (user: lock on to HIM). Angles round him are tried, side on first; a spot is skipped when another baller stands at
+// the camera or in the line to him; you end up to the right of him (behind the card) when that can be had.
+bool NbashBlockRecruitCam(float& ex, float& ez, float& lx, float& lz)
+{
+    std::lock_guard lk(g_mx); if (g_menu != RecruitPick || g_station < 0) return false;
+    float rx = 0, rz = 0; bool found = false;
+    for (auto& oc : g_onCourt) if (oc.first == g_station) { rx = Live(oc).x; rz = Live(oc).z; found = true; }
+    if (!found) return false;
+    float d0x = g_ux - rx, d0z = g_uz - rz, dl = std::hypot(d0x, d0z); if (dl < 0.01f) { d0x = 0; d0z = 1; dl = 1; }
+    d0x /= dl; d0z /= dl;
+    const float dist = 3.9f, side = 0.75f;
+    static const float kAng[] = { 1.57f, -1.57f, 1.2f, -1.2f, 1.95f, -1.95f, 0.85f, -0.85f, 2.4f, -2.4f, 3.14f };
+    float bestS = -1e9f;
+    for (float a : kAng)
+    {
+        float dx = d0x * std::cos(a) - d0z * std::sin(a), dz = d0x * std::sin(a) + d0z * std::cos(a);
+        float cx = rx + dx * dist, cz = rz + dz * dist;
+        float fx = -dx, fz = -dz, sx = -fz, sz = fx;               // camera forward; its right
+        float score = 0;
+        auto blocks = [&](float px, float pz, float r) {          // within r of the camera, or of the line camera -> him
+            float vx = rx - cx, vz = rz - cz, L = vx * vx + vz * vz; float t = L > 0 ? std::clamp(((px - cx) * vx + (pz - cz) * vz) / L, 0.0f, 0.9f) : 0;
+            return std::hypot(px - (cx + vx * t), pz - (cz + vz * t)) < r; };
+        for (auto& oc : g_onCourt) { if (oc.first == g_station) continue; Spot p = Live(oc); if (blocks(p.x, p.z, 0.75f)) score -= 100; }
+        if (std::hypot(g_ux - cx, g_uz - cz) < 0.9f) score -= 100;
+        if (blocks(g_ux, g_uz, 0.6f)) score -= 20;                  // you in front of him
+        score += (g_ux - rx) * sx + (g_uz - rz) * sz;               // you to the right of him
+        if (std::fabs(cx) > 13.5f || std::fabs(cz) > 15.5f) score -= 5;   // (outside the fence)
+        if (score > bestS) { bestS = score; ex = cx; ez = cz; lx = rx + sx * side; lz = rz + sz * side; }
+    }
+    return true;
+}
+bool NbashBlockRecruitView(float& x, float& z) { float a, b; return NbashBlockRecruitCam(a, b, x, z); }
 int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
 // stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
 // turns into model parts (17 part hashes); mine = this build was asked for by the stores (it is your player for sure)
@@ -1685,9 +1742,10 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
             if (pressed & 0x0008) g_sel = (g_sel + 1) % n;
             if (g_sel < 3 && (pressed & (UP | DOWN))) { int& v = g_vol[g_sel]; v = std::clamp(v + ((pressed & UP) ? 1 : -1), 0, 10); ApplyVol(g_sel); SaveVol(); }
             if ((pressed & A) && g_sel == 3) Activate();
-            if (pressed & (B | BACK | 0x0010)) { Open(PauseMenu, -1); g_sel = 2; }
+            if (pressed & (B | BACK | 0x0010)) { Open(PauseMenu, -1); g_sel = 3; }
             Bump(); return true;
         }
+        if (g_menu == PauseTeam) { if (pressed & (A | B | BACK | 0x0010)) { Open(PauseMenu, -1); g_sel = 1; } Bump(); return true; }
         if (g_menu == PauseMenu)
         {   // the bottom row scrolls left / right (up / down do nothing here)
             if (pressed & 0x0004) g_sel = (g_sel + n - 1) % n;
@@ -1732,9 +1790,7 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
     if ((pressed & Y) && g_nearCrew >= 0 && g_act == None && NbashRoamActive() && (g_crews[g_nearCrew].kind == "recruit" || g_crews[g_nearCrew].kind == "joined"))
     {   // 6 Dec 2026: recruiting is a list (everyone you can recruit down the side, the highlighted one's ratings on the right), opened
         // on the baller you walked up to
-        LoadStoryData(); g_recRows.clear(); int at = 0;
-        for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].kind == "recruit" || g_crews[i].kind == "joined") { if (i == g_nearCrew) at = (int)g_recRows.size(); g_recRows.push_back(i); }
-        Open(RecruitPick, -1); g_sel = at; g_talkId = 0; return true;
+        LoadStoryData(); Open(RecruitPick, g_nearCrew); g_talkId = 0; return true;
     }
     if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); g_talkId = g_crews[g_nearCrew].ids.empty() ? 0 : g_crews[g_nearCrew].ids[0]; return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }

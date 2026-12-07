@@ -1,6 +1,8 @@
 #include <algorithm>
 bool NbashBlockLaunched();   // blockmode.cpp
 bool NbashPresentHold();     // blockmode.cpp: screen held black (story hub screens that must not show)
+bool NbashPresentFreeze();   // blockmode.cpp: a hold that shows the last picture (not black), then crossfades
+bool NbashPresentFreezeArm(); // blockmode.cpp: keep a copy of each picture (a frozen hold may start)
 #include <cmath>
 #include <chrono>
 // Direct3D 11 renderer for Xenos draws.
@@ -77,6 +79,19 @@ namespace
     uint32_t g_msaa = 1;
     ID3D11Texture2D* g_rtMs = nullptr;
     bool g_rtDirty = false;                // drawn since the last average into g_rt
+    // 6 Dec 2026 (user: bodies tear into orange / dark shards when the camera is close): the game draws its character shadow depth
+    // into a 32-bit float colour target (metres) and the close-up body shaders compare against it. Drawn into the 8-bit picture it was
+    // clamped to 0..1 and cut to 256 steps - the bodies shadowed themselves in shards. Such draws now go to their own 32-bit float
+    // surface (with its own depth buffer), and copies from it are 32-bit float textures. NBASH_NOFLOATRT=1 = the old way.
+    ID3D11Texture2D* g_rt32 = nullptr; ID3D11Texture2D* g_ds32 = nullptr; ID3D11RenderTargetView* g_rtv32 = nullptr; ID3D11DepthStencilView* g_dsv32 = nullptr;
+    const bool g_floatRtOff = getenv("NBASH_NOFLOATRT") != nullptr;
+    bool Is32F(const uint32_t* regs)
+    {
+        if (g_floatRtOff) return false;
+        reg::RB_COLOR_INFO ci; ci.value = regs[XE_GPU_REG_RB_COLOR_INFO];
+        return ci.color_format == xenos::ColorRenderTargetFormat::k_32_FLOAT;
+    }
+    bool Ensure32();
     void SyncRt()
     {
         if (g_msaa > 1 && g_rtDirty) g_ctx->ResolveSubresource(g_rt, 0, g_rtMs, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -293,7 +308,7 @@ namespace
     // Games that render in tiles (e.g. 1280x720 with 4x MSAA in four 640x384 pieces) copy each
     // tile to an address inside one big destination texture; such a copy is placed into that
     // texture at the tile's position (32x32-texel tiled layout, 4 bytes per texel).
-    struct Resolved { ID3D11Texture2D* tex = nullptr; ID3D11ShaderResourceView* srv = nullptr; uint32_t w = 0, h = 0, pitch = 0, bytes = 0; bool swapRB = false; };
+    struct Resolved { ID3D11Texture2D* tex = nullptr; ID3D11ShaderResourceView* srv = nullptr; uint32_t w = 0, h = 0, pitch = 0, bytes = 0; bool swapRB = false; bool f32 = false; };
     std::unordered_map<uint32_t, Resolved> g_resolved;
     float g_scissorScaleX = 1, g_scissorScaleY = 1;
     uint32_t g_fullW = 0, g_fullH = 0;
@@ -305,6 +320,8 @@ namespace
         uint32_t pitchReg = regs[XE_GPU_REG_RB_COPY_DEST_PITCH], info = regs[XE_GPU_REG_RB_COPY_DEST_INFO];
         uint32_t pitch = pitchReg & 0x3FFF, height = (pitchReg >> 16) & 0x3FFF;
         if (!dest || !pitch || !height) return;
+        reg::RB_COPY_CONTROL ccs; ccs.value = regs[XE_GPU_REG_RB_COPY_CONTROL];
+        const bool f32 = ccs.copy_src_select < 4 && Is32F(regs) && g_rt32;
 
         // source: the current window scissor, in full-frame coordinates
         uint32_t tl = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL], br = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
@@ -317,7 +334,7 @@ namespace
         Resolved* target = nullptr;
         int dx = 0, dy = 0;
         for (auto& [base, r] : g_resolved)
-            if (r.tex && dest > base && dest < base + r.bytes && r.pitch)
+            if (r.tex && dest > base && dest < base + r.bytes && r.pitch && r.f32 == f32)
             {
                 uint32_t off = (dest - base) / 4, block = r.pitch * 32;
                 dy = int(off / block) * 32; dx = int((off % block) / 32);
@@ -328,7 +345,7 @@ namespace
         {
             uint32_t w = std::min<uint32_t>(pitch, g_width), h = std::min<uint32_t>(height, g_height);
             auto& r = g_resolved[dest];
-            if (!r.tex || r.w != w || r.h != h)
+            if (!r.tex || r.w != w || r.h != h || r.f32 != f32)
             {
                 static int created = 0;
                 if (created++ < 400)
@@ -337,12 +354,13 @@ namespace
                 if (r.tex && r.tex == g_showTex) { g_showTex = nullptr; g_showSrv = nullptr; }      // (the shown picture is read from g_front then)
                 SafeRelease(r.srv); SafeRelease(r.tex);
                 D3D11_TEXTURE2D_DESC td{};
-                td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1; td.Format = f32 ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
                 td.Width = Sc(int(w)); td.Height = Sc(int(h));
                 td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
                 if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &r.tex))) return;
                 g_dev->CreateShaderResourceView(r.tex, nullptr, &r.srv);
-                r.w = w; r.h = h;
+                r.w = w; r.h = h; r.f32 = f32;
+                if (f32) Logf("[resolve] %08X is a 32-bit float copy (%ux%u)\n", dest, w, h);
             }
             r.pitch = (pitch + 31) & ~31u;
             r.bytes = r.pitch * ((height + 31) & ~31u) * 4;
@@ -357,8 +375,8 @@ namespace
         box.right = std::min({ box.right, box.left + (Sc(int(target->w)) - Sc(dx)), g_rtW });
         box.bottom = std::min({ box.bottom, box.top + (Sc(int(target->h)) - Sc(dy)), g_rtH });
         if (box.right <= box.left || box.bottom <= box.top) return;
-        SyncRtRegion(box);
-        g_ctx->CopySubresourceRegion(target->tex, 0, Sc(dx), Sc(dy), 0, g_rt, 0, &box);
+        if (f32) g_ctx->CopySubresourceRegion(target->tex, 0, Sc(dx), Sc(dy), 0, g_rt32, 0, &box);
+        else { SyncRtRegion(box); g_ctx->CopySubresourceRegion(target->tex, 0, Sc(dx), Sc(dy), 0, g_rt, 0, &box); }
         target->swapRB = (info >> 24) & 1;
         static int logged = 0;
         static const bool resolveLog = getenv("NBASH_RESOLVELOG") != nullptr;
@@ -1174,6 +1192,23 @@ namespace
         g_ctx->ClearDepthStencilView(g_dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
         return true;
     }
+    bool Ensure32()
+    {
+        if (g_rtv32 && g_dsv32) return true;
+        static bool failed = false; if (failed) return false;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = g_rtW; td.Height = g_rtH; td.MipLevels = 1; td.ArraySize = 1; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+        td.Format = DXGI_FORMAT_R32_FLOAT; td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &g_rt32))) { failed = true; return false; }
+        g_dev->CreateRenderTargetView(g_rt32, nullptr, &g_rtv32);
+        td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &g_ds32))) { failed = true; return false; }
+        g_dev->CreateDepthStencilView(g_ds32, nullptr, &g_dsv32);
+        float z[4] = { 0, 0, 0, 0 }; g_ctx->ClearRenderTargetView(g_rtv32, z);
+        g_ctx->ClearDepthStencilView(g_dsv32, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+        Logf("[render] 32-bit float drawing surface for the game's float targets (shadow depth): %ux%u\n", g_rtW, g_rtH);
+        return g_rtv32 && g_dsv32;
+    }
 }
 
 namespace
@@ -1483,6 +1518,18 @@ void Draw(const DrawCall& d)
         // the "last finished picture" fallback for Present: only full-frame copies matter
         uint32_t pr = regs[XE_GPU_REG_RB_COPY_DEST_PITCH];
         if (g_needFallback && (pr & 0x3FFF) >= g_width && ((pr >> 16) & 0x3FFF) >= g_height) { SyncRt(); g_ctx->CopyResource(g_front, g_rt); }
+        if (Is32F(regs) && g_rt32)
+        {   // the float surface's own clears (colour: the raw 32-bit float)
+            if (cc.color_clear_enable) { uint32_t c = regs[XE_GPU_REG_RB_COLOR_CLEAR]; float f; memcpy(&f, &c, 4); float col[4] = { f, f, f, f }; g_ctx->ClearRenderTargetView(g_rtv32, col); }
+            if (cc.depth_clear_enable)
+            {
+                uint32_t z = regs[XE_GPU_REG_RB_DEPTH_CLEAR];
+                reg::RB_DEPTH_INFO di; di.value = regs[XE_GPU_REG_RB_DEPTH_INFO];
+                float depth = di.depth_format == xenos::DepthRenderTargetFormat::kD24FS8 ? xenos::Float20e4To32(z >> 8) : (z >> 8) / 16777215.0f;
+                g_ctx->ClearDepthStencilView(g_dsv32, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, std::min(std::max(depth, 0.0f), 1.0f), uint8_t(z));
+            }
+            return;
+        }
         if (cc.color_clear_enable)
         {
             uint32_t c = regs[XE_GPU_REG_RB_COLOR_CLEAR];   // ARGB
@@ -1973,8 +2020,8 @@ void Draw(const DrawCall& d)
     ApplyState(regs, rectList, g_scissorScaleX, g_scissorScaleY);
     D3D11_VIEWPORT vp{ 0, 0, float(g_rtW), float(g_rtH), 0, 1 };
     g_ctx->RSSetViewports(1, &vp);
-    g_ctx->OMSetRenderTargets(1, &g_rtv, g_dsv);
-    g_rtDirty = true;
+    if (Is32F(regs) && Ensure32()) g_ctx->OMSetRenderTargets(1, &g_rtv32, g_dsv32);   // the game's float target (shadow depth)
+    else { g_ctx->OMSetRenderTargets(1, &g_rtv, g_dsv); g_rtDirty = true; }
     g_ctx->IASetInputLayout(nullptr);
     g_ctx->IASetPrimitiveTopology(topo);
     ID3D11Buffer* cbs[2] = { g_cbFloat, g_cbSystem };
@@ -2398,8 +2445,68 @@ float4 ps_main(V i) : SV_Target
         if (pr != lastPr) { lastPr = pr; lastCourt = -1; g_ctx->UpdateSubresource(gradeCb, 0, nullptr, presets[pr], 0, 0); Logf("[render] colours: %s\n", pr == 0 ? "original" : pr == 1 ? "natural" : "vivid"); }
         g_ctx->PSSetConstantBuffers(0, 1, &gradeCb);
     }
-    if (!NbashPresentHold()) { g_ctx->Draw(3, 0);
+    // 6 Dec 2026 (user: no black screen after you pick your team - a seamless transition): a frozen hold keeps the last picture of
+    // the court on screen while the game reloads it behind, then the live picture fades in over it
+    static ID3D11Texture2D* frz = nullptr; static ID3D11ShaderResourceView* frzSrv = nullptr; static UINT frzW = 0, frzH = 0;
+    static bool frzValid = false, frzShowing = false; static uint64_t frzFadeAt = 0;
+    static ID3D11PixelShader* fadePs = nullptr; static ID3D11BlendState* fadeBl = nullptr; static ID3D11Buffer* fadeCb = nullptr;
+    const bool holdNow = NbashPresentHold();
+    const uint64_t nowMs = GetTickCount64();
+    if (holdNow && (NbashPresentFreeze() || frzShowing) && frzValid) frzShowing = true;
+    else if (!holdNow && frzShowing) { frzShowing = false; frzFadeAt = nowMs; }
+    if (!holdNow) { g_ctx->Draw(3, 0);
     ::NbashStatsDraw(g_dev, g_ctx); }  // player ratings screen
+    {
+        ID3D11Texture2D* bb = nullptr;
+        if (SUCCEEDED(g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)))
+        {
+            if (frz && (frzW != bd.Width || frzH != bd.Height)) { SafeRelease(frzSrv); SafeRelease(frz); frzValid = false; frzShowing = false; }
+            if (!frz)
+            {
+                D3D11_TEXTURE2D_DESC td = bd; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.CPUAccessFlags = 0; td.MiscFlags = 0; td.MipLevels = 1; td.ArraySize = 1;
+                if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &frz))) { g_dev->CreateShaderResourceView(frz, nullptr, &frzSrv); frzW = bd.Width; frzH = bd.Height; }
+            }
+            const bool fading = frzFadeAt && nowMs - frzFadeAt < 900;
+            if (frz && !holdNow && !fading && NbashPresentFreezeArm()) { g_ctx->CopyResource(frz, bb); frzValid = true; }
+            static uint64_t frzHoldAt = 0; static float frzScale = 1;
+            if (frzShowing && !frzHoldAt) frzHoldAt = nowMs;
+            if (!frzShowing && !fading) frzHoldAt = 0;
+            static float frzTurn = 0;
+            if (frzShowing)
+            {   // (user: it must not feel like a pause) - the held aerial shot keeps moving like a drone: pushing in and turning slowly
+                float ht = std::min(1.0f, (nowMs - frzHoldAt) / 9000.0f), e = ht * (2 - ht);
+                frzScale = 1.0f - 0.16f * e; frzTurn = 0.10f * e;
+            }
+            if (frz && frzSrv && frzValid && (frzShowing || fading))
+            {   // held: the frozen picture (slowly pushing in); after: the live picture fades in over it (900 ms)
+                if (!fadePs)
+                {
+                    const char* fsrc = "Texture2D t : register(t0); SamplerState s : register(s0); cbuffer C : register(b1) { float4 a; };\n"
+                                       "struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+                                       "float4 ps_main(V i) : SV_Target { float2 p = (i.uv - 0.5) * float2(a.w, 1) * a.y; float c = cos(a.z), sn = sin(a.z); p = float2(p.x * c - p.y * sn, p.x * sn + p.y * c); return float4(t.SampleLevel(s, p / float2(a.w, 1) + 0.5, 0).rgb, a.x); }\n";
+                    if (ID3DBlob* fb = Compile(fsrc, "freeze_fade_ps", "ps_5_0", "ps_main")) g_dev->CreatePixelShader(fb->GetBufferPointer(), fb->GetBufferSize(), nullptr, &fadePs);
+                    D3D11_BLEND_DESC bdsc{}; auto& rt = bdsc.RenderTarget[0]; rt.BlendEnable = TRUE; rt.SrcBlend = D3D11_BLEND_SRC_ALPHA; rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA; rt.BlendOp = D3D11_BLEND_OP_ADD;
+                    rt.SrcBlendAlpha = D3D11_BLEND_ONE; rt.DestBlendAlpha = D3D11_BLEND_ZERO; rt.BlendOpAlpha = D3D11_BLEND_OP_ADD; rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                    g_dev->CreateBlendState(&bdsc, &fadeBl);
+                    D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = 16; cbd.Usage = D3D11_USAGE_DEFAULT; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; g_dev->CreateBuffer(&cbd, nullptr, &fadeCb);
+                }
+                if (fadePs && fadeBl && fadeCb)
+                {
+                    float t = frzShowing ? 0.0f : std::min(1.0f, float(nowMs - frzFadeAt) / 900.0f); float al[4] = { 1.0f - t * t * (3 - 2 * t), frzScale, frzTurn, float(bd.Width) / float(std::max<UINT>(1, bd.Height)) };
+                    g_ctx->UpdateSubresource(fadeCb, 0, nullptr, al, 0, 0);
+                    D3D11_VIEWPORT fvp{ 0, 0, float(bd.Width), float(bd.Height), 0, 1 };
+                    g_ctx->OMSetRenderTargets(1, &backRtv, nullptr); g_ctx->RSSetViewports(1, &fvp);
+                    g_ctx->VSSetShader(vs, nullptr, 0); g_ctx->PSSetShader(fadePs, nullptr, 0);
+                    g_ctx->PSSetShaderResources(0, 1, &frzSrv); g_ctx->PSSetSamplers(0, 1, &lin); g_ctx->PSSetConstantBuffers(1, 1, &fadeCb);
+                    g_ctx->OMSetBlendState(fadeBl, nullptr, 0xFFFFFFFF);
+                    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); g_ctx->Draw(3, 0);
+                    g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+                }
+            }
+            if (!fading && frzFadeAt && !frzShowing) frzFadeAt = 0;
+            bb->Release();
+        }
+    }
     ID3D11ShaderResourceView* nullSrv = nullptr;
     g_ctx->PSSetShaderResources(0, 1, &nullSrv);
     g_ctx->OMSetRenderTargets(1, &g_rtv, g_dsv);    // the next draw rebinds everything else

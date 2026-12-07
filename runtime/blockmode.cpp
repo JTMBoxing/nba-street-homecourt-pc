@@ -266,13 +266,16 @@ static void RoamQueue(const std::string& path) { std::lock_guard lk(s_roamMx); s
 static std::mutex s_recMx; static std::vector<uint32_t> s_recruitList, s_picks; static bool s_inRecruitList = false;
 static std::atomic<int> s_recPhase{0};      // 0 none, 1 recruit roam (pending / on), 2 back on the Recruit screen applying the picks, 3 done
 static std::atomic<bool> s_recruitRoam{false};
-static std::atomic<bool> s_showTeam{false};   // show Team Details on the hub (pump)
+static std::atomic<bool> s_showTeam{false}; static uint64_t s_teamCloseAt = 0; static int s_teamCloseTries = 0;   // show Team Details on the hub (pump)
 // screen held black while the hub's recruit list would show (5 Dec, user: the selection screen still popped up for a moment, both
 // right after creating the player and right after recruiting).  s_blackHold until released, s_blackUntil a short tail, s_blackMax a cap
 static std::atomic<bool> s_blackHold{false};
 static std::atomic<uint64_t> s_blackUntil{0}, s_blackMax{0};
 static void BlackOn(uint64_t maxMs) { s_blackHold = true; s_blackMax = NbashMs() + maxMs; }
 static void BlackOff(uint64_t tailMs) { s_blackUntil = NbashMs() + tailMs; s_blackHold = false; }
+static std::atomic<bool> s_freezeShow{false};
+bool NbashPresentFreeze() { return s_freezeShow.load(); }
+bool NbashPresentFreezeArm() { return s_recruitRoam.load() && s_roamOn.load(); }
 bool NbashPresentHold() { uint64_t n = NbashMs(); return (s_blackHold.load() && n < s_blackMax.load()) || n < s_blackUntil.load(); }
 // 5 Dec 2026: at the recruit step you are alone on your team, and the match then starts with YOU taking the ball out (held in place).
 // For the recruit court only, the career's two empty team slots (career +2004 / +2008; career = *(*(*(0x82721850)+28)+28), what
@@ -347,7 +350,11 @@ PPC_FUNC(sub_821AB8B0)
     static const bool recruitRoamEnv = !(getenv("NBASH_RECRUIT_ROAM") && *getenv("NBASH_RECRUIT_ROAM") == '0');   // walk-up recruiting (0 = the game's menu)
     // research: a file "nbash_recruitmenu" in the game folder = the game's own recruit menu this time (to compare with the original)
     const bool recruitRoam = recruitRoamEnv && GetFileAttributesA("nbash_recruitmenu") == INVALID_FILE_ATTRIBUTES;
-    if (recruitRoam && s_recPhase.load() == 0 && !list.empty())
+    // (6 Dec 2026: after a challenge was accepted the hub lists its spare players again and the recruit court came back instead of the
+    //  match) - it is the recruit step only while your two team slots are empty
+    const bool teamEmpty = [] { uint32_t c = CareerPtr(); return c && !R32(c + 2004) && !R32(c + 2008); }();
+    if (recruitRoam && s_recPhase.load() == 0 && !list.empty() && !teamEmpty) Log("[recruit] your team is full - the hub's recruit list is left alone\n");
+    if (recruitRoam && s_recPhase.load() == 0 && !list.empty() && teamEmpty)
     {   // the story wants recruits: the court comes up with them on it
         s_recPhase = 1; s_recruitRoam = true; s_roamPending = true; { std::lock_guard lk(s_recMx); s_candidates = list; }
         BlackOn(30000);   // the recruit list never shows: black until the court is up
@@ -380,6 +387,16 @@ extern "C" PPC_FUNC(__imp__sub_821E6B90);
 // not (node: +0 his character object (+0x68 = player id), +20 his key = the playground's recruit-challenge id, i.e. the list's base key +
 // (id - 1000); that key's availability record +24 = 1), so the game's own Recruit screen lists him and signs him.
 static std::atomic<uint64_t> s_swapAt{0};
+// 6 Dec 2026 (user: a cool transition after you pick your team mates): the camera cranes up high over the court (2 s), that aerial view
+// holds (drifting) while the game reloads the court with your team, then it swoops back down behind you (2.4 s)
+static std::atomic<uint64_t> s_craneUpAt{0}, s_craneDownAt{0};
+int NbashCranePhase(float& t)
+{
+    uint64_t n = NbashMs();
+    if (s_craneDownAt.load()) { t = (int64_t(n) - int64_t(s_craneDownAt.load())) / 2400.0f; if (t < 1) return 2; s_craneDownAt = 0; }
+    if (s_craneUpAt.load()) { t = (int64_t(n) - int64_t(s_craneUpAt.load())) / 2000.0f; return 1; }
+    return 0;
+}
 extern "C" PPC_FUNC(__imp__sub_821E2528);
 // the game's recruit function: held off while the recruit court is being loaded (the presses that close the "Pick two recruits" note
 // must never sign anybody); our own signing calls __imp__ directly
@@ -422,13 +439,14 @@ void NbashStoryRecruitPick(uint32_t id)
     Log("[recruit] picked %u (%zu of 2)\n", id, n);
     if (n >= 2)
     {
-        s_swapAt = NbashMs() + 1600;   // the pump signs your picks and leaves the court once the "joined (2 of 2)" note has been seen
+        s_swapAt = NbashMs() + 2300;   // the pump signs your picks and leaves the court once the camera has craned up over the court
+        s_craneUpAt = NbashMs() + 150; s_craneDownAt = 0;
     }
 }
 void NbashRoamHudInit()
 {
     if (!g_storySession.load()) return;
-    if (s_roamPending.exchange(false)) { BlackOff(150); if (s_recPhase.load() >= 7) s_recPhase = 0; g_roamWorld++; s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
+    if (s_roamPending.exchange(false)) { bool crane = s_craneUpAt.exchange(0) != 0; if (crane) s_craneDownAt = NbashMs() + 500; BlackOff(s_freezeShow.exchange(false) ? 700 : 150); if (s_recPhase.load() >= 7) s_recPhase = 0; g_roamWorld++; s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
     // at the recruit step you are alone on your team, so the match starts with YOU inbounding - holding the ball, locked in place. The
     // ball is let go once (the game's own shot) so you can walk; nobody plays it after that
     { static uint64_t once = 0; if (s_roamOn.load() && s_recruitRoam.load() && NbashMs() - once > 20000) { once = NbashMs(); Log("[recruit] court up (you are inbounding)\n"); } }
@@ -489,6 +507,66 @@ static void FlashCall(PPCContext& ctx, uint8_t* base, const std::string& path, c
     __imp__sub_822DFB10(c, base);
 }
 static bool GuestOk(uint32_t a) { return a >= 0x40000000u && a < 0xC0000000u; }
+// 6 Dec 2026 (user: your full team's stats as a Start menu choice): the career's team - you (+2000) and your two team mates (+2004,
+// +2008), each a character object with the player id at +0x68. Ratings: "want" holds what playerstats.bin says for each (theblock.cpp);
+// the object is searched once for those 8 numbers (32-bit) so the live ones (your progress) are read from where the game keeps them.
+static int s_teamPtrOff = -1, s_teamRatOff = -1, s_teamKind = 0;   // where the 8 ratings live: [obj + ptrOff] (or obj itself, ptrOff -4) + ratOff; kind 4 = 32-bit, 1 = bytes, 5 = floats
+static bool s_teamTried = false;
+static bool RatAt(uint32_t p, int kind, int out[8])
+{
+    if (!GuestOk(p) || !GuestOk(p + 64)) return false;
+    for (int a = 0; a < 8; a++)
+    {
+        int v = kind == 4 ? int(R32(p + 4 * a)) : kind == 1 ? int(R8(p + a)) : [&] { uint32_t u = R32(p + 4 * a); float f; memcpy(&f, &u, 4); return (f >= 0 && f <= 100) ? int(f + 0.5f) : -1; }();
+        if (v < 0 || v > 99) return false; out[a] = v;
+    }
+    return true;
+}
+static uint32_t TeamRec(uint32_t obj) { if (s_teamPtrOff == -4) return obj; uint32_t p = R32(obj + s_teamPtrOff); return GuestOk(p) ? p : 0; }
+int NbashStoryTeam(uint32_t ids[3], int live[3][8], bool haveLive[3], const int want[3][8], std::string* names)
+{
+    uint32_t c = CareerPtr(); if (!GuestOk(c)) return 0;
+    uint32_t obj[3] = { R32(c + 2000), R32(c + 2004), R32(c + 2008) };
+    for (int k = 0; k < 3; k++) { ids[k] = GuestOk(obj[k]) ? R32(obj[k] + 0x68) : 0; haveLive[k] = false; }
+    if (s_teamRatOff < 0 && !s_teamTried)
+    {
+        for (int k = 1; k < 3 && s_teamRatOff < 0; k++)
+        {
+            if (!ids[k] || !GuestOk(obj[k]) || want[k][6] <= 1) continue;
+            s_teamTried = true;
+            auto match = [&](uint32_t base, int span, int ptrOff) {
+                static const int kinds[3] = { 4, 1, 5 };
+                for (int kk : kinds) for (int off = 0; off <= span; off += (kk == 1 ? 1 : 4))
+                {
+                    int v[8]; if (!RatAt(base + off, kk, v)) continue;
+                    bool ok = true; for (int a = 0; a < 8 && ok; a++) ok = v[a] == want[k][a];
+                    if (ok) { s_teamPtrOff = ptrOff; s_teamRatOff = off; s_teamKind = kk; return true; }
+                }
+                return false; };
+            if (match(obj[k], 0x800, -4)) break;
+            for (int po = 0; po < 0x400 && s_teamRatOff < 0; po += 4)
+            {
+                uint32_t p = R32(obj[k] + po); if (!GuestOk(p) || (p & 3)) continue;
+                if (match(p, 0x300, po)) break;
+            }
+        }
+        if (s_teamRatOff >= 0) Log("[team] ratings found: %s +0x%X, kind %d\n", s_teamPtrOff == -4 ? "in the character object" : ("via pointer at +0x" + [&] { char t[16]; snprintf(t, sizeof t, "%X", s_teamPtrOff); return std::string(t); }()).c_str(), s_teamRatOff, s_teamKind);
+        else if (s_teamTried) Log("[team] ratings not found near the character objects - using playerstats.bin\n");
+    }
+    if (s_teamRatOff >= 0)
+        for (int k = 0; k < 3; k++) if (ids[k] && GuestOk(obj[k]))
+        {
+            uint32_t r = TeamRec(obj[k]); if (!r) continue;
+            haveLive[k] = RatAt(r + s_teamRatOff, s_teamKind, live[k]);
+            if (names && s_teamKind == 4 && s_teamRatOff >= 188)
+            {   // a playerstats record in memory: last name +8, first name +40 (32 characters each)
+                uint32_t rec = r + s_teamRatOff - 188; auto str = [&](uint32_t a) { std::string t; for (int i = 0; i < 32; i++) { uint8_t ch = R8(a + i); if (!ch) break; if (ch < 32 || ch > 126) return std::string(); t += char(ch); } return t; };
+                std::string f = str(rec + 40), l = str(rec + 8); std::string nm = f.empty() ? l : l.empty() ? f : f + " " + l;
+                if (!nm.empty() && nm.find("cpfirst") == std::string::npos && nm.find("cplast") == std::string::npos) names[k] = nm;
+            }
+        }
+    return 3;
+}
 // stores (6 Dec 2026): sub_821DC080(manager, look, parts out, 18) turns a 68-byte look (17 create-a-player part hashes) into the model
 // parts a player is built from. Your player's look gets what you picked at the clothing store / barber (theblock.cpp
 // NbashBlockLookApply); g_storeBuild = this build was asked for by the stores.
@@ -689,8 +767,8 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
         static uint64_t nextAt = 0; static int tries = 0;
         if (s_recPhase.load() == 7)
         {
-            uint64_t t = NbashMs(); if (!nextAt) { nextAt = t + 2500; tries = 0; }
-            if (t >= nextAt && !NbashScriptBusy() && tries < 8) { tries++; nextAt = t + 2500; NbashScriptPress("J", 200, 300); Log("[recruit] closing the hub message (%d)\n", tries); }
+            uint64_t t = NbashMs(); if (!nextAt) { nextAt = t + 1200; tries = 0; }   // (shorter waits: the hold after you pick your team)
+            if (t >= nextAt && !NbashScriptBusy() && tries < 8) { tries++; nextAt = t + 1500; NbashScriptPress("J", 200, 300); Log("[recruit] closing the hub message (%d)\n", tries); }
         }
         else nextAt = 0;
     }
@@ -700,11 +778,19 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
         // "first time in the playground" off, then gTransMan.gotoScreen(playgroundteam)); the recruit list is never shown
         FlashCall(ctx, base, "_global.CmdPlayground.SetFirstTimeInPG", "0");
         FlashCall(ctx, base, "_global.gTransMan.gotoScreen", "playgroundteam");
-        BlackOff(900);    // shown once the transition to Team Details is over
+        // 6 Dec 2026 (user: Team Details must not pop up after you pick your team - it is a Start menu choice now): the screen stays
+        // black and Team Details is accepted for you as soon as it is up, so the story goes straight on to free roam
+        BlackOn(30000); s_teamCloseAt = NbashMs() + 1300; s_teamCloseTries = 0;
     }
+    if (s_teamCloseAt && s_recPhase.load() == 6 && NbashMs() >= s_teamCloseAt && !NbashScriptBusy())
+    {
+        if (s_teamCloseTries++ < 6) { NbashScriptPress("J", 200, 300); s_teamCloseAt = NbashMs() + 1500; Log("[recruit] Team Details accepted for you (%d)\n", s_teamCloseTries); }
+        else { s_teamCloseAt = 0; BlackOff(900); Log("[recruit] Team Details would not close - shown\n"); }
+    }
+    if (s_teamCloseAt && s_recPhase.load() != 6) s_teamCloseAt = 0;
     if (s_swapAt.load() && NbashMs() >= s_swapAt.load())
     {
-        s_swapAt = 0; BlackOn(20000);   // black from leaving the court until Team Details is up
+        s_swapAt = 0; BlackOn(20000); s_freezeShow = true;   // held from leaving the court until free roam is back - on the court's last picture (user: no black screen)
         SwapPicksIn(ctx, base);
         // (the team itself is changed on the hub, before Team Details: taking the team mates off while the match still has them
         //  froze the game - tested 5 Dec)

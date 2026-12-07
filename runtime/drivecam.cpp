@@ -1385,9 +1385,26 @@ PPC_FUNC(sub_82164D20)
                 lx += (bx - lx) * e; lz += (bz - lz) * e; ly += (by - ly) * e;
             }
         }
+        {   // the crane after you pick your team (blockmode.cpp): up over the court, then back down to you
+            int NbashCranePhase(float&); float ct = 0; int cp = NbashCranePhase(ct);
+            if (cp)
+            {
+                float t = std::clamp(ct, 0.0f, 1.0f), e = t * t * (3 - 2 * t); if (cp == 2) e = 1 - e;
+                const float ax = 0.0f, ay = g_roamGroundY + 24.0f, az = 19.0f, bx = 0.0f, by = g_roamGroundY, bz = -2.0f;   // high over the court
+                nex += (ax - nex) * e; ney += (ay - ney) * e; nez += (az - nez) * e;
+                lx += (bx - lx) * e; ly += (by - ly) * e; lz += (bz - lz) * e;
+            }
+        }
         int NbashBlockStoreView();
         int sv = NbashBlockStoreView();
-        if (sv)
+        bool NbashBlockRecruitCam(float&, float&, float&, float&); float rex = 0, rez = 0, rlx = 0, rlz = 0;
+        if (NbashBlockRecruitCam(rex, rez, rlx, rlz))
+        {   // 6 Dec 2026, recruit card: the baller you are talking to framed like you are in the locker - whole body, on the left of the
+            // picture (his stats card is on the right); theblock.cpp picks a spot with nobody in the way
+            nex = rex; nez = rez; ney = g_roamGroundY + 1.35f;
+            lx = rlx; lz = rlz; ly = g_roamGroundY + 1.0f;
+        }
+        else if (sv)
         {
             float dx = nex - ux, dz = nez - uz, dl = std::hypot(dx, dz); if (dl < 0.01f) { dx = 0; dz = -1; dl = 1; }
             dx /= dl; dz /= dl;
@@ -1417,6 +1434,20 @@ PPC_FUNC(sub_82164D20)
     { extern bool NbashBlockLaunched(); if (NbashBlockMode() && NbashBlockLaunched() && (g_practice.load() || NbashRoamActive())) { void NbashBlockCamera(float, float, float, float, float, float, float); static const float FV = Env("NBASH_DC_FOV", 0.54f); NbashBlockCamera(nex, ney, nez, lx, ly, lz, FV); } }
     // same lens all the time: the game widens it and tilts the picture when the gamebreaker meter is full (+32 = field of view, +36 = roll)
     { static const float FOVV = Env("NBASH_DC_FOV", 0.54f); if (FOVV > 0) { WF(out + 32, FOVV); WF(out + 36, 0.0f); } }
+    // 6 Dec 2026 (user: bodies tear into shards when the camera is close - you and the recruits): +40 is the camera's near clip plane,
+    // which the game keeps at ~4.2 m (its match camera is never closer). Anything nearer than that was crushed to one depth and fought
+    // itself. In free roam the near plane comes in to 1 m, and to 0.5 m for the close-ups (locker, recruit card); never pushed out.
+    if (NbashRoamActive())
+    {
+        float nearNow = RF(out + 40); bool NbashBlockRecruitView(float&, float&); int NbashBlockStoreView(); float tx_, tz_;
+        float want = (NbashBlockStoreView() || NbashBlockRecruitView(tx_, tz_)) ? 0.5f : 1.0f;
+        if (nearNow > want || !(nearNow > 0)) WF(out + 40, want);
+    }
+    {   // research (6 Dec): a file "nbash_camval" with lines "<offset> <value>" writes those camera result floats every frame
+        static uint64_t chk = 0; static std::vector<std::pair<int, float>> cv;
+        if (NbashMs() - chk > 500) { chk = NbashMs(); cv.clear(); if (FILE* f = fopen("nbash_camval", "r")) { int o; float v; while (fscanf(f, "%d %f", &o, &v) == 2) if (o >= 0 && o < 128) cv.push_back({ o, v }); fclose(f); } }
+        for (auto& p : cv) WF(out + p.first, p.second);
+    }
     float ox = lx - nex, oy = ly - ney, oz = lz - nez;
     if (kind == 0) { WF(out + 16, lx); WF(out + 20, ly); WF(out + 24, lz); }
     else

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include "statfont.h"
+#include "statfont2.h"
 #include "theblock.h"
 
 std::string GameRoot();
@@ -87,6 +88,7 @@ namespace
     }
     struct Font { const uint8_t* d; const StatGlyph* g; };
     const Font M26{ kFM26Data, kFM26Glyphs }, M40{ kFM40Data, kFM40Glyphs }, M70{ kFM70Data, kFM70Glyphs }, S20{ kFS20Data, kFS20Glyphs }, S34{ kFS34Data, kFS34Glyphs }, S64{ kFS64Data, kFS64Glyphs };
+    const Font P48{ kFP48Data, kFP48Glyphs }, P34{ kFP34Data, kFP34Glyphs }, T18{ kFT18Data, kFT18Glyphs }, T22{ kFT22Data, kFT22Glyphs }, K24{ kFK24Data, kFK24Glyphs };   // game-style cards
     int TextW(const Font& f, const std::string& s) { int w = 0; for (char c : s) if (c >= 32 && c < 127) w += f.g[c - 32].adv; return w; }
     void Text(const Font& f, int x, int y, const std::string& s, uint32_t col, int align = 0, float alpha = 1)
     {
@@ -371,7 +373,7 @@ namespace
             // (user: only the bottom row - the list and the card in the middle are gone)
             // the tab words along the bottom
             {
-                int n = (int)v.rows.size(), tx = 170, gap = (W - 2 * tx) / std::max(1, n);
+                int n = (int)v.rows.size(), tx = n >= 5 ? 90 : 170, gap = (W - 2 * tx) / std::max(1, n);
                 for (int i = 0; i < n; i++)
                 {
                     int cx = tx + gap * i + gap / 2; bool sel = i == v.sel;
@@ -381,59 +383,72 @@ namespace
                 }
             }
         }
-        else if (v.menu && v.recruit)
-        {   // 6 Dec 2026, recruiting (user: like the locker - the players down the side, their stats on the right): the list of ballers on
-            // a dark glass panel at the left, the highlighted one's ratings on a card at the right; the park stays visible between them
-            const uint32_t paper = Rgb(240, 232, 210), red = Rgb(150, 36, 30), glass = Rgb(16, 15, 14), green = Rgb(60, 170, 70), track = Rgb(52, 48, 44);
-            auto Head = [&](int X0, int Y0, int X1, const std::string& t) {
-                RRect(X0, Y0, X1, Y0 + 62, 16, paper, 0.98f); Fill(X0, Y0 + 46, X1, Y0 + 62, paper, 0.98f);
-                Fill(X0, Y0 + 62, X1, Y0 + 66, gold, 1); Fill(X0, Y0 + 14, X0 + 6, Y0 + 52, red, 1); Text(M40, X0 + 24, Y0 + 12, t, ink); };
-            // left: the list
-            {
-                const int X0 = 28, X1 = 468, rowH = 36, rows = int(v.rows.size());
-                const int Y0 = 96, Y1 = std::min(684, Y0 + 66 + 40 + rows * rowH + 50);
-                RRect(X0 + 6, Y0 + 8, X1 + 6, Y1 + 8, 18, Rgb(0, 0, 0), 0.35f); RRect(X0, Y0, X1, Y1, 16, glass, 0.86f);
-                Head(X0, Y0, X1, v.title);
-                int y = Y0 + 76; Text(S20, X0 + 24, y, Upper(v.speaker), gold); y += 32;
-                for (int i = 0; i < rows; i++)
-                {
-                    bool sel = i == v.sel;
-                    if (sel) { RRect(X0 + 14, y - 4, X1 - 14, y + rowH - 6, 10, gold, 0.95f); Fill(X0 + 14, y + 2, X0 + 18, y + rowH - 12, red, 1); }
-                    else Fill(X0 + 24, y + rowH - 6, X1 - 24, y + rowH - 5, cream, 0.08f);
-                    uint32_t c = sel ? ink : v.rows[i].dim ? dim : cream;
-                    std::string lt = v.rows[i].left; int room = X1 - X0 - 130;
-                    while (lt.size() > 3 && TextW(M26, lt) > room) lt.pop_back(); if (lt != v.rows[i].left) lt += "...";
-                    Text(M26, X0 + 30, y - 2, lt, c);
-                    Text(S20, X1 - 28, y + 3, v.rows[i].right, sel ? ink : v.rows[i].dim ? dim : gold, 2);
-                    y += rowH;
-                }
-                int fy = Y1 - 36;
-                RRect(X0 + 24, fy, X0 + 48, fy + 24, 12, green, 1); Text(S20, X0 + 36, fy + 2, "A", Rgb(255, 255, 255), 1); Text(S20, X0 + 56, fy + 2, "Recruit", cream);
-                RRect(X0 + 150, fy, X0 + 174, fy + 24, 12, red, 1); Text(S20, X0 + 162, fy + 2, "B", Rgb(255, 255, 255), 1); Text(S20, X0 + 182, fy + 2, "Leave", cream);
-                std::string pos = v.footer.substr(0, v.footer.find("   ")); Text(S20, X1 - 24, fy + 2, pos, dim, 2);
+        else if (v.menu && (v.recruit || v.team))
+        {   // 6 Dec 2026 (user: make it look like the game): the game's Team Details paper - cream parchment in a dark frame, the title in
+            // script, a blue pen note, a maroon badge per player, his name in brown, "SHOOTING.......12" lines with the numbers in blue
+            const uint32_t paper = Rgb(236, 230, 212), paperDk = Rgb(206, 196, 170), frame = Rgb(12, 11, 10), script = Rgb(34, 28, 24),
+                           pen = Rgb(36, 66, 168), brown = Rgb(112, 58, 22), maroon = Rgb(128, 28, 26), rule = Rgb(156, 116, 46), type = Rgb(26, 23, 20);
+            static const char* kNm[8] = { "SHOOTING", "PASSING", "DUNKING", "BOARDS/BLOCKS", "HANDLES", "STEALS", "POWER", "SPEED" };
+            auto Paper = [&](int x0, int y0, int x1, int y1) {
+                RRect(x0 + 8, y0 + 10, x1 + 8, y1 + 10, 26, Rgb(0, 0, 0), 0.40f);
+                RRect(x0 - 10, y0 - 10, x1 + 10, y1 + 10, 30, frame, 0.97f);
+                RRect(x0, y0, x1, y1, 22, paper, 1);
+                for (int k = 0; k < 14; k++) { float al = 0.16f * (1 - k / 14.0f); Fill(x0 + k, y0 + 22, x0 + k + 1, y1 - 22, paperDk, al); Fill(x1 - k - 1, y0 + 22, x1 - k, y1 - 22, paperDk, al); }
+                for (int k = 0; k < 12; k++) { float al = 0.14f * (1 - k / 12.0f); Fill(x0 + 22, y0 + k, x1 - 22, y0 + k + 1, paperDk, al); Fill(x0 + 22, y1 - k - 1, x1 - 22, y1 - k, paperDk, al); }
+            };
+            auto Badge = [&](int cx, int y, const std::string& n) {
+                RRect(cx - 30, y + 4, cx + 30, y + 58, 9, Rgb(20, 16, 14), 0.9f);
+                RRect(cx - 27, y, cx + 27, y + 54, 8, Rgb(232, 214, 176), 1); RRect(cx - 24, y + 3, cx + 24, y + 51, 6, maroon, 1);
+                Text(S34, cx, y + 7, n, Rgb(246, 236, 214), 1); };
+            auto Line = [&](int x0, int x1, int y, const char* label, int val) {
+                std::string l = label, num = std::to_string(val);
+                int lw = TextW(T22, l), nw = TextW(T22, num), dw = std::max(1, TextW(T22, "."));
+                Text(T22, x0, y, l, type); int dots = (x1 - x0 - lw - nw - 6) / dw;
+                if (dots > 0) Text(T22, x0 + lw + 2, y, std::string(dots, '.'), type);
+                Text(T22, x1, y, num, pen, 2); };
+            auto Btn = [&](int x, int y, char k, const char* label) {
+                RRect(x, y, x + 26, y + 26, 13, Rgb(14, 12, 10), 1); RRect(x + 2, y + 2, x + 24, y + 24, 11, Rgb(60, 56, 52), 1);
+                std::string ks(1, k); Text(S20, x + 13, y + 3, ks, Rgb(246, 240, 222), 1);
+                Text(T18, x + 34, y + 3, label, type); return x + 44 + TextW(T18, label) + 22; };
+            if (v.recruit && !v.cardName.empty())
+            {   // his card at the right; he stands on the left of the picture
+                const int X0 = 806, X1 = 1246, Y0 = 52, Y1 = 690;
+                Paper(X0, Y0, X1, Y1);
+                Text(P48, X0 + 30, Y0 + 14, "Recruit", script);
+                int b1 = 0; for (int a = 1; a < 8 && a < (int)v.cardVals.size(); a++) if (v.cardVals[a] > v.cardVals[b1]) b1 = a;
+                int b2 = b1 == 0 ? 1 : 0; for (int a = 0; a < 8 && a < (int)v.cardVals.size(); a++) if (a != b1 && v.cardVals[a] > v.cardVals[b2]) b2 = a;
+                std::string note = std::string("BEST AT: ") + kNm[b1] + " AND " + kNm[b2];
+                if (TextW(K24, note) > X1 - X0 - 60) note = std::string(kNm[b1]) + " AND " + kNm[b2];
+                Text(K24, X0 + 34, Y0 + 84, note, pen);
+                Badge(X0 + 66, Y0 + 124, std::to_string(v.cardOvr));
+                Text(S20, X0 + 112, Y0 + 126, v.cardName, brown);
+                { std::string a = v.cardSub, b2s; size_t k = a.find("  -  "); if (k != std::string::npos) { b2s = a.substr(k + 5); a = a.substr(0, k); }
+                  Text(T18, X0 + 112, Y0 + 152, Upper(a), type); if (!b2s.empty()) Text(T18, X0 + 112, Y0 + 174, Upper(b2s), pen); }
+                Fill(X0 + 30, Y0 + 204, X1 - 30, Y0 + 206, rule, 1);
+                int y = Y0 + 222;
+                for (int a = 0; a < 8 && a < (int)v.cardVals.size(); a++) { Line(X0 + 50, X1 - 50, y, kNm[a], v.cardVals[a]); y += 41; }
+                Fill(X0 + 30, Y1 - 64, X1 - 30, Y1 - 62, rule, 1);
+                int bx = Btn(X0 + 40, Y1 - 46, 'A', "RECRUIT"); Btn(bx, Y1 - 46, 'B', "LEAVE");
             }
-            // right: his card
-            if (!v.cardName.empty())
-            {
-                const int X0 = 812, X1 = 1252, Y0 = 96, Y1 = Y0 + 66 + 110 + 8 * 52 + 20;
-                RRect(X0 + 6, Y0 + 8, X1 + 6, Y1 + 8, 18, Rgb(0, 0, 0), 0.35f); RRect(X0, Y0, X1, Y1, 16, glass, 0.86f);
-                std::string nm = Upper(v.cardName); while (nm.size() > 3 && TextW(M40, nm) > X1 - X0 - 48) nm.pop_back();
-                Head(X0, Y0, X1, nm);
-                int y = Y0 + 82;
-                // overall badge
-                RRect(X0 + 24, y, X0 + 124, y + 86, 14, gold, 1); RRect(X0 + 28, y + 4, X0 + 120, y + 82, 11, red, 1);
-                Text(M40, X0 + 74, y + 8, std::to_string(v.cardOvr), Rgb(255, 255, 255), 1); Text(S20, X0 + 74, y + 54, "OVR", paper, 1);
-                Text(M26, X0 + 144, y + 14, v.cardSub, cream); Text(S20, X0 + 144, y + 50, "Ratings out of 99", dim);
-                y += 110;
-                for (size_t a = 0; a < v.cardVals.size() && a < v.cardLabels.size(); a++)
+            if (v.team)
+            {   // Start > Team: the whole team across the page
+                const int X0 = 70, X1 = 1210, Y0 = 34, Y1 = 686;
+                Paper(X0, Y0, X1, Y1);
+                Text(P48, X0 + 40, Y0 + 22, v.title, script);
+                Text(K24, X0 + 170, Y0 + 92, v.teamNote, pen);
+                int n = std::max(1, (int)v.teamNames.size()), colW = (X1 - X0 - 80) / 3;
+                for (int k = 0; k < (int)v.teamNames.size(); k++)
                 {
-                    int val = std::clamp(v.cardVals[a], 0, 99);
-                    Text(S20, X0 + 24, y, v.cardLabels[a], cream); Text(S20, X1 - 24, y, std::to_string(val), val >= 80 ? goldHi : gold, 2);
-                    RRect(X0 + 24, y + 26, X1 - 24, y + 38, 6, track, 1);
-                    int w = std::max(12, (X1 - X0 - 48) * val / 99);
-                    RRect(X0 + 24, y + 26, X0 + 24 + w, y + 38, 6, val >= 80 ? goldHi : val >= 60 ? gold : red, 1);
-                    y += 52;
+                    int cx0 = X0 + 40 + k * colW, cx1 = cx0 + colW - 40;
+                    if (k > 0) Fill(cx0 - 22, Y0 + 150, cx0 - 19, Y1 - 90, rule, 1);
+                    Badge(cx0 + 60, Y0 + 150, std::to_string(k + 1));
+                    std::string nm = v.teamNames[k]; while (nm.size() > 3 && TextW(S20, nm) > cx1 - cx0) nm.pop_back();
+                    Text(S20, cx0 + 4, Y0 + 222, nm, brown);
+                    int y = Y0 + 262;
+                    for (int a = 0; a < 8 && a < (int)v.teamVals[k].size(); a++) { Line(cx0 + 18, cx1, y, kNm[a], v.teamVals[k][a]); y += 38; }
                 }
+                (void)n;
+                Btn(X0 + 40, Y1 - 52, 'B', "BACK");
             }
         }
         else if (v.menu)
