@@ -662,6 +662,10 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
         } }
     }
     if (NbashRoamActive() && NbashBlockTakeLookRebuild()) StoreRebuild(ctx, base);
+    {   // Start menu -> Settings: the game's own option setters (CmdOptions.Set...Volume)
+        std::vector<std::string> NbashBlockTakeOptCalls();
+        for (auto& x : NbashBlockTakeOptCalls()) { size_t bb = x.find('|'); FlashCall(ctx, base, x.substr(0, bb), x.substr(bb + 1).c_str()); }
+    }
     {   // Start menu -> Save game: the game's own profile save (what CmdProfile.Save does: sub_821A1588(save manager, profile, user))
         bool NbashBlockTakeSaveReq();
         if (NbashBlockTakeSaveReq())

@@ -368,35 +368,17 @@ namespace
             for (int k = 0; k < 40; k++) { float a = 0.75f * (1.0f - k / 40.0f) * t; Fill(0, k * 2, W, k * 2 + 2, Rgb(0, 0, 0), a); Fill(0, H - k * 2 - 2, W, H - k * 2, Rgb(0, 0, 0), a); Fill(k * 2, 0, k * 2 + 2, H, Rgb(0, 0, 0), a); Fill(W - k * 2 - 2, 0, W - k * 2, H, Rgb(0, 0, 0), a); }
             Fill(0, 0, W, H, Rgb(8, 10, 8), 0.25f * t);
             Fill(0, H - 120, W, H - 116, Rgb(0, 0, 0), 0.55f * t); Fill(0, H - 116, W, H, Rgb(0, 0, 0), 0.45f * t);
-            // A / accept down the left edge
-            RRect(112, 222, 132, 242, 10, Rgb(70, 70, 64), t); Text(S20, 122, 222, "A", cream, 1, t);
-            // the list
-            int x0 = 228, y = 186;
-            for (int i = 0; i < (int)v.rows.size(); i++)
-            {
-                bool sel = i == v.sel; int w = 330 - (i % 2) * 12, xo = (i % 3 == 1) ? 16 : (i % 3 == 2) ? 8 : 0;
-                Fill(x0 + xo, y, x0 + xo + w, y + 26, sel ? barRed : bar, 0.92f * t);
-                Fill(x0 + xo, y + 26, x0 + xo + w, y + 28, Rgb(0, 0, 0), 0.4f * t);
-                if (sel) { for (int k = 0; k < 26; k++) Fill(x0 + xo + 10 + k, y + 18 - k / 3, x0 + xo + 12 + k, y + 20 - k / 3, cream, 0.9f * t); }
-                Text(S20, x0 + xo + w / 2 + 10, y + 1, Upper(v.rows[i].left), cream, 1, t);
-                y += 42;
-            }
-            // the paper card
-            {
-                int cx0 = 884, cy0 = 66, cx1 = 1156, cy1 = 258;
-                RRect(cx0 + 4, cy0 + 6, cx1 + 4, cy1 + 6, 10, Rgb(0, 0, 0), 0.35f * t);
-                RRect(cx0, cy0, cx1, cy1, 10, paper, 0.97f * t);
-                std::string ct = v.sel >= 0 && v.sel < (int)v.rows.size() ? v.rows[v.sel].left : v.title;
-                Text(S20, cx0 + 14, cy0 + 8, ct, title, 0, t);
-                std::string body = v.sel >= 0 && v.sel < (int)v.rows.size() ? v.rows[v.sel].right : v.body;
-                std::vector<std::string> ls; { std::string line, word; for (char c : body + " ") { if (c != ' ') { word += c; continue; } std::string tt = line.empty() ? word : line + " " + word; if (TextW(S20, tt) > cx1 - cx0 - 28) { ls.push_back(line); line = word; } else line = tt; word.clear(); } if (!line.empty()) ls.push_back(line); }
-                int ly = cy0 + 40; for (auto& l : ls) { Text(S20, cx0 + 14, ly, l, ink, 0, t); ly += 22; }
-                RRect(cx0 + 58, cy1 - 34, cx0 + 80, cy1 - 12, 11, Rgb(40, 40, 40), t); Text(S20, cx0 + 69, cy1 - 34, "B", cream, 1, t); Text(S20, cx0 + 88, cy1 - 33, "RESUME", ink, 0, t);
-            }
+            // (user: only the bottom row - the list and the card in the middle are gone)
             // the tab words along the bottom
             {
                 int n = (int)v.rows.size(), tx = 170, gap = (W - 2 * tx) / std::max(1, n);
-                for (int i = 0; i < n; i++) Text(S34, tx + gap * i + gap / 2, H - 96, v.rows[i].left, i == v.sel ? tanHi : tan, 1, t);
+                for (int i = 0; i < n; i++)
+                {
+                    int cx = tx + gap * i + gap / 2; bool sel = i == v.sel;
+                    Text(S34, cx, H - 96, v.rows[i].left, sel ? tanHi : tan, 1, t);
+                    if (sel) { int w = TextW(S34, v.rows[i].left); Fill(cx - w / 2, H - 54, cx + w / 2, H - 50, tanHi, t); }
+                    if (!v.rows[i].right.empty() && v.title == "Settings") Text(M40, cx, H - 170, v.rows[i].right, sel ? tanHi : tan, 1, t);   // the value over its word
+                }
             }
         }
         else if (v.menu)

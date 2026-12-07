@@ -326,7 +326,7 @@ IMPORT(XamInputGetState)
             if (NbashBlockMode() && ((pressed && NbashBlockInput(pressed, b)) || blockMenu || NbashBlockMenuOpen())) { p = Pad{}; b = 0; }
             // 5 Dec 2026, story free roam: no basketball - only walking (the stick), running (RT held) and talking (Y, taken above).
             // Shoot, pass, jump, steal, tricks and the bumpers never reach the game.
-            { extern bool NbashRoamActive(); extern std::atomic<uint64_t> g_roamButtonsUntil; if (NbashBlockMode() && NbashRoamActive() && NbashMs() >= g_roamButtonsUntil.load()) { p.buttons &= ~(0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x0100 | 0x0200 | 0x0040 | 0x0080); p.lt = 0; } }
+            { extern bool NbashRoamActive(); extern std::atomic<uint64_t> g_roamButtonsUntil; if (NbashBlockMode() && NbashRoamActive() && NbashMs() >= g_roamButtonsUntil.load()) { p.buttons &= ~(0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x0100 | 0x0200 | 0x0040 | 0x0080 | 0x0010 | 0x0020); p.lt = 0;   /* (6 Dec: Start / Back too - the game's own pause screen never comes up in free roam) */ } }
         }
         bool wasOpen = NbashStatsOpen();
         if ((pressed & 0x000F) && !wasOpen && !NbashInMatch()) NbashMenuMove();   // menu probe: the menus read moves here

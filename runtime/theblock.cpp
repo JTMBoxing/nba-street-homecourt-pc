@@ -519,7 +519,7 @@ namespace
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu, PauseSettings };
 
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk; uint32_t g_talkId = 0;   // who you are talking to (his id: the crew list is rebuilt as people move)
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
@@ -708,6 +708,10 @@ namespace
     int g_storeKind = 0, g_storeCat = 0, g_nearStore = -1;
     // Start menu in free roam (user, 6 Dec 2026): Resume, Locker (anywhere), Jumpshot, Save game, Settings / Quit (the game's own
     // pause screen: controls, sounds, music, quit). g_lockerAnywhere: the locker was opened from it, so walking does not close it.
+    int g_vol[3] = { 10, 10, 10 }; bool g_volLoaded = false; std::vector<std::string> g_optReq;   // Settings: music, sound, speech (0..10)
+    void LoadVol() { if (g_volLoaded) return; g_volLoaded = true; if (FILE* f = fopen("saves/theblock_settings.txt", "r")) { int a, b, c; if (fscanf(f, "%d %d %d", &a, &b, &c) == 3) { g_vol[0] = a; g_vol[1] = b; g_vol[2] = c; } fclose(f); } }
+    void SaveVol() { if (FILE* f = fopen("saves/theblock_settings.txt", "w")) { fprintf(f, "%d %d %d\n", g_vol[0], g_vol[1], g_vol[2]); fclose(f); } }
+    void ApplyVol(int i) { static const char* k[3] = { "SetIngameMusicVolume", "SetSFXVolume", "SetPlayerSpeechVolume" }; g_optReq.push_back(std::string("_global.CmdOptions.") + k[i] + "|" + std::to_string(g_vol[i])); }
     bool g_lockerAnywhere = false, g_fromPause = false, g_saveReq = false; uint64_t g_passStartUntil = 0, g_pauseAt = 0;
     int g_prevCat = -1; uint32_t g_prevKey = 0;          // what you are trying on (not bought yet): category and item
     bool g_lookRebuild = false; uint64_t g_lookRebuildAt = 0;
@@ -746,6 +750,7 @@ namespace
             case StarPick: return std::max(1, (int)g_stars.size());
             case JumpPick: return std::max(1, (int)g_jumpers.size());
             case PauseMenu: return 4;
+            case PauseSettings: return 4;
             case StoreCats: return kCuts + 2;      // the clothing categories + Jumpshot + Leave
             case StoreItems: { LoadParts(); return 1 + (int)g_cats[g_storeCat].items.size(); }
             default: return 1;
@@ -826,7 +831,7 @@ namespace
                 {
                     case 0: Close(); return;
                     case 1: Save(); SaveLook(); g_saveReq = true; Toast("Game saved"); Close(); return;
-                    case 2: Close(); g_passStartUntil = NbashMs() + 2500; NbashScriptPress("G", 150, 300); return;    // the game's own settings (controls, sound, music, camera)
+                    case 2: LoadVol(); Open(PauseSettings, -1); return;      // our own settings (user: the game's mid-game settings must not come up in free roam)
                     case 3:
                     {   // the game's own quit (its pause screen: Quit is the last choice, then its confirmation)
                         Close(); g_passStartUntil = NbashMs() + 6000; NbashScriptPress("G", 150, 900);
@@ -835,6 +840,7 @@ namespace
                     }
                 }
                 return;
+            case PauseSettings: if (g_sel == 3) { Open(PauseMenu, -1); g_sel = 2; } return;
             case StoreCats:
             {
                 if (g_sel == kCuts) { LoadStars(); g_fromPause = true; Open(JumpPick, 0); for (int i = 0; i < (int)g_jumpers.size(); i++) if (g_jumpers[i].hash == S.jumper) g_sel = i; return; }
@@ -1031,6 +1037,13 @@ namespace
                 row("Resume", "Back to the block."); row("Save Game", "Save your career, your look and your progress.");
                 row("Settings", "Controls, sound, music and camera."); row("Quit Game", "Leave The Block and go back to the main menu.");
                 v.footer = "A choose   B resume"; break;
+            case PauseSettings:
+            {
+                v.pause = true; v.title = "Settings"; v.pop = 1;
+                static const char* nm[3] = { "Music", "Sound", "Speech" };
+                for (int i = 0; i < 3; i++) row(nm[i], std::to_string(g_vol[i]));
+                row("Back", ""); v.footer = "up / down change   B back"; break;
+            }
             case StoreCats:
             {
                 LoadParts();
@@ -1171,7 +1184,8 @@ bool NbashBlockGetView(BlockView& v)
     return true;
 }
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
-bool NbashBlockPauseOpen() { std::lock_guard lk(g_mx); return g_menu == PauseMenu; }
+bool NbashBlockPauseOpen() { std::lock_guard lk(g_mx); return g_menu == PauseMenu || g_menu == PauseSettings; }
+std::vector<std::string> NbashBlockTakeOptCalls() { std::lock_guard lk(g_mx); std::vector<std::string> r; r.swap(g_optReq); return r; }
 bool NbashBlockTakeSaveReq() { std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false; return r; }
 // the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
 int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
@@ -1623,6 +1637,23 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         int n = RowCount();
         bool talking = (g_menu == CrewTalk || g_menu == Coach || g_menu == StoryTalk || g_menu == Challenger) && NbashMs() < g_talkDoneAt + 120;
         if (talking && (pressed & 0x1000)) { g_talkSkip = true; Bump(); return true; }
+        if (g_menu == PauseSettings)
+        {   // the bottom row: left / right picks, up / down changes it (0..10), B / Start goes back
+            if (pressed & 0x0004) g_sel = (g_sel + n - 1) % n;
+            if (pressed & 0x0008) g_sel = (g_sel + 1) % n;
+            if (g_sel < 3 && (pressed & (UP | DOWN))) { int& v = g_vol[g_sel]; v = std::clamp(v + ((pressed & UP) ? 1 : -1), 0, 10); ApplyVol(g_sel); SaveVol(); }
+            if ((pressed & A) && g_sel == 3) Activate();
+            if (pressed & (B | BACK | 0x0010)) { Open(PauseMenu, -1); g_sel = 2; }
+            Bump(); return true;
+        }
+        if (g_menu == PauseMenu)
+        {   // the bottom row scrolls left / right (up / down do nothing here)
+            if (pressed & 0x0004) g_sel = (g_sel + n - 1) % n;
+            if (pressed & 0x0008) g_sel = (g_sel + 1) % n;
+            if (pressed & A) Activate();
+            if (pressed & (B | BACK | 0x0010)) Close();
+            Bump(); return true;
+        }
         int was = g_sel;
         if (pressed & UP) { g_sel = (g_sel + n - 1) % n; Bump(); }
         if (pressed & DOWN) { g_sel = (g_sel + 1) % n; Bump(); }
