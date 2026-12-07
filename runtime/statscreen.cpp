@@ -358,26 +358,46 @@ namespace
             else if (A > 0.9f) Text(S20, x0 + BW - padX, y1 - 24, "A  skip", Rgb(160, 150, 135), 2, A);
         }
         else if (v.menu && v.pause)
-        {   // 6 Dec 2026 (user: the Start menu like the game's own menus): the game's pause screen layout - the picture dimmed under a
-            // dark wash, "Pause" in the script face, the choices in big tan capitals (white when chosen, with the slash mark), the
-            // button hints down the left edge
-            const uint32_t tan = Rgb(214, 170, 92), white = Rgb(250, 246, 236), soft = Rgb(190, 180, 160);
-            Fill(0, 0, W, H, Rgb(12, 10, 8), 0.72f);
-            Fill(0, 0, W, 86, Rgb(0, 0, 0), 0.55f); Fill(0, H - 70, W, H, Rgb(0, 0, 0), 0.55f);
-            Fill(150, 86, 152, H - 70, tan, 0.35f);
-            Text(S64, 210, 168, "Pause", white);
-            int y = 252;
+        {   // 6 Dec 2026 (user: the Start menu like the game's own Playground screen): its layout - a dark vignette frame round the
+            // picture, the choices as a short list of dark bars on the left (the chosen one red with the white stroke), a paper card at
+            // the top right saying what the choice does, and the big tan tab words along the bottom
+            const uint32_t bar = Rgb(58, 34, 28), barRed = Rgb(150, 22, 20), cream = Rgb(236, 224, 196), tan = Rgb(196, 132, 74), tanHi = Rgb(240, 196, 120);
+            const uint32_t paper = Rgb(238, 226, 196), ink = Rgb(26, 20, 16), title = Rgb(120, 24, 18);
+            float t = std::clamp(v.pop, 0.0f, 1.0f);
+            // frame: dark edges, softer inside
+            for (int k = 0; k < 40; k++) { float a = 0.75f * (1.0f - k / 40.0f) * t; Fill(0, k * 2, W, k * 2 + 2, Rgb(0, 0, 0), a); Fill(0, H - k * 2 - 2, W, H - k * 2, Rgb(0, 0, 0), a); Fill(k * 2, 0, k * 2 + 2, H, Rgb(0, 0, 0), a); Fill(W - k * 2 - 2, 0, W - k * 2, H, Rgb(0, 0, 0), a); }
+            Fill(0, 0, W, H, Rgb(8, 10, 8), 0.25f * t);
+            Fill(0, H - 120, W, H - 116, Rgb(0, 0, 0), 0.55f * t); Fill(0, H - 116, W, H, Rgb(0, 0, 0), 0.45f * t);
+            // A / accept down the left edge
+            RRect(112, 222, 132, 242, 10, Rgb(70, 70, 64), t); Text(S20, 122, 222, "A", cream, 1, t);
+            // the list
+            int x0 = 228, y = 186;
             for (int i = 0; i < (int)v.rows.size(); i++)
             {
-                bool sel = i == v.sel;
-                if (sel) Text(M26, 212, y + 14, "/", white);
-                Text(M40, 252, y, v.rows[i].left, sel ? white : tan);
-                if (!v.rows[i].right.empty()) Text(S20, 760, y + 12, v.rows[i].right, sel ? white : soft);
-                y += 50;
+                bool sel = i == v.sel; int w = 330 - (i % 2) * 12, xo = (i % 3 == 1) ? 16 : (i % 3 == 2) ? 8 : 0;
+                Fill(x0 + xo, y, x0 + xo + w, y + 26, sel ? barRed : bar, 0.92f * t);
+                Fill(x0 + xo, y + 26, x0 + xo + w, y + 28, Rgb(0, 0, 0), 0.4f * t);
+                if (sel) { for (int k = 0; k < 26; k++) Fill(x0 + xo + 10 + k, y + 18 - k / 3, x0 + xo + 12 + k, y + 20 - k / 3, cream, 0.9f * t); }
+                Text(S20, x0 + xo + w / 2 + 10, y + 1, Upper(v.rows[i].left), cream, 1, t);
+                y += 42;
             }
-            RRect(92, 300, 120, 328, 14, Rgb(60, 170, 70), 1); Text(S20, 106, 303, "A", white, 1); Text(S20, 106, 336, "Select", soft, 1);
-            RRect(92, 372, 120, 400, 14, Rgb(150, 36, 30), 1); Text(S20, 106, 375, "B", white, 1); Text(S20, 106, 408, "Resume", soft, 1);
-            if (!v.body.empty()) Text(S20, 210, 40, v.body, soft);
+            // the paper card
+            {
+                int cx0 = 884, cy0 = 66, cx1 = 1156, cy1 = 258;
+                RRect(cx0 + 4, cy0 + 6, cx1 + 4, cy1 + 6, 10, Rgb(0, 0, 0), 0.35f * t);
+                RRect(cx0, cy0, cx1, cy1, 10, paper, 0.97f * t);
+                std::string ct = v.sel >= 0 && v.sel < (int)v.rows.size() ? v.rows[v.sel].left : v.title;
+                Text(S20, cx0 + 14, cy0 + 8, ct, title, 0, t);
+                std::string body = v.sel >= 0 && v.sel < (int)v.rows.size() ? v.rows[v.sel].right : v.body;
+                std::vector<std::string> ls; { std::string line, word; for (char c : body + " ") { if (c != ' ') { word += c; continue; } std::string tt = line.empty() ? word : line + " " + word; if (TextW(S20, tt) > cx1 - cx0 - 28) { ls.push_back(line); line = word; } else line = tt; word.clear(); } if (!line.empty()) ls.push_back(line); }
+                int ly = cy0 + 40; for (auto& l : ls) { Text(S20, cx0 + 14, ly, l, ink, 0, t); ly += 22; }
+                RRect(cx0 + 58, cy1 - 34, cx0 + 80, cy1 - 12, 11, Rgb(40, 40, 40), t); Text(S20, cx0 + 69, cy1 - 34, "B", cream, 1, t); Text(S20, cx0 + 88, cy1 - 33, "RESUME", ink, 0, t);
+            }
+            // the tab words along the bottom
+            {
+                int n = (int)v.rows.size(), tx = 170, gap = (W - 2 * tx) / std::max(1, n);
+                for (int i = 0; i < n; i++) Text(S34, tx + gap * i + gap / 2, H - 96, v.rows[i].left, i == v.sel ? tanHi : tan, 1, t);
+            }
         }
         else if (v.menu)
         {   // 4 Dec 2026: the choice card sits at the right of the free-roam view (the park stays visible), Homecourt colours with a

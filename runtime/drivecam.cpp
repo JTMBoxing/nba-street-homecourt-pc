@@ -1370,6 +1370,21 @@ PPC_FUNC(sub_82164D20)
     {   // 6 Dec 2026 (user: let me see my shoes and socks while I shop): with a store menu open the camera steps back and frames you -
         // the whole body for shorts / shoes / socks / leg wear, chest up for the rest - with you on the left of the picture (the menu
         // is on the right). It keeps the side it was looking from.
+        {   // Start menu (user: a nice transition - zoom out from where you are to the Playground screen's kind of view): the camera
+            // eases up and back over 0.9 s to a high view over you and the court (and eases back when the menu closes)
+            bool NbashBlockPauseOpen();
+            static float pz = 0; static uint64_t pAt = 0; uint64_t tnow = NbashMs(); float pdt = pAt ? std::min(0.1f, (tnow - pAt) / 1000.0f) : 0; pAt = tnow;
+            pz = std::clamp(pz + (NbashBlockPauseOpen() ? pdt : -pdt) / 0.9f, 0.0f, 1.0f);
+            if (pz > 0)
+            {
+                float e = pz * pz * (3 - 2 * pz);
+                float dx = nex - ux, dz = nez - uz, dl = std::hypot(dx, dz); if (dl < 0.01f) { dx = 0; dz = -1; dl = 1; } dx /= dl; dz /= dl;
+                float ax = ux + dx * 13.0f, az = uz + dz * 13.0f, ay = g_roamGroundY + 11.0f;      // high and back
+                float bx = ux - dx * 4.0f, bz = uz - dz * 4.0f, by = g_roamGroundY + 0.5f;         // looking down past you onto the court
+                nex += (ax - nex) * e; nez += (az - nez) * e; ney += (ay - ney) * e;
+                lx += (bx - lx) * e; lz += (bz - lz) * e; ly += (by - ly) * e;
+            }
+        }
         int NbashBlockStoreView();
         int sv = NbashBlockStoreView();
         if (sv)

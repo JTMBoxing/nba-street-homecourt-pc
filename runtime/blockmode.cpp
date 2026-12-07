@@ -470,6 +470,7 @@ PPC_FUNC(sub_821AB450)
     if (s_wantMatch.exchange(false)) { s_inMatch = true; Log("[roam] hub: starting the real match\n"); }
     else { s_inMatch = false; s_roamPending = true; s_wantIdx = 0; Log("[roam] hub: loading the court for free roam\n"); }
     if (s_recPhase.load() == 3) { s_recPhase = 4; NbashScriptPress("J", 200, 600); Log("[recruit] team signed - Team Details accepted\n"); }   // it is up over the hub
+    if (GetFileAttributesA("nbash_stayhub") != INVALID_FILE_ATTRIBUTES) { Log("[roam] research: nbash_stayhub - staying on the hub\n"); return; }   // (the Start menu work: see the hub)
     RoamQueue("@challenge:" + std::to_string(s_wantIdx.load()));
 }
 // runs on the pad poll (XamInputGetState): queued story calls, 1.5 s after they were queued so the hub has finished building

@@ -708,7 +708,7 @@ namespace
     int g_storeKind = 0, g_storeCat = 0, g_nearStore = -1;
     // Start menu in free roam (user, 6 Dec 2026): Resume, Locker (anywhere), Jumpshot, Save game, Settings / Quit (the game's own
     // pause screen: controls, sounds, music, quit). g_lockerAnywhere: the locker was opened from it, so walking does not close it.
-    bool g_lockerAnywhere = false, g_fromPause = false, g_saveReq = false; uint64_t g_passStartUntil = 0;
+    bool g_lockerAnywhere = false, g_fromPause = false, g_saveReq = false; uint64_t g_passStartUntil = 0, g_pauseAt = 0;
     int g_prevCat = -1; uint32_t g_prevKey = 0;          // what you are trying on (not bought yet): category and item
     bool g_lookRebuild = false; uint64_t g_lookRebuildAt = 0;
     void RequestRebuild() { g_lookRebuild = true; g_lookRebuildAt = NbashMs(); }
@@ -1026,8 +1026,10 @@ namespace
                 snprintf(b, sizeof b, "%d of %d   A choose   B back", g_sel + 1, n); v.footer = b; break;
             }
             case PauseMenu:
-                v.pause = true; v.title = "Pause"; v.body = "THE BLOCK  -  FREE ROAM";
-                row("Resume", ""); row("Save Game", ""); row("Settings", ""); row("Quit Game", "");
+                v.pause = true; v.title = "Pause"; v.body = "";
+                v.pop = std::clamp((NbashMs() - g_pauseAt) / 450.0f, 0.0f, 1.0f); if (v.pop < 1) Bump();
+                row("Resume", "Back to the block."); row("Save Game", "Save your career, your look and your progress.");
+                row("Settings", "Controls, sound, music and camera."); row("Quit Game", "Leave The Block and go back to the main menu.");
                 v.footer = "A choose   B resume"; break;
             case StoreCats:
             {
@@ -1169,6 +1171,7 @@ bool NbashBlockGetView(BlockView& v)
     return true;
 }
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
+bool NbashBlockPauseOpen() { std::lock_guard lk(g_mx); return g_menu == PauseMenu; }
 bool NbashBlockTakeSaveReq() { std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false; return r; }
 // the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
 int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
@@ -1646,7 +1649,7 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         return true;
     }
     if (g_act != None && (pressed & BACK)) { EndAct(false); return true; }
-    if (NbashRoamActive() && (pressed & 0x0010) && g_act == None && NbashMs() > g_passStartUntil) { Open(PauseMenu, -1); return true; }   // Start: our menu
+    if (NbashRoamActive() && (pressed & 0x0010) && g_act == None && NbashMs() > g_passStartUntil) { Open(PauseMenu, -1); g_pauseAt = NbashMs(); return true; }   // Start: our menu
     if (pressed & Y)
     {   // log each talk press: who is near and how far the people are
         std::string w; char t[96];
