@@ -381,6 +381,61 @@ namespace
                 }
             }
         }
+        else if (v.menu && v.recruit)
+        {   // 6 Dec 2026, recruiting (user: like the locker - the players down the side, their stats on the right): the list of ballers on
+            // a dark glass panel at the left, the highlighted one's ratings on a card at the right; the park stays visible between them
+            const uint32_t paper = Rgb(240, 232, 210), red = Rgb(150, 36, 30), glass = Rgb(16, 15, 14), green = Rgb(60, 170, 70), track = Rgb(52, 48, 44);
+            auto Head = [&](int X0, int Y0, int X1, const std::string& t) {
+                RRect(X0, Y0, X1, Y0 + 62, 16, paper, 0.98f); Fill(X0, Y0 + 46, X1, Y0 + 62, paper, 0.98f);
+                Fill(X0, Y0 + 62, X1, Y0 + 66, gold, 1); Fill(X0, Y0 + 14, X0 + 6, Y0 + 52, red, 1); Text(M40, X0 + 24, Y0 + 12, t, ink); };
+            // left: the list
+            {
+                const int X0 = 28, X1 = 468, rowH = 36, rows = int(v.rows.size());
+                const int Y0 = 96, Y1 = std::min(684, Y0 + 66 + 40 + rows * rowH + 50);
+                RRect(X0 + 6, Y0 + 8, X1 + 6, Y1 + 8, 18, Rgb(0, 0, 0), 0.35f); RRect(X0, Y0, X1, Y1, 16, glass, 0.86f);
+                Head(X0, Y0, X1, v.title);
+                int y = Y0 + 76; Text(S20, X0 + 24, y, Upper(v.speaker), gold); y += 32;
+                for (int i = 0; i < rows; i++)
+                {
+                    bool sel = i == v.sel;
+                    if (sel) { RRect(X0 + 14, y - 4, X1 - 14, y + rowH - 6, 10, gold, 0.95f); Fill(X0 + 14, y + 2, X0 + 18, y + rowH - 12, red, 1); }
+                    else Fill(X0 + 24, y + rowH - 6, X1 - 24, y + rowH - 5, cream, 0.08f);
+                    uint32_t c = sel ? ink : v.rows[i].dim ? dim : cream;
+                    std::string lt = v.rows[i].left; int room = X1 - X0 - 130;
+                    while (lt.size() > 3 && TextW(M26, lt) > room) lt.pop_back(); if (lt != v.rows[i].left) lt += "...";
+                    Text(M26, X0 + 30, y - 2, lt, c);
+                    Text(S20, X1 - 28, y + 3, v.rows[i].right, sel ? ink : v.rows[i].dim ? dim : gold, 2);
+                    y += rowH;
+                }
+                int fy = Y1 - 36;
+                RRect(X0 + 24, fy, X0 + 48, fy + 24, 12, green, 1); Text(S20, X0 + 36, fy + 2, "A", Rgb(255, 255, 255), 1); Text(S20, X0 + 56, fy + 2, "Recruit", cream);
+                RRect(X0 + 150, fy, X0 + 174, fy + 24, 12, red, 1); Text(S20, X0 + 162, fy + 2, "B", Rgb(255, 255, 255), 1); Text(S20, X0 + 182, fy + 2, "Leave", cream);
+                std::string pos = v.footer.substr(0, v.footer.find("   ")); Text(S20, X1 - 24, fy + 2, pos, dim, 2);
+            }
+            // right: his card
+            if (!v.cardName.empty())
+            {
+                const int X0 = 812, X1 = 1252, Y0 = 96, Y1 = Y0 + 66 + 110 + 8 * 52 + 20;
+                RRect(X0 + 6, Y0 + 8, X1 + 6, Y1 + 8, 18, Rgb(0, 0, 0), 0.35f); RRect(X0, Y0, X1, Y1, 16, glass, 0.86f);
+                std::string nm = Upper(v.cardName); while (nm.size() > 3 && TextW(M40, nm) > X1 - X0 - 48) nm.pop_back();
+                Head(X0, Y0, X1, nm);
+                int y = Y0 + 82;
+                // overall badge
+                RRect(X0 + 24, y, X0 + 124, y + 86, 14, gold, 1); RRect(X0 + 28, y + 4, X0 + 120, y + 82, 11, red, 1);
+                Text(M40, X0 + 74, y + 8, std::to_string(v.cardOvr), Rgb(255, 255, 255), 1); Text(S20, X0 + 74, y + 54, "OVR", paper, 1);
+                Text(M26, X0 + 144, y + 14, v.cardSub, cream); Text(S20, X0 + 144, y + 50, "Ratings out of 99", dim);
+                y += 110;
+                for (size_t a = 0; a < v.cardVals.size() && a < v.cardLabels.size(); a++)
+                {
+                    int val = std::clamp(v.cardVals[a], 0, 99);
+                    Text(S20, X0 + 24, y, v.cardLabels[a], cream); Text(S20, X1 - 24, y, std::to_string(val), val >= 80 ? goldHi : gold, 2);
+                    RRect(X0 + 24, y + 26, X1 - 24, y + 38, 6, track, 1);
+                    int w = std::max(12, (X1 - X0 - 48) * val / 99);
+                    RRect(X0 + 24, y + 26, X0 + 24 + w, y + 38, 6, val >= 80 ? goldHi : val >= 60 ? gold : red, 1);
+                    y += 52;
+                }
+            }
+        }
         else if (v.menu)
         {   // 4 Dec 2026: the choice card sits at the right of the free-roam view (the park stays visible), Homecourt colours with a
             // modern finish: a cream paper header with the title in marker ink, dark glass body, gold accent, button hints at the bottom

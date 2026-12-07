@@ -29,6 +29,8 @@ struct BlockView
     // "talk" hint over the person you are standing next to (screen point above his head)
     bool talkHint = false; float tx = 0, ty = 0; std::string talkName;
     bool pause = false;                // Start menu: drawn full screen like the game's own pause screen
+    // 6 Dec 2026, recruiting: the ballers listed down the left side (rows / sel), the highlighted one's ratings on a card at the right
+    bool recruit = false; std::string cardName, cardSub; int cardOvr = 0; std::vector<std::string> cardLabels; std::vector<int> cardVals;
 };
 int NbashBlockViewVersion();                 // changes whenever the view changes
 bool NbashBlockGetView(BlockView& out);      // false = nothing to draw

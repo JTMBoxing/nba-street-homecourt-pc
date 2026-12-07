@@ -352,6 +352,8 @@ namespace
     std::vector<int> g_hubList;
     struct StoryChal { std::string kind, title, rules; std::vector<uint32_t> ids; };
     std::map<int, StoryChal> g_storyChal; std::map<uint32_t, std::string> g_names; bool g_storyLoaded = false;
+    struct Ratings { int r[8]; }; std::map<uint32_t, Ratings> g_ratings;   // playerstats +188: the 8 ratings, by player id
+    std::vector<int> g_recRows;        // RecruitPick: crew indices listed (the recruits and the ones who joined)
     void LoadStoryData()
     {
         if (g_storyLoaded) return; g_storyLoaded = true;
@@ -363,6 +365,7 @@ namespace
                 uint32_t id = (r[0] << 24) | (r[1] << 16) | (r[2] << 8) | r[3];
                 std::string first((char*)r + 40, strnlen((char*)r + 40, 32)), last((char*)r + 8, strnlen((char*)r + 8, 32));
                 std::string nm = first.empty() ? last : last.empty() ? first : first + " " + last; if (!nm.empty()) g_names[id] = nm;
+                Ratings rt; for (int a = 0; a < 8; a++) { const unsigned char* q = r + 188 + 4 * a; rt.r[a] = std::clamp(int((q[0] << 24) | (q[1] << 16) | (q[2] << 8) | q[3]), 0, 99); } g_ratings[id] = rt;
             }
             fclose(f);
         }
@@ -519,7 +522,7 @@ namespace
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu, PauseSettings };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu, PauseSettings, RecruitPick };
 
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk; uint32_t g_talkId = 0;   // who you are talking to (his id: the crew list is rebuilt as people move)
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
@@ -746,6 +749,7 @@ namespace
             case Coach: return 3;
             case Challenger: return 2;
             case CrewTalk: return 2;
+            case RecruitPick: return std::max(1, (int)g_recRows.size());
             case Intro: return 2;
             case StarPick: return std::max(1, (int)g_stars.size());
             case JumpPick: return std::max(1, (int)g_jumpers.size());
@@ -826,6 +830,18 @@ namespace
                     int i = g_station; Close(); StartCrewGame(i); return;
                 }
                 Close(); return;
+            case RecruitPick:
+            {   // A on a name: he joins (same as the old "Recruit him"); with two joined the game's own Recruit screen signs them
+                if (g_recRows.empty()) { Close(); return; }
+                int ci = g_recRows[std::clamp(g_sel, 0, (int)g_recRows.size() - 1)]; Crew& c = g_crews[ci];
+                if (c.kind == "joined") { Toast(c.names + " is already on your team"); return; }
+                uint32_t id = c.ids.empty() ? 0 : c.ids[0]; std::string nm = c.names;
+                c.kind = "joined";
+                int n = 0; for (auto& o : g_crews) if (o.kind == "joined") n++;
+                Toast(nm + " joined your team  (" + std::to_string(n) + " of 2)");
+                if (n >= 2) Close();
+                NbashStoryRecruitPick(id); return;
+            }
             case PauseMenu:
                 switch (g_sel)
                 {
@@ -1037,6 +1053,28 @@ namespace
                 row("Resume", "Back to the block."); row("Save Game", "Save your career, your look and your progress.");
                 row("Settings", "Controls, sound, music and camera."); row("Quit Game", "Leave The Block and go back to the main menu.");
                 v.footer = "A choose   B resume"; break;
+            case RecruitPick:
+            {   // 6 Dec 2026 (user: like the locker - the players down the side, their stats on the right, no yes / no question)
+                v.recruit = true; v.title = "RECRUIT"; int joined = 0;
+                for (int ci : g_recRows) if (g_crews[ci].kind == "joined") joined++;
+                snprintf(b, sizeof b, "Pick two  -  %d of 2", joined); v.speaker = b;
+                int n = (int)g_recRows.size(), first = std::clamp(g_sel - 5, 0, std::max(0, n - 12));
+                auto ovr = [&](uint32_t id) { auto it = g_ratings.find(id); if (it == g_ratings.end()) return 0; int t = 0; for (int a = 0; a < 8; a++) t += it->second.r[a]; return (t + 4) / 8; };
+                for (int i = first; i < std::min(n, first + 12); i++)
+                {
+                    const Crew& c = g_crews[g_recRows[i]]; uint32_t id = c.ids.empty() ? 0 : c.ids[0];
+                    BlockRow r{ c.names, c.kind == "joined" ? "ON TEAM" : std::to_string(ovr(id)), c.kind == "joined" }; v.rows.push_back(r);
+                }
+                v.sel = g_sel - first;
+                if (n > 0)
+                {
+                    const Crew& c = g_crews[g_recRows[std::clamp(g_sel, 0, n - 1)]]; uint32_t id = c.ids.empty() ? 0 : c.ids[0];
+                    v.cardName = c.names; v.cardOvr = ovr(id); v.cardSub = c.kind == "joined" ? "On your team" : "Playground baller";
+                    auto it = g_ratings.find(id);
+                    for (int a = 0; a < 8; a++) { v.cardLabels.push_back(kAttr[a]); v.cardVals.push_back(it != g_ratings.end() ? it->second.r[a] : 0); }
+                }
+                snprintf(b, sizeof b, "%d of %d   A recruit   B leave", std::min(g_sel + 1, n), n); v.footer = b; break;
+            }
             case PauseSettings:
             {
                 v.pause = true; v.title = "Settings"; v.pop = 1;
@@ -1690,6 +1728,13 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         std::string w; char t[96];
         for (auto& oc : g_onCourt) { snprintf(t, sizeof t, " %s %.1f m", Lead(g_crews[oc.first]).c_str(), std::hypot(g_ux - Live(oc).x, g_uz - Live(oc).z)); w += t; }
         Log("[theblock] Y at %.2f %.2f: near crew %d station %d |%s\n", g_ux, g_uz, g_nearCrew, g_near, w.c_str());
+    }
+    if ((pressed & Y) && g_nearCrew >= 0 && g_act == None && NbashRoamActive() && (g_crews[g_nearCrew].kind == "recruit" || g_crews[g_nearCrew].kind == "joined"))
+    {   // 6 Dec 2026: recruiting is a list (everyone you can recruit down the side, the highlighted one's ratings on the right), opened
+        // on the baller you walked up to
+        LoadStoryData(); g_recRows.clear(); int at = 0;
+        for (int i = 0; i < (int)g_crews.size(); i++) if (g_crews[i].kind == "recruit" || g_crews[i].kind == "joined") { if (i == g_nearCrew) at = (int)g_recRows.size(); g_recRows.push_back(i); }
+        Open(RecruitPick, -1); g_sel = at; g_talkId = 0; return true;
     }
     if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); g_talkId = g_crews[g_nearCrew].ids.empty() ? 0 : g_crews[g_nearCrew].ids[0]; return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
