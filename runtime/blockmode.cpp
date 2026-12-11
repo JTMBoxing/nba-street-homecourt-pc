@@ -13,6 +13,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <map>
 #include <algorithm>
 #include <set>
 #include <windows.h>
@@ -88,6 +89,18 @@ void BlockFlashCall(PPCContext& ctx, uint8_t* base)
         if (path == 0x820888E4 && !strcmp((const char*)base + path, "_level0.gMainScreen.screen.MovieComplete")) g_openingDoneAt = NbashMs();
     }
     if (!NbashBlockMode()) return;
+    if (path == 0x8208841C)
+    {   // research (11 Dec 2026): who updates the score (to find where the game keeps it)
+        static int n = 0;
+        if (n++ < 12)
+        {
+            auto str = [&](uint32_t p2) { std::string o; if (p2 >= 0x40000000 && p2 < 0xC0000000) for (int i = 0; i < 12 && base[p2 + i]; i++) o += (char)base[p2 + i]; return o; };
+            char chain[256]; int cn = 0; uint32_t frame = ctx.r1.u32;
+            for (int d = 0; d < 10 && cn < 230; d++) { uint32_t back = R32(frame); if (back <= frame || back - frame > 0x100000) break; cn += snprintf(chain + cn, sizeof chain - cn, " %08X", R32(back - 8)); frame = back; }
+            chain[cn] = 0;
+            Log("[score] UpdateScore lr %08X argc %u: '%s' '%s' '%s' | callers:%s\n", (uint32_t)ctx.lr, ctx.r6.u32, str(ctx.r7.u32).c_str(), str(ctx.r8.u32).c_str(), str(ctx.r9.u32).c_str(), chain);
+        }
+    }
     {
         static uint32_t seen[256]; static int nSeen = 0; bool known = false;
         for (int i = 0; i < nSeen; ++i) if (seen[i] == path) { known = true; break; }
@@ -431,34 +444,25 @@ PPC_FUNC(sub_821E2528)
     if (g_storySession.load() && s_recPhase.load() == 1) { Log("[recruit] the recruit list's own recruit held off (id %u)\n", ctx.r4.u32); ctx.r3.u64 = 0; return; }
     __imp__sub_821E2528(ctx, base);
 }
+// 11 Dec 2026, test help: the score. The HUD's update (sub_8226BB10, this = r3) walks a list at this+44; the entry's +76 and +80 are
+// the two teams' points (what UpdateScore shows). A flashcall line "score <a> <b>" writes them (to end test matches quickly).
+static std::atomic<uint32_t> s_hudObj{0};
+extern "C" PPC_FUNC(__imp__sub_8226BB10);
+PPC_FUNC(sub_8226BB10) { if (ctx.r3.u32 >= 0x40000000u) s_hudObj = ctx.r3.u32; __imp__sub_8226BB10(ctx, base); }
 static void FixCrewConflicts(uint8_t* base);
+// 11 Dec 2026 (v308): WINNING a story match ended the game - a stack overflow in the game's own clean-up (sub_823B7A18, endless
+// recursion) on the way back to the hub; losing was fine. It happened in the 6 Dec build too. The picks used to be written into the
+// playground list in place of a candidate - his player AND his key (+20) - and the key change is the suspect: the game's recruit
+// function (sub_821E2528: finds the list entry holding that player, swaps the entry's player with the team slot's) never touches the
+// key. Now nothing in the list is changed for good: while the court is still up the picks' player records are remembered here, and
+// at signing a pick who is not on the list borrows an entry for the one call (SignFinalTeam) and the entry gets its own player back.
+static std::map<uint32_t, uint32_t> s_pickChar;
 static void SwapPicksIn(PPCContext& ctx, uint8_t* base)
 {
-    uint32_t g = R32(0x82721850), g2 = R32(0x82721844); if (!g || !g2) return;
-    uint32_t c = R32(R32(g + 28) + 28), db = R32(g2 + 228);
-    auto avail = [&](uint32_t key) -> uint32_t { PPCContext cc = ctx; cc.r3.u64 = db; cc.r4.u64 = key; cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u; __imp__sub_821E6B90(cc, base); return cc.r3.u32; };
-    std::vector<uint32_t> nodes; int keyBase = -1;
-    for (uint32_t node = R32(c + 24); node && nodes.size() < 40; node = R32(node + 44)) { nodes.push_back(node); uint32_t o = R32(node); if (o && keyBase < 0) keyBase = (int)R32(node + 20) - ((int)R32(o + 0x68) - 1000); }
+    (void)ctx; (void)base;
     std::vector<uint32_t> picks; { std::lock_guard lk(s_recMx); picks = s_picks; }
-    std::vector<uint32_t> keep;     // nodes already used (a pick that is already a candidate keeps his own)
-    for (uint32_t id : picks) for (uint32_t node : nodes) { uint32_t o = R32(node); if (o && R32(o + 0x68) == id) { uint32_t r = avail(R32(node + 20)); if (r) W32(r + 24, 1); keep.push_back(node); } }
-    for (uint32_t id : picks)
-    {
-        bool have = false; for (uint32_t node : keep) if (R32(R32(node) + 0x68) == id) have = true;
-        if (have) continue;
-        uint32_t NbashCharOfId(uint32_t); uint32_t ch = NbashCharOfId(id);
-        if (!ch || keyBase < 0) { Log("[recruit] no character for %u - cannot sign him\n", id); continue; }
-        for (uint32_t node : nodes)
-        {
-            if (std::find(keep.begin(), keep.end(), node) != keep.end()) continue;
-            uint32_t r = avail(R32(node + 20)); if (!r || R32(r + 24) != 1) continue;      // a candidate's place
-            uint32_t old = R32(node) ? R32(R32(node) + 0x68) : 0, key = (uint32_t)(keyBase + (int)id - 1000);
-            W32(node, ch); W32(node + 20, key); uint32_t r2 = avail(key); if (r2) W32(r2 + 24, 1);
-            keep.push_back(node);
-            Log("[recruit] %u takes candidate %u's place on the playground list (key %u)\n", id, old, key);
-            break;
-        }
-    }
+    uint32_t NbashCharOfId(uint32_t);
+    for (uint32_t id : picks) { uint32_t ch = NbashCharOfId(id); if (ch) { std::lock_guard lk(s_recMx); s_pickChar[id] = ch; } Log("[recruit] pick %u: player record %08X\n", id, ch); }
 }
 void NbashStoryRecruitPick(uint32_t id)
 {
@@ -664,10 +668,25 @@ static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
         {
             if (c && ((R32(c + 2004) && R32(R32(c + 2004) + 0x68) == id) || (R32(c + 2008) && R32(R32(c + 2008) + 0x68) == id))) { Log("[recruit] %u is already on the team\n", id); continue; }
             if (!c) break; int slot = R32(c + 2004) == 0 ? 0 : R32(c + 2008) == 0 ? 1 : -1; if (slot < 0) break;
+            // (v308) is he on the playground list? If not he borrows an entry for the call: the entry's own player goes back after it
+            uint32_t own = 0, borrow = 0, borrowed = 0, pickCh = 0; { std::lock_guard lk(s_recMx); auto it = s_pickChar.find(id); if (it != s_pickChar.end()) pickCh = it->second; }
+            for (uint32_t node = R32(c + 24), n = 0; node && n < 40; node = R32(node + 44), n++)
+            {
+                uint32_t o = R32(node); if (!o) continue; uint32_t oid = R32(o + 0x68);
+                if (oid == id) { own = node; break; }
+                if (!borrow && std::find(picks.begin(), picks.end(), oid) == picks.end()) borrow = node;
+            }
+            if (!own)
+            {
+                if (!borrow || !pickCh) { Log("[recruit] %u cannot be signed (list entry %08X, his record %08X)\n", id, borrow, pickCh); continue; }
+                borrowed = R32(borrow); W32(borrow, pickCh);
+            }
             PPCContext cc = ctx; cc.r3.u64 = c; cc.r4.u64 = id; cc.r5.u64 = (uint32_t)slot; cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u;
             __imp__sub_821E2528(cc, base);
+            if (!own) { uint32_t now = R32(borrow); W32(borrow, borrowed); Log("[recruit] %u borrowed the list entry of %u for signing (the entry held %08X after it, %u is back in it)\n", id, R32(borrowed + 0x68), now, R32(borrowed + 0x68)); }
             Log("[recruit] %u signed into team slot %d (slot now %08X)\n", id, slot, R32(c + 2004 + 4 * slot));
         }
+        { std::lock_guard lk(s_recMx); s_pickChar.clear(); }
         FixCrewConflicts(base);
     }
 }
@@ -760,14 +779,32 @@ static void CrowdKeeper(uint8_t* base)
 static void FixCrewConflicts(uint8_t* base)
 {
     if (!g_storySession.load()) return;
-    auto ok = [](uint32_t p) { return p >= 0x40000000u && p < 0xC0000000u && !(p & 3); };
-    uint32_t g = R32(0x82721850); if (!ok(g)) return; uint32_t a = R32(g + 28); if (!ok(a)) return; uint32_t c = R32(a + 28); if (!ok(c)) return;
-    uint32_t me = R32(c + 2000), m0 = R32(c + 2004), m1 = R32(c + 2008); if (!m0 && !m1) return;
-    std::vector<uint32_t> nodes; for (uint32_t n = R32(c + 24); ok(n) && nodes.size() < 40; n = R32(n + 44)) nodes.push_back(n);
+    // (v305, 11 Dec: the game died going back to the hub after a won match - the list is taken down and rebuilt there, and this walked
+    //  it through memory that was no longer the game's. Every address is now checked to be readable game memory first, every entry
+    //  has to look like a crew entry (a playground baller's key, players with playground ids), and nothing is written otherwise.)
+    auto readable = [&](uint32_t p, uint32_t len) {
+        if (p < 0x40000000u || p >= 0xC0000000u || (p & 3)) return false;
+        MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + p, &mi, sizeof mi)) return false;
+        if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY))) return false;
+        return (uint8_t*)mi.BaseAddress + mi.RegionSize >= base + p + len; };
+    auto player = [&](uint32_t ch) { if (!readable(ch, 0x70)) return 0u; uint32_t id = R32(ch + 0x68); return (id >= 1000 && id <= 1017) ? id : 0u; };
+    if (!readable(0x82721850, 4)) return;
+    uint32_t g = R32(0x82721850); if (!readable(g, 32)) return; uint32_t a = R32(g + 28); if (!readable(a, 32)) return; uint32_t c = R32(a + 28); if (!readable(c, 2012)) return;
+    uint32_t me = R32(c + 2000), m0 = R32(c + 2004), m1 = R32(c + 2008);
+    if ((!m0 && !m1) || (m0 && !player(m0)) || (m1 && !player(m1))) return;
+    std::vector<uint32_t> nodes;
+    for (uint32_t n = R32(c + 24); n && nodes.size() < 40; n = R32(n + 44))
+    {
+        if (!readable(n, 48)) return;                                   // (not a list any more: leave everything alone)
+        uint32_t key = R32(n + 20); if (key < 300 || key > 900) return;
+        for (int k = 0; k < 3; k++) { uint32_t ch = R32(n + 4 * k); if (ch && !player(ch)) return; }
+        if (std::find(nodes.begin(), nodes.end(), n) != nodes.end()) return;
+        nodes.push_back(n);
+    }
     std::vector<uint32_t> pool;
     for (int pass = 0; pass < 2; pass++)       // the crews' fill-ins first (slots 1 and 2), then the leads
         for (uint32_t n : nodes) for (int k = pass ? 0 : 1; k < (pass ? 1 : 3); k++)
-        { uint32_t ch = R32(n + 4 * k); if (ok(ch) && ch != me && ch != m0 && ch != m1 && std::find(pool.begin(), pool.end(), ch) == pool.end()) pool.push_back(ch); }
+        { uint32_t ch = R32(n + 4 * k); if (ch && ch != me && ch != m0 && ch != m1 && std::find(pool.begin(), pool.end(), ch) == pool.end()) pool.push_back(ch); }
     for (uint32_t n : nodes) for (int k = 0; k < 3; k++)
     {
         uint32_t ch = R32(n + 4 * k); if (!ch || (ch != m0 && ch != m1)) continue;
@@ -807,6 +844,48 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
             for (auto& x : calls) { unsigned ad = 0, vv = 0;
                 if (sscanf(x.c_str(), "w32 %x %x", &ad, &vv) == 2) { Log("[roam] w32 %08X = %X (was %X)\n", ad, vv, R32(ad)); W32(ad, vv); continue; }
                 if (sscanf(x.c_str(), "r32 %x", &ad) == 1) { Log("[roam] r32 %08X = %X\n", ad, R32(ad)); continue; }
+                {   // research (11 Dec 2026): "scan <dec>" = every u32 in the heap with that value, "next <dec>" = of those, the ones that
+                    // have this value now (finding the match score, to win test matches quickly)
+                    static std::vector<uint32_t> hits; unsigned sv = 0; bool first = sscanf(x.c_str(), "scan %u", &sv) == 1, nxt = !first && sscanf(x.c_str(), "next %u", &sv) == 1;
+                    if (first)
+                    {
+                        hits.clear();
+                        for (uint64_t ad2 = 0xA0000000ull; ad2 < 0xB0000000ull && hits.size() < 30000000; )
+                        {
+                            MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + ad2, &mi, sizeof mi)) break;
+                            uint64_t end = (uint64_t)((uint8_t*)mi.BaseAddress - base) + mi.RegionSize; if (end > 0xB0000000ull) end = 0xB0000000ull;
+                            if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD))
+                                for (uint64_t q = ad2; q + 4 <= end; q += 4) if (R32((uint32_t)q) == sv) hits.push_back((uint32_t)q);
+                            ad2 = end;
+                        }
+                    }
+                    if (nxt) { std::vector<uint32_t> keep; for (uint32_t a2 : hits) if (R32(a2) == sv) keep.push_back(a2); hits.swap(keep); }
+                    if (first || nxt)
+                    {
+                        std::string l2; if (hits.size() <= 60) for (uint32_t a2 : hits) { char t[16]; snprintf(t, sizeof t, " %08X", a2); l2 += t; }
+                        Log("[scan] %u: %zu places%s\n", sv, hits.size(), l2.c_str()); continue;
+                    }
+                }
+                {
+                    int sa = 0, sb = 0;
+                    if (sscanf(x.c_str(), "score %d %d", &sa, &sb) == 2)
+                    {
+                        uint32_t hud = s_hudObj.load(), e = hud ? R32(hud + 44) : 0;
+                        if (!hud || e == hud + 44 || e < 0x40000000u) { Log("[score] no score entry (hud %08X)\n", hud); continue; }
+                        Log("[score] entry %08X: %d - %d -> %d - %d\n", e, (int)R32(e + 76), (int)R32(e + 80), sa, sb);
+                        if (sa >= 0) W32(e + 76, (uint32_t)sa); if (sb >= 0) W32(e + 80, (uint32_t)sb); continue;
+                    }
+                }
+                if (x == "win" || x == "lose")
+                {   // test help: the real score (found 11 Dec: HUD entry - 288 -> match object, +11984 -> rules, +20 -> team records, points at
+                    // +4 (yours) and +16) is set past any target, so the match ends at once
+                    uint32_t hud = s_hudObj.load(), e = hud ? R32(hud + 44) : 0;
+                    if (!hud || e == hud + 44 || e < 0x40000000u) { Log("[score] no match to end (hud %08X)\n", hud); continue; }
+                    uint32_t m = R32(e - 288), gm = m >= 0x40000000u ? R32(m + 11984) : 0, t = gm >= 0x40000000u ? R32(gm + 20) : 0;
+                    if (t < 0x40000000u) { Log("[score] no score records (match %08X rules %08X)\n", m, gm); continue; }
+                    Log("[score] %s: %d - %d\n", x.c_str(), (int)R32(t + 4), (int)R32(t + 16));
+                    W32(t + (x == "win" ? 4 : 16), 99); continue;
+                }
                 if (x == "avail")
                 {   // research (11 Dec 2026): the playground list's record of every baller (what marks a candidate / a signed team mate)
                     uint32_t g = R32(0x82721850), g2 = R32(0x82721844);

@@ -879,6 +879,11 @@ PPC_FUNC(sub_82272348)
 // (and when control is already on a team mate - the match began that way - the switch is made once, the game's own way)
 static void PinControlToMine(PPCContext& ctx, uint8_t* base)
 {
+    // (v306, 11 Dec: the game vanished without a crash report going back to the hub after a WON match. The switch call below can come
+    //  back into here - through the class hand-out it triggers - and when the switch does not take (the match is over, the players are
+    //  being put away) that went round for ever until the stack ran out.) Never re-entered, and at most twice a second.
+    static thread_local bool inside = false; if (inside) return;
+    struct In { bool& b; In(bool& x) : b(x) { b = true; } ~In() { b = false; } } in(inside);
     if (!OnePlayerOn()) return;
     uint32_t mine = g_myBaller.load(); if (!Guest(mine)) return;
     uint32_t myCh = R32(mine + kBrain), ctl = g_ctrlObj.load(); if (!Guest(myCh)) return;
@@ -902,6 +907,8 @@ static void PinControlToMine(PPCContext& ctx, uint8_t* base)
     bool mate = false; uint32_t myTeam = R32(mine + kTeam);
     for (auto& a : g_players) { uint32_t pl = a.load(); if (Guest(pl) && R32(pl + kBrain) == cur && R32(pl + kTeam) == myTeam) mate = true; }
     if (!mate) return;
+    { uint32_t idMine = R32(myCh + 0x68); if (idMine < 900 || idMine >= 1000) return; }          // (your player's record is gone: the match is being taken down)
+    static uint64_t lastTry = 0; if (NbashMs() - lastTry < 500) return; lastTry = NbashMs();
     static int n = 0; if (n++ < 20) Log("[match] controller %08X was on team mate character %08X - moved to your baller's %08X\n", ctl, cur, myCh);
     PPCContext saved = ctx; ctx.r3.u64 = ctl; ctx.r4.u64 = myCh; __imp__sub_82272348(ctx, base); ctx = saved;
 }
