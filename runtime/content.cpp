@@ -413,6 +413,18 @@ std::string NbashSaveSlotInfo(const std::string& profile, int n)
 }
 // (v310, 11 Dec: saves and profiles can be removed from the screen) - nothing is erased: the save (n 1-10) or the whole profile (n 0)
 // moves to saves/story/_deleted/<profile>[_slotNN]_<time>, where it can be taken back by hand
+// the save screen: a profile gets a new name (its folder is renamed); false = that name is taken or not usable
+bool NbashSaveRename(const std::string& from, const std::string& to)
+{
+    std::string t = to; while (!t.empty() && t.back() == ' ') t.pop_back();
+    if (from.empty() || t.empty() || t[0] == '_' || t == from) return t == from;
+    fs::path a = BaseRoot() / "story" / from, b = BaseRoot() / "story" / t; std::error_code ec;
+    if (!fs::exists(a, ec) || fs::exists(b, ec)) return false;
+    fs::rename(a, b, ec); Log("[saves] profile \"%s\" renamed \"%s\" (%s)\n", from.c_str(), t.c_str(), ec ? ec.message().c_str() : "ok");
+    return !ec;
+}
+static std::atomic<int> g_slotState{0};   // 0 no slot picked, 1 an empty one (new story), 2 one with a story
+int NbashSaveSlotState() { return g_slotState.load(); }
 bool NbashSaveDelete(const std::string& profile, int n)
 {
     fs::path src = n ? SlotPath(profile, n) : BaseRoot() / "story" / profile; std::error_code ec;
@@ -430,6 +442,7 @@ void NbashSaveSlotPick(const std::string& profile, int n)
     char b[16]; snprintf(b, sizeof b, "slot%02d", n);
     bool used = SlotUsed(SlotPath(profile, n));
     std::error_code ec; fs::create_directories(SlotPath(profile, n), ec);
+    g_slotState = used ? 2 : 1;
     { std::lock_guard lk(g_slotMx); g_slotRel = "story/" + profile + "/" + b; g_pickDone = true; g_holding = false; }
     Log("[saves] profile \"%s\", slot %d (%s) - saves in %s\n", profile.c_str(), n, used ? "continue" : "empty: a new story", NbashSlotDirRel().c_str());
 }

@@ -403,7 +403,7 @@ namespace
                     RRect(x, yy, x + 26, yy + 26, 13, Rgb(14, 12, 10), t); RRect(x + 2, yy + 2, x + 24, yy + 24, 11, Rgb(60, 56, 52), t);
                     std::string ks(1, k); Text(S20, x + 13, yy + 3, ks, Rgb(246, 240, 222), 1, t);
                     Text(T18, x + 34, yy + 3, label, type, 0, t); return x + 44 + TextW(T18, label) + 22; };
-                int bx = Btn(X0 + 40, Y1 - 46, 'A', "CHOOSE"); if (v.footer.find("X remove") != std::string::npos) bx = Btn(bx, Y1 - 46, 'X', "REMOVE"); if (v.footer.find("B back") != std::string::npos) Btn(bx, Y1 - 46, 'B', "BACK");
+                int bx = Btn(X0 + 40, Y1 - 46, 'A', "CHOOSE"); if (v.footer.find("X remove") != std::string::npos) bx = Btn(bx, Y1 - 46, 'X', "REMOVE"); if (v.footer.find("Y rename") != std::string::npos) bx = Btn(bx, Y1 - 46, 'Y', "RENAME"); if (v.footer.find("B back") != std::string::npos) Btn(bx, Y1 - 46, 'B', "BACK");
             }
         }
         else if (v.menu && v.pause)

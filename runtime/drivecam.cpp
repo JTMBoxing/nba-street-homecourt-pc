@@ -2327,6 +2327,14 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                             float want = std::atan2(-cdz, cdx), d = std::remainder(want - yaw, 6.2831853f);
                             float ny = yaw + d * 0.12f; uint32_t u; memcpy(&u, &ny, 4); W32(ch + 0xE0, u);
                         }
+                        {   // ...and whoever you are talking to turns to face you
+                            uint32_t NbashBlockTalkFace(float&, float&); float tx2, tz2;
+                            if (ok && NbashBlockTalkFace(tx2, tz2) == id && yaw == yaw && std::fabs(yaw) < 20.0f && std::hypot(tx2 - px, tz2 - pz) > 0.3f)
+                            {
+                                float want = std::atan2(-(tz2 - pz), tx2 - px), d = std::remainder(want - yaw, 6.2831853f);
+                                float ny = yaw + d * 0.12f; uint32_t u; memcpy(&u, &ny, 4); W32(ch + 0xE0, u);
+                            }
+                        }
                     }
                 }
             }

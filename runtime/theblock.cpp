@@ -589,6 +589,7 @@ namespace
     void Close() { if (g_haveLast) g_closeAt = NbashMs(); g_menu = Closed; Bump(); }
     // 11 Dec 2026 (user: multiple profiles, each with multiple saves): the profile / save slot screen, up while the game waits at
     // its storage device question (content.cpp). Stage 0 = profiles (and New Profile), stage 1 = that profile's 10 slots.
+    bool g_saveEdit = false; std::string g_saveName;   /* a profile is being renamed (Y on it) */
     int g_saveConfirm = -1;   /* the row X was pressed on once (again = remove it) */
     int g_saveStage = 0; std::string g_saveProfile; std::vector<std::string> g_saveProfiles; std::vector<std::string> g_saveInfo; uint64_t g_saveAt = 0;
     void SaveListRefresh()
@@ -1281,9 +1282,14 @@ bool NbashBlockGetView(BlockView& v)
         if (g_saveStage == 0)
         {
             v.title = "Profiles"; v.savesSub = "WHO IS PLAYING?";
-            for (auto& p : g_saveProfiles) { int n = NbashSaveSlotsUsed(p); bool c = g_saveConfirm == (int)v.rows.size(); v.rows.push_back({ p, c ? "Remove this profile? Press X again" : n == 1 ? "1 save" : std::to_string(n) + " saves", false }); }
+            for (auto& p : g_saveProfiles)
+            {
+                int n = NbashSaveSlotsUsed(p); bool c = g_saveConfirm == (int)v.rows.size(), e = g_saveEdit && g_sel == (int)v.rows.size();
+                if (e) { v.rows.push_back({ g_saveName + "_", "A keep   B cancel", false }); v.savesSub = "UP / DOWN LETTER - RIGHT ADD - LEFT ERASE"; }
+                else v.rows.push_back({ p, c ? "Remove this profile? Press X again" : n == 1 ? "1 save" : std::to_string(n) + " saves", false });
+            }
             v.rows.push_back({ "New Profile", "", false });
-            v.footer = "A choose   X remove";
+            v.footer = "A choose   X remove   Y rename";
         }
         else
         {
@@ -1425,6 +1431,15 @@ uint32_t NbashBlockRecruitFaceCam(float& dx, float& dz)
     float ex, ez, lx, lz; if (!NbashBlockRecruitCam(ex, ez, lx, lz)) return 0;
     std::lock_guard lk(g_mx); if (g_station < 0 || g_crews[g_station].ids.empty()) return 0;
     dx = g_cardDX; dz = g_cardDZ; return g_crews[g_station].ids[0];
+}
+// (v311: in the gym the challenger stood with his back to you while his challenge was on screen) - whoever you are talking to on a
+// story court (challenge dialog, crew talk) turns to face you: his id and where you stand
+uint32_t NbashBlockTalkFace(float& x, float& z)
+{
+    std::lock_guard lk(g_mx);
+    if (!NbashRoamActive() || (g_menu != Challenger && g_menu != CrewTalk && g_menu != StoryTalk) || g_station < 0 || g_station >= (int)g_crews.size()) return 0;
+    const Crew& c = g_crews[g_station]; x = g_ux; z = g_uz;
+    return c.speaker ? c.speaker : c.ids.empty() ? 0 : c.ids[0];
 }
 int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
 // stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
@@ -1980,6 +1995,30 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         int n = RowCount();
         if (pressed & 0x0001) g_sel = (g_sel + n - 1) % n;
         if (pressed & 0x0002) g_sel = (g_sel + 1) % n;
+        // (v311: Y renames the profile under the cursor - up / down change the last letter, right adds one, left takes one away,
+        //  A keeps the name, B leaves it as it was)
+        if (g_saveEdit)
+        {
+            static const char kSet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
+            auto step = [&](int d) { if (g_saveName.empty()) g_saveName = "A"; const char* q = strchr(kSet, toupper((unsigned char)g_saveName.back())); int i = q ? int(q - kSet) : 0; i = (i + d + 37) % 37; g_saveName.back() = kSet[i]; };
+            if (pressed & 0x0001) step(1);
+            if (pressed & 0x0002) step(-1);
+            if ((pressed & 0x0008) && g_saveName.size() < 14) g_saveName += 'A';
+            if ((pressed & 0x0004) && g_saveName.size() > 1) g_saveName.pop_back();
+            if (pressed & 0x2000) g_saveEdit = false;
+            if (pressed & 0x1000)
+            {
+                bool NbashSaveRename(const std::string&, const std::string&);
+                if (g_sel < (int)g_saveProfiles.size() && NbashSaveRename(g_saveProfiles[g_sel], g_saveName))
+                {
+                    std::string nn = g_saveName; while (!nn.empty() && nn.back() == ' ') nn.pop_back();
+                    g_saveEdit = false; SaveListRefresh(); for (int i = 0; i < (int)g_saveProfiles.size(); i++) if (g_saveProfiles[i] == nn) g_sel = i;
+                }
+            }
+            g_saveAt = NbashMs() - 1000; Bump(); return true;
+        }
+        if ((pressed & 0x8000) && g_saveStage == 0 && g_sel < (int)g_saveProfiles.size())
+        { g_saveEdit = true; g_saveName = g_saveProfiles[g_sel]; for (char& c : g_saveName) c = char(toupper((unsigned char)c)); g_saveConfirm = -1; Bump(); return true; }
         // (v310: X removes the save or the profile under the cursor - asked twice; it is moved to saves/story/_deleted, not erased)
         if (pressed & 0x4000)
         {
@@ -2117,5 +2156,5 @@ bool NbashBlockTakeStepAside(float& x, float& z) { std::lock_guard lk(g_mx); if 
 void NbashBlockOpenSavePick()
 {
     std::lock_guard lk(g_mx);
-    g_saveConfirm = -1; g_saveStage = 0; g_saveProfile.clear(); SaveListRefresh(); g_menu = SavePick; g_sel = 0; g_saveAt = NbashMs(); Bump();
+    g_saveEdit = false; g_saveConfirm = -1; g_saveStage = 0; g_saveProfile.clear(); SaveListRefresh(); g_menu = SavePick; g_sel = 0; g_saveAt = NbashMs(); Bump();
 }

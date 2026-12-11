@@ -44,6 +44,7 @@ PPC_FUNC(sub_821EFF40)
         Log("%s\n", line);
     }
     Log("[block] launch mode %u (manager %08X settings %08X lr %08X)%s\n", mode, ctx.r3.u32, settings, (uint32_t)ctx.lr, swap ? " -> practice (4)" : "");
+    if ((uint32_t)ctx.lr == 0x821A8264) { extern std::atomic<uint64_t> g_bootMenuAt; if (g_bootMenuAt.exchange(0)) Log("[saves] the main menu is up\n"); }
     // NBASH_BLOCK_STORYROAM=1 (5 Dec 2026, user: free roam on the story mode itself, not a practice court): the original Homecourt
     // Challenge session runs unchanged and The Block's free-roam layer is switched on inside it
     static const bool storyRoam = [] { const char* v = getenv("NBASH_BLOCK_STORYROAM"); return v && *v == '1'; }();
@@ -120,6 +121,10 @@ void BlockFlashCall(PPCContext& ctx, uint8_t* base)
         {
             auto str = [&](uint32_t a) { std::string t; if (a >= 0x40000000 && a < 0xC0000000) for (int i = 0; i < 80 && base[a + i] >= 32 && base[a + i] < 127; i++) t += (char)base[a + i]; return t; };
             Log("[save] %s argc %u: r7 %08X '%s' r8 %08X '%s' (lr %08X)\n", s, ctx.r6.u32, ctx.r7.u32, str(ctx.r7.u32).c_str(), ctx.r8.u32, str(ctx.r8.u32).c_str(), (uint32_t)ctx.lr);
+            // (v311, 11 Dec, user: "continue the rest" - the game's autosave notice and its Select Profile screen still followed The
+            //  Block's save screen) - the game's first save task (loading Options / Profiles) is complete: those two screens are
+            //  accepted for you (see the pad poll)
+            if (strstr(s, "MemcardComplete") && str(ctx.r7.u32) == "1") { extern std::atomic<uint64_t> g_bootMenuAt; int NbashSaveSlotState(); if (NbashSaveSlotState() > 0) g_bootMenuAt = NbashMs() + 1800; }
         }
     }
     if (path == 0x82088294) { void NbashRoamHudInit(); NbashRoamHudInit(); }      // gHudScreen.InitGUI: a match world is up
@@ -273,6 +278,7 @@ void NbashFreeRoamLaunch(PPCContext& ctx, uint8_t* base)
 std::atomic<bool> g_storySession{false};
 std::atomic<int> g_roamWorld{0};   // counts free-roam worlds (drivecam.cpp places people once per world)
 static std::atomic<bool> s_roamOn{false}, s_roamPending{false}, s_wantMatch{false}, s_inMatch{false};
+std::atomic<uint64_t> g_bootMenuAt{0};   // the autosave notice / Select Profile screens are being accepted (0 = no)
 static std::atomic<uint64_t> s_hubCallAt{0};
 static std::atomic<uint64_t> s_recTabAt{0};   // the hub showed its recruit list with your team full (it may be waiting on its Recruit tab)
 static std::string s_roamQueued; static std::mutex s_roamMx;
@@ -992,6 +998,18 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
             if (t >= nextAt && !NbashScriptBusy() && tries < 8) { tries++; nextAt = t + 1500; NbashScriptPress("J", 200, 300); Log("[recruit] closing the hub message (%d)\n", tries); }
         }
         else nextAt = 0;
+    }
+    {   // after The Block's save screen: A on the game's autosave notice, and - when the slot holds a story - A on its Select Profile
+        // screen, until the main menu comes up (an empty slot gets the one press: its profile is yours to name)
+        static int presses = 0; static uint64_t startedFor = 0; uint64_t at = g_bootMenuAt.load(), t = NbashMs();
+        if (!at) presses = 0;
+        else if (t >= at && !NbashScriptBusy())
+        {
+            int NbashSaveSlotState(); const int most = NbashSaveSlotState() == 2 ? 4 : 1;
+            if (presses >= most) { g_bootMenuAt = 0; }
+            else { presses++; g_bootMenuAt = t + 2200; NbashScriptPress("J", 200, 300); Log("[saves] the game's own start screens: A for you (%d)\n", presses); }
+        }
+        (void)startedFor;
     }
     {   // the hub is waiting on one of its tabs with your team full (after a boss win, or when a saved story is continued): the hub's
         // own "list the challenges" command is called for it, and the story goes on as after any other win - the court loads for
