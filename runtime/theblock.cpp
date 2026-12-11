@@ -618,7 +618,11 @@ namespace
         std::vector<uint32_t> aliases;                                   // the same piece from other players (a pick saved with one of these still works)
     };
     struct StoreCat { std::string name, one, none; std::vector<StoreItem> items; };
-    enum { kJerseys, kShorts, kShoes, kSocks, kArms, kHeadbands, kLegs, kMoreAcc, kCuts, kNumCats };
+    // (v312, 11 Dec, user: "left / right accessories + swap the created player's own") - arm and leg wear are picked per SIDE (which
+    // side a piece is on comes from its mesh: game/mods/theblock/acc_sides.txt), and "My own accessories" takes off what your created
+    // player came with. The new categories sit before kCuts; look files written before this (tag v2) had the cut at index 8.
+    enum { kJerseys, kShorts, kShoes, kSocks, kArms, kHeadbands, kLegs, kMoreAcc, kArmsR, kLegsR, kOwnAcc, kCuts, kNumCats };
+    const uint32_t kOwnOffKey = 0x0000B10C;   // the "take them off" item of kOwnAcc (not a real part)
     std::vector<StoreCat> g_cats; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
     std::string PersonLabel(const std::string& code)
     {
@@ -641,8 +645,13 @@ namespace
         g_cats.assign(kNumCats, {});
         g_cats[kJerseys] = { "Jerseys", "Jersey", "Your own jersey", {} }; g_cats[kShorts] = { "Shorts", "Shorts", "Your own shorts", {} };
         g_cats[kShoes] = { "Shoes", "Shoes", "Your own shoes", {} }; g_cats[kSocks] = { "Socks", "Socks", "No socks", {} };
-        g_cats[kArms] = { "Arm wear", "Arm wear", "Nothing on the arms", {} }; g_cats[kHeadbands] = { "Headbands", "Headband", "No headband", {} };
-        g_cats[kLegs] = { "Leg sleeves & pads", "Leg wear", "Nothing on the legs", {} }; g_cats[kMoreAcc] = { "More accessories", "Accessory", "None", {} };
+        g_cats[kArms] = { "Left arm", "Left arm", "Nothing on the left arm", {} }; g_cats[kHeadbands] = { "Headbands", "Headband", "No headband", {} };
+        g_cats[kLegs] = { "Legs / left leg", "Leg wear", "Nothing on the legs", {} }; g_cats[kMoreAcc] = { "More accessories", "Accessory", "None", {} };
+        g_cats[kArmsR] = { "Right arm", "Right arm", "Nothing on the right arm", {} }; g_cats[kLegsR] = { "Right leg", "Right leg", "Nothing on the right leg", {} };
+        g_cats[kOwnAcc] = { "My own accessories", "My own", "Wearing them", {} };
+        { StoreItem off; off.name = "Take them off"; off.parts.push_back({ -1, kOwnOffKey }); g_cats[kOwnAcc].items.push_back(off); }
+        std::map<std::string, std::pair<char, int>> sideOf;      // mesh name -> side (L / R / B), length in cm
+        if (FILE* sf = fopen("game/mods/theblock/acc_sides.txt", "r")) { char l[200], nm[120], sd; int cm; while (fgets(l, sizeof l, sf)) if (l[0] != '#' && sscanf(l, "%119s %c %d", nm, &sd, &cm) == 3) sideOf[nm] = { sd, cm }; fclose(sf); }
         g_cats[kCuts] = { "Cuts", "Cut", "Your own cut", {} };
         auto readAll = [](const char* path) { std::vector<uint8_t> d; if (FILE* f = fopen(path, "rb")) { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); d.resize(n > 0 ? n : 0); if (n > 0 && fread(d.data(), 1, n, f) != size_t(n)) d.clear(); fclose(f); } return d; };
         auto be = [](const std::vector<uint8_t>& d, size_t o) { return uint32_t(d[o]) << 24 | uint32_t(d[o + 1]) << 16 | uint32_t(d[o + 2]) << 8 | d[o + 3]; };
@@ -709,10 +718,24 @@ namespace
                 auto ends = [&](const char* e) { size_t n = strlen(e); return k.size() > n && k.compare(k.size() - n, n, e) == 0; };
                 std::string side; if (ends(" r")) { side = "right "; k.resize(k.size() - 2); } else if (ends(" l")) { side = "left "; k.resize(k.size() - 2); }
                 else if (k == "legl") { side = "left "; k = "leg"; } else if (k == "kneer") { side = "right "; k = "knee"; }
+                std::string size;
+                {   // the side the piece is really on (the names lie: "knee-l" is on the right leg) and, for sleeves, how long it is
+                    std::string base = m.mesh; size_t e2 = base.find("-msh"); if (e2 != std::string::npos) base = base.substr(0, e2 + 4);
+                    auto sd = sideOf.find(base);
+                    if (sd != sideOf.end() && (cat == kArms || cat == kLegs))
+                    {
+                        char c2 = sd->second.first; int cm = sd->second.second;
+                        side = c2 == 'L' ? "left " : c2 == 'R' ? "right " : "";
+                        if (c2 == 'R') cat = cat == kArms ? kArmsR : kLegsR;
+                        if (cat == kArms || cat == kArmsR) { if (k == "armsleeve" || k == "sleeve") size = cm >= 60 ? ", full arm" : cm >= 42 ? ", long" : ", short"; }
+                        else if (c2 != 'B' && (k == "leg" || k == "legsleeve" || k == "knee")) size = cm >= 50 ? ", long" : ", short";
+                    }
+                    else if (side == "right " && (cat == kArms || cat == kLegs)) cat = cat == kArms ? kArmsR : kLegsR;
+                }
                 static const std::map<std::string, std::string> nice = { { "legs", "leg sleeves / tights" }, { "legsleeves", "leg sleeves" }, { "legsleeve", "leg sleeve" }, { "kneepads", "kneepads" },
                     { "kneepad", "kneepad" }, { "knee", "knee sleeve" }, { "thigh", "thigh sleeve" }, { "calf", "calf sleeve" }, { "hexpads", "hex pads" }, { "leg", "leg sleeve" },
                     { "armsleeve", "arm sleeve" }, { "armband", "armband" }, { "wrist", "wristband" }, { "sleeve", "arm sleeve" }, { "socks", "socks" }, { "headband", "headband" }, { "band", "headband" }, { "shirt", "undershirt" }, { "tee", "tee" } };
-                auto f = nice.find(k); std::string nm = side + (f != nice.end() ? f->second : k); if (!col.empty()) nm += " (" + col + ")";
+                auto f = nice.find(k); std::string nm = side + (f != nice.end() ? f->second : k) + size; if (!col.empty()) nm += " (" + col + ")";
                 if (!nm.empty()) nm[0] = char(toupper((unsigned char)nm[0]));
                 bool dup = false; for (auto& x : g_cats[cat].items) if (x.name == nm) { x.aliases.push_back(m.h); dup = true; }
                 if (dup) continue;
@@ -756,7 +779,7 @@ namespace
     void SaveLook()
     {
         FILE* f = fopen(LookPath().c_str(), "w"); if (!f) return;
-        fprintf(f, "v2 %08x %d", S.lookHead, S.baseAccSeen ? 1 : 0);
+        fprintf(f, "v3 %08x %d", S.lookHead, S.baseAccSeen ? 1 : 0);
         for (uint32_t o : S.base) fprintf(f, " %08x", o); for (uint32_t o : S.baseAcc) fprintf(f, " %08x", o); for (uint32_t o : S.pick) fprintf(f, " %08x", o);
         fprintf(f, "\n"); fclose(f);
     }
@@ -768,12 +791,13 @@ namespace
         g_lookLoaded = true;
         FILE* f = fopen(LookPath().c_str(), "r"); if (!f) return;
         char tag[8] = {}; unsigned h = 0; int seen = 0;
-        if (fscanf(f, "%7s %x %d", tag, &h, &seen) == 3 && !strcmp(tag, "v2"))
+        if (fscanf(f, "%7s %x %d", tag, &h, &seen) == 3 && (!strcmp(tag, "v2") || !strcmp(tag, "v3")))
         {
             S.lookHead = h; S.baseAccSeen = seen != 0; unsigned o = 0;
             for (uint32_t& x : S.base) { if (fscanf(f, "%x", &o) != 1) break; x = o; }
             for (uint32_t& x : S.baseAcc) { if (fscanf(f, "%x", &o) != 1) break; x = o; }
             for (uint32_t& x : S.pick) { if (fscanf(f, "%x", &o) != 1) break; x = o; }
+            if (!strcmp(tag, "v2")) { S.pick[kCuts] = S.pick[8]; S.pick[8] = S.pick[9] = S.pick[10] = 0; }   // (written before the left / right categories: the cut was at 8)
         }
         fclose(f); Log("[store] your look: head %08X\n", S.lookHead);
     }
@@ -1441,7 +1465,7 @@ uint32_t NbashBlockTalkFace(float& x, float& z)
     const Crew& c = g_crews[g_station]; x = g_ux; z = g_uz;
     return c.speaker ? c.speaker : c.ids.empty() ? 0 : c.ids[0];
 }
-int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
+int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs || g_storeCat == kLegsR) ? 2 : 1; }
 // stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
 // turns into model parts (17 part hashes); mine = this build was asked for by the stores (it is your player for sure)
 bool NbashBlockTakeLookRebuild()
@@ -1470,7 +1494,8 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
     }
     bool changed = false;
     uint32_t slotWant[10] = {}; for (int sl = 0; sl < 10; sl++) slotWant[sl] = S.base[sl];
-    std::vector<uint32_t> accWant; for (uint32_t a : S.baseAcc) if (a) accWant.push_back(a);
+    const bool ownOff = ((kOwnAcc == g_prevCat) ? g_prevKey : S.pick[kOwnAcc]) == kOwnOffKey;      // "My own accessories: take them off"
+    std::vector<uint32_t> accWant; if (!ownOff) for (uint32_t a : S.baseAcc) if (a) accWant.push_back(a);
     for (int c = 0; c < kNumCats; c++)
         if (const StoreItem* it = effective(c))
         {
@@ -1578,8 +1603,19 @@ void NbashBlockTick(float ux, float uz)
     {   // the store doors (free roam, Hometown Park)
         int ns = -1; float bs = 2.6f;
         std::string envNow; { std::lock_guard lk2(g_envMx); envNow = g_env; }
-        if (NbashRoamActive() && envNow.find("hometown") != std::string::npos)
-            for (int i = 0; i < 2; i++) { float d = std::hypot(ux - kStores[i].x, uz - kStores[i].z); if (d < bs) { bs = d; ns = i; } }
+        // (v312: the gym has a locker too - other courts get theirs from game/mods/theblock/stores_<court>.txt, "kind x z" per line,
+        //  kind 0 = locker, 1 = barber; Hometown's two doors stay where they are)
+        static std::string storesFor = "?"; static float sp[2][2]; static bool sOn[2];
+        if (envNow != storesFor)
+        {
+            storesFor = envNow; sOn[0] = sOn[1] = false;
+            if (envNow.find("hometown_playground") != std::string::npos) for (int i = 0; i < 2; i++) { sp[i][0] = kStores[i].x; sp[i][1] = kStores[i].z; sOn[i] = true; }
+            else if (FILE* sf = fopen(("game/mods/theblock/stores_" + envNow + ".txt").c_str(), "r"))
+            { char l[160]; int kd; float x, z; while (fgets(l, sizeof l, sf)) if (l[0] != '#' && sscanf(l, "%d %f %f", &kd, &x, &z) == 3 && kd >= 0 && kd < 2) { sp[kd][0] = x; sp[kd][1] = z; sOn[kd] = true; } fclose(sf); }
+            Log("[store] %s: locker %s, barber %s\n", envNow.c_str(), sOn[0] ? "here" : "none", sOn[1] ? "here" : "none");
+        }
+        if (NbashRoamActive())
+            for (int i = 0; i < 2; i++) { if (!sOn[i]) continue; float d = std::hypot(ux - sp[i][0], uz - sp[i][1]); if (d < bs) { bs = d; ns = i; } }
         if (ns != g_nearStore) { g_nearStore = ns; Bump(); }
         if (g_menu != StoreCats && g_menu != StoreItems) g_lockerAnywhere = false;
         if ((g_menu == StoreCats || g_menu == StoreItems) && ns < 0 && !g_lockerAnywhere)

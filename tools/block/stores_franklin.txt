@@ -1,0 +1,3 @@
+# The Block in the Franklin gym: where the walk-up doors are (court frame): "kind x z", kind 0 = your locker, 1 = barber.
+# The locker is the double door in the west wall, between the two bleachers (beside the table with the water cooler).
+0 -13.3 7.3
