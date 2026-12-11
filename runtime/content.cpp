@@ -159,6 +159,17 @@ IMPORT(XamContentGetDeviceData)
     RETURN(0);
 }
 
+// a save is about to be written again: what the game still holds open in it is closed, then its files go. Nothing here may throw
+// (an exception ended the game's save thread and no story was ever saved - see kernel.cpp NbashCloseFilesUnder). If a file cannot
+// be removed it stays; the game's own create (NtCreateFile, overwrite) empties it.
+int NbashCloseFilesUnder(const std::string& hostDir);
+static void ClearSave(const fs::path& dir)
+{
+    int closed = NbashCloseFilesUnder(dir.string());
+    std::error_code ec; fs::remove_all(dir, ec);
+    Log("[content] save \"%s\" is being replaced: %d open file(s) closed, old files %s\n", dir.filename().string().c_str(), closed, ec ? ("kept (" + ec.message() + ")").c_str() : "removed");
+}
+
 // XamContentCreateEx(user, rootName, contentData, flags, disposition*, license*, cacheSize,
 //                    contentSize(64), overlapped)
 IMPORT(XamContentCreateEx)
@@ -175,10 +186,10 @@ IMPORT(XamContentCreateEx)
     switch (flags & 0xF)
     {
     case 1: if (exists) result = ERROR_ALREADY_EXISTS; else disposition = 1; break;           // create new
-    case 2: if (exists) fs::remove_all(dir); disposition = 1; break;                           // create always
+    case 2: if (exists) ClearSave(dir); disposition = 1; break;                                // create always
     case 3: if (!exists) result = ERROR_PATH_NOT_FOUND; else disposition = 2; break;          // open existing
     case 4: disposition = exists ? 2 : 1; break;                                              // open always
-    case 5: if (!exists) result = ERROR_PATH_NOT_FOUND; else { fs::remove_all(dir); disposition = 1; } break;
+    case 5: if (!exists) result = ERROR_PATH_NOT_FOUND; else { ClearSave(dir); disposition = 1; } break;
     default: disposition = exists ? 2 : 1; break;
     }
     if (!result)
@@ -202,6 +213,8 @@ IMPORT(XamContentClose)
 {
     TRACE_IMPORT();
     std::string root = (const char*)G2H(ARG(3).u32);
+    { fs::path d; { std::lock_guard lock(g_lock); auto it = g_mounted.find(root); if (it != g_mounted.end()) d = it->second; }
+      if (!d.empty()) { int n = NbashCloseFilesUnder(d.string()); if (n) Log("[content] save closed: %d file(s) written out\n", n); } }
     SetContentRoot(root, "");
     { std::lock_guard lock(g_lock); g_mounted.erase(root); }
     RETURN(Finish(ARG(4).u32, 0));
@@ -234,6 +247,7 @@ IMPORT(XamContentSetThumbnail) { TRACE_IMPORT(); RETURN(Finish(ARG(7).u32, 0)); 
 IMPORT(XamContentCreateEnumerator)
 {
     TRACE_IMPORT();
+    { extern std::atomic<uint32_t> g_traceThread; extern std::atomic<int> g_traceLeft; uint64_t NbashMs(); if (NbashMs() > 60000 && t_thread) { g_traceThread = t_thread->id; g_traceLeft = 400; } }
     uint32_t dev = ARG(4).u32, type = ARG(5).u32, items = ARG(7).u32, sizePtr = ARG(8).u32, handlePtr = ARG(9).u32;
     if (dev && dev != kHdd) { if (sizePtr) W32(sizePtr, 0); RETURN(0x80070057); }
     if (sizePtr) W32(sizePtr, kContentDataSize * (items ? items : 1));
@@ -372,7 +386,7 @@ std::string NbashSlotDirRel()
 std::vector<std::string> NbashSaveProfiles()
 {
     std::vector<std::string> v; std::error_code ec;
-    for (auto& e : fs::directory_iterator(BaseRoot() / "story", ec)) if (e.is_directory()) v.push_back(e.path().filename().string());
+    for (auto& e : fs::directory_iterator(BaseRoot() / "story", ec)) if (e.is_directory() && e.path().filename().string()[0] != '_') v.push_back(e.path().filename().string());
     std::sort(v.begin(), v.end()); return v;
 }
 std::string NbashSaveNewProfile()
@@ -396,6 +410,18 @@ std::string NbashSaveSlotInfo(const std::string& profile, int n)
     struct tm tmv; localtime_s(&tmv, &newest);
     char b[96]; strftime(b, sizeof b, "Played %b %d, %I:%M %p", &tmv);
     std::string out = b; if (cash >= 0) out += "  -  $" + std::to_string(cash); return out;
+}
+// (v310, 11 Dec: saves and profiles can be removed from the screen) - nothing is erased: the save (n 1-10) or the whole profile (n 0)
+// moves to saves/story/_deleted/<profile>[_slotNN]_<time>, where it can be taken back by hand
+bool NbashSaveDelete(const std::string& profile, int n)
+{
+    fs::path src = n ? SlotPath(profile, n) : BaseRoot() / "story" / profile; std::error_code ec;
+    if (profile.empty() || !fs::exists(src, ec)) return false;
+    fs::path bin = BaseRoot() / "story" / "_deleted"; fs::create_directories(bin, ec);
+    char b[64]; if (n) snprintf(b, sizeof b, "_slot%02d_%lld", n, (long long)time(nullptr)); else snprintf(b, sizeof b, "_%lld", (long long)time(nullptr));
+    fs::path dst = bin / (profile + b); fs::rename(src, dst, ec);
+    Log("[saves] %s \"%s\"%s -> %s (%s)\n", n ? "save of" : "profile", profile.c_str(), n ? (" slot " + std::to_string(n)).c_str() : "", dst.string().c_str(), ec ? ec.message().c_str() : "moved");
+    return !ec;
 }
 int NbashSaveSlotsUsed(const std::string& profile) { int c = 0; for (int n = 1; n <= 10; n++) if (SlotUsed(SlotPath(profile, n))) c++; return c; }
 // the slot is chosen: the game's saves and The Block's files now live in it, and the game goes on from its storage device question

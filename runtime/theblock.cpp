@@ -589,6 +589,7 @@ namespace
     void Close() { if (g_haveLast) g_closeAt = NbashMs(); g_menu = Closed; Bump(); }
     // 11 Dec 2026 (user: multiple profiles, each with multiple saves): the profile / save slot screen, up while the game waits at
     // its storage device question (content.cpp). Stage 0 = profiles (and New Profile), stage 1 = that profile's 10 slots.
+    int g_saveConfirm = -1;   /* the row X was pressed on once (again = remove it) */
     int g_saveStage = 0; std::string g_saveProfile; std::vector<std::string> g_saveProfiles; std::vector<std::string> g_saveInfo; uint64_t g_saveAt = 0;
     void SaveListRefresh()
     {
@@ -1280,15 +1281,15 @@ bool NbashBlockGetView(BlockView& v)
         if (g_saveStage == 0)
         {
             v.title = "Profiles"; v.savesSub = "WHO IS PLAYING?";
-            for (auto& p : g_saveProfiles) { int n = NbashSaveSlotsUsed(p); v.rows.push_back({ p, n == 1 ? "1 save" : std::to_string(n) + " saves", false }); }
+            for (auto& p : g_saveProfiles) { int n = NbashSaveSlotsUsed(p); bool c = g_saveConfirm == (int)v.rows.size(); v.rows.push_back({ p, c ? "Remove this profile? Press X again" : n == 1 ? "1 save" : std::to_string(n) + " saves", false }); }
             v.rows.push_back({ "New Profile", "", false });
-            v.footer = "A choose";
+            v.footer = "A choose   X remove";
         }
         else
         {
             v.title = g_saveProfile; v.savesSub = "PICK A SAVE - AN EMPTY ONE STARTS A NEW STORY";
-            for (int n = 0; n < 10; n++) { const std::string& inf = n < (int)g_saveInfo.size() ? g_saveInfo[n] : std::string(); v.rows.push_back({ "Save " + std::to_string(n + 1), inf.empty() ? "Empty" : inf, inf.empty() }); }
-            v.footer = "A choose   B back";
+            for (int n = 0; n < 10; n++) { const std::string& inf = n < (int)g_saveInfo.size() ? g_saveInfo[n] : std::string(); v.rows.push_back({ "Save " + std::to_string(n + 1), inf.empty() ? "Empty" : g_saveConfirm == n ? "Remove this save? Press X again" : inf, inf.empty() }); }
+            v.footer = "A choose   X remove   B back";
         }
         return true;
     }
@@ -1348,7 +1349,21 @@ bool NbashBlockGetView(BlockView& v)
 bool NbashBlockMenuOpen() { std::lock_guard lk(g_mx); return g_menu != Closed; }
 bool NbashBlockPauseOpen() { std::lock_guard lk(g_mx); return g_menu == PauseMenu || g_menu == PauseSettings || g_menu == PauseTeam; }
 std::vector<std::string> NbashBlockTakeOptCalls() { std::lock_guard lk(g_mx); std::vector<std::string> r; r.swap(g_optReq); return r; }
-bool NbashBlockTakeSaveReq() { std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false; return r; }
+// (v310, 11 Dec: the story itself was never written to the save slot unless you picked Save game - four wins and a boss game were
+//  gone after closing the game, while The Block's own file kept the cash) - every time free roam comes up after the hub (a match
+//  played, a team signed) the game's profile save runs by itself, 8 s in. Not on the recruit court (its team mates are on loan).
+static uint64_t g_autoSaveAt = 0;
+bool NbashBlockTakeSaveReq()
+{
+    std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false;
+    bool NbashRecruitRoam(); extern std::atomic<bool> g_storySession;
+    if (!r && g_autoSaveAt && NbashMs() >= g_autoSaveAt)
+    {
+        g_autoSaveAt = 0;
+        if (NbashRoamActive() && !NbashRecruitRoam() && g_storySession.load() && g_menu == Closed) { Save(); SaveLook(); Log("[theblock] autosave: the story is saved to this slot\n"); r = true; }
+    }
+    return r;
+}
 // the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
 std::map<uint32_t, std::pair<float, float>> g_facing;   // story free roam: which way each baller faces (unit x, z)
 float g_stepX = 0, g_stepZ = 0; bool g_stepWant = false;   // (v286) where you step to when a recruit card opens
@@ -1360,6 +1375,7 @@ float g_stepX = 0, g_stepZ = 0; bool g_stepWant = false;   // (v286) where you s
 //  is picked once - 3.9 m from him on open court, inside the fence, nobody in the way, toward the middle of the court - and he is
 //  turned to face it (drivecam.cpp writes his yaw while the card is open). You step to the camera's right, behind the card.
 float g_cardDX = 0, g_cardDZ = 1, g_cardDist = 3.9f; int g_cardFor = -1;
+static std::string VenueNow(); static bool SegHitsWall(float, float, float, float);
 static void PickCardCam(int station)
 {
     float rx = 0, rz = 0; bool found = false;
@@ -1377,7 +1393,9 @@ static void PickCardCam(int station)
             float vx = rx - cx, vz = rz - cz, L = vx * vx + vz * vz; float t = L > 0 ? std::clamp(((px - cx) * vx + (pz - cz) * vz) / L, 0.0f, 0.9f) : 0;
             return std::hypot(px - (cx + vx * t), pz - (cz + vz * t)) < r; };
         for (auto& oc : g_onCourt) { if (oc.first == station) continue; Spot p = Live(oc); if (blocks(p.x, p.z, 0.8f)) score -= 100; }
-        if (cx < -11.8f || cx > 10.8f || cz > 11.3f || cz < -11.5f) score -= 200;      // inside the main court's fence
+        // (v310: other courts have other walls - there the camera spot may not be behind a wall or fence run of that court)
+        if (VenueNow() == "hometown_playground") { if (cx < -11.8f || cx > 10.8f || cz > 11.3f || cz < -11.5f) score -= 200; }      // inside the main court's fence
+        else if (SegHitsWall(rx, rz, cx + dx * 0.5f, cz + dz * 0.5f)) score -= 200;
         float cl = std::hypot(rx, rz); if (cl > 0.5f) score += 2.0f * (-(rx / cl) * dx - (rz / cl) * dz);   // on the court's middle side of him
         // (behind him from the camera there should be something to see, not the camera looking at a blank stretch: no rule needed)
         if (score > bestS) { bestS = score; g_cardDX = dx; g_cardDZ = dz; g_cardDist = dist; }
@@ -1492,7 +1510,7 @@ void NbashBlockCareer(uint32_t id)
     }
     else
     {
-        if (exists(SavePath())) { Load(); S.court = court; }
+        if (exists(SavePath())) { Load(); S.court = court; if (S.baller != (int)id) { S.baller = (int)id; Save(); } }
         else { g_careerId = 0; Load(); g_careerId = id; S.court = court; S.baller = (int)id; Save(); Log("[theblock] career %u: carried over from the old single save\n", id); }   // (the career played before this build)
         if (exists(LookPath())) LoadLook();
         else
@@ -1508,7 +1526,13 @@ void NbashBlockCareer(uint32_t id)
     Bump();
 }
 int NbashBlockBaller() { const char* e = getenv("NBASH_BLOCK_BALLER"); if (e && *e) return atoi(e); std::lock_guard lk(g_mx); EnsureLoaded(); return S.baller; }
-void NbashBlockSetBaller(int id) { std::lock_guard lk(g_mx); EnsureLoaded(); if (S.baller != id) { S.baller = id; Save(); Log("[theblock] story baller is player %d\n", id); } }
+void NbashBlockSetBaller(int id)
+{   // (v310, 11 Dec: in the boss match the game handed its controller class to a team mate for a moment and he became "the story
+    //  baller") - once your created player (900-999) is known, nobody else takes his place
+    std::lock_guard lk(g_mx); EnsureLoaded();
+    if ((id < 900 || id >= 1000) && ((S.baller >= 900 && S.baller < 1000) || g_careerId)) return;
+    if (S.baller != id) { S.baller = id; Save(); Log("[theblock] story baller is player %d\n", id); }
+}
 int NbashBlockSavedCourt() { std::lock_guard lk(g_mx); EnsureLoaded(); FILE* f = fopen(SavePath().c_str(), "r"); if (f) fclose(f); return f ? S.court : -1; }
 
 // every camera frame on the Block court
@@ -1622,18 +1646,55 @@ bool NbashBlockNpcSpot(int i, float& x, float& z)
 // 5 Dec 2026: the ballers on the court are real players - at launch the leaders of the challengers this round (first 5) are put into
 // the game's own selected-player slots (blockmode.cpp), so the practice set-up loads THEM; out = player ids in on-court order
 static const char* CourtFolder(int venue) { switch (venue) { case 1: return "hometown_playground"; case 2: return "goat"; case 3: return "venice"; case 4: return "franklin"; case 5: return "dirt_bowl"; default: return ""; } }
+// (v310, 11 Dec, user: the next story courts must work like the first) - the fence, solid boxes, ground heights and crowd zones belong
+// to the court that is LOADED (the story moves you to Franklin, Cloverdale...), not to the court picked on the Block's own menu.
+// A court with no data files simply has no walls of ours.
+static std::string VenueNow() { std::string e; { std::lock_guard lk(g_envMx); e = g_env; } if (e.empty()) e = CourtFolder(S.court); return e; }
 // 6 Dec 2026 (user: a realistic opening to walk out through the fence): the fence lines of the court's venue, measured from the game's
 // own fence art (top-down shots, see PROJECT_NOTES) - game/mods/theblock/fence_<court>.txt, one "x1 z1 x2 z2" line per fence run, court
 // frame. Free roam stops you at them (drivecam.cpp); the real openings in the art (hometown: the gap by the light pole beside the red
 // court, and the two ends of the field fence) are simply not listed, so you walk out where the fence really stops.
-static std::vector<std::array<float, 4>> g_fence; static int g_fenceFor = -1; static size_t g_fenceRuns = 0;
-bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
+std::string NbashVenueName() { std::lock_guard lk(g_envMx); return g_env; }   // the court folder that is loaded (renderer: its look file)
+bool NbashBlockVenueIs(const char* name) { std::lock_guard lk(g_mx); return VenueNow() == name; }
+// where the story-match camera may be (x0 x1 z0 z1, court frame): Hometown's fence; game/mods/theblock/cambounds_<court>.txt
+// ("x0 x1 z0 z1") for a measured court; otherwise off the baselines (x within 9.5 m: never behind a hoop, a pole or a backboard) and
+// no further than 3 m outside a sideline
+void NbashBlockCamBounds(float* b)
 {
-    std::lock_guard lk(g_mx); EnsureLoaded();
-    if (g_fenceFor != S.court)
+    std::lock_guard lk(g_mx); static std::string forVen = "?"; static float v[5];
+    const std::string ven = VenueNow();
+    if (ven != forVen)
     {
-        g_fenceFor = S.court; g_fence.clear();
-        std::string path = std::string("game/mods/theblock/fence_") + CourtFolder(S.court) + ".txt";
+        // (test at Cloverdale: held to x 9.5 the camera sat right beside the rim, behind the backboard) - a 5th value: within that many
+        //  metres of the court's long axis the camera may not be closer than 3.8 m to a baseline (the hoop, its board and its pole
+        //  are there); out toward the corners it may go to the baseline
+        forVen = ven; v[0] = -11.0f; v[1] = 11.0f; v[2] = -10.4f; v[3] = 10.4f; v[4] = 4.0f; const char* how = "default";
+        if (ven == "hometown_playground") { v[0] = -12.2f; v[1] = 11.0f; v[2] = -10.5f; v[3] = 11.4f; v[4] = 0.0f; how = "Hometown fence"; }
+        if (FILE* f = fopen(("game/mods/theblock/cambounds_" + ven + ".txt").c_str(), "r"))
+        { char l[160]; float a, c, d, e; while (fgets(l, sizeof l, f)) if (l[0] != '#') { float h5; int n5 = sscanf(l, "%f %f %f %f %f", &a, &c, &d, &e, &h5); if (n5 >= 4) { v[0] = a; v[1] = c; v[2] = d; v[3] = e; if (n5 == 5) v[4] = h5; how = "file"; } } fclose(f); }
+        Log("[theblock] %s: match camera stays in x %.1f..%.1f, z %.1f..%.1f, hoop zone %.1f (%s)\n", ven.c_str(), v[0], v[1], v[2], v[3], v[4], how);
+    }
+    memcpy(b, v, sizeof v);
+}
+static std::vector<std::array<float, 4>> g_fence; static std::string g_fenceFor = "?"; static size_t g_fenceRuns = 0;
+static bool SegHitsWall(float ax, float az, float bx, float bz)
+{
+    float dx = bx - ax, dz = bz - az;
+    for (auto& fr : g_fence)
+    {
+        float ex = fr[2] - fr[0], ez = fr[3] - fr[1], den = dx * ez - dz * ex; if (std::fabs(den) < 1e-6f) continue;
+        float wx = fr[0] - ax, wz = fr[1] - az, t = (wx * ez - wz * ex) / den, u = (wx * dz - wz * dx) / den;
+        if (t > 0.0f && t < 1.0f && u >= 0.0f && u <= 1.0f) return true;
+    }
+    return false;
+}
+static void FenceLoadLocked()
+{
+    const std::string ven = VenueNow();
+    if (g_fenceFor != ven)
+    {
+        g_fenceFor = ven; g_fence.clear();
+        std::string path = std::string("game/mods/theblock/fence_") + ven + ".txt";
         if (FILE* f = fopen(path.c_str(), "r"))
         {
             char line[160]; float a, b, c, d;
@@ -1643,7 +1704,7 @@ bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
         // 6 Dec 2026 (user: the solid items and buildings must be solid - I can walk through everything): solid_<court>.txt boxes (court
         // frame, "box x0 x1 z0 z1 name") become four runs each, so the same push-back keeps you out of them
         size_t runs = g_fence.size(), boxes = 0;
-        if (FILE* f = fopen((std::string("game/mods/theblock/solid_") + CourtFolder(S.court) + ".txt").c_str(), "r"))
+        if (FILE* f = fopen((std::string("game/mods/theblock/solid_") + ven + ".txt").c_str(), "r"))
         {
             char line[200]; float a, b, c, d;
             while (fgets(line, sizeof line, f)) if (!strncmp(line, "box ", 4) && sscanf(line + 4, "%f %f %f %f", &a, &b, &c, &d) == 4)
@@ -1652,22 +1713,35 @@ bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
             }
             fclose(f);
         }
-        Log("[theblock] %s: %zu fence runs, %zu solid boxes\n", CourtFolder(S.court), runs, boxes);
+        Log("[theblock] %s: %zu fence runs, %zu solid boxes\n", ven.c_str(), runs, boxes);
         g_fenceRuns = runs;
     }
+}
+bool NbashBlockFence(std::vector<std::array<float, 4>>& out)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded(); FenceLoadLocked();
     out = g_fence; return !out.empty();
+}
+// (v310: the Franklin gym's walls are 0.7 m off the sideline - a courtside spot may not be in or behind a wall or a solid box of the
+//  loaded court; Hometown keeps its own rules)
+static bool SpotBlocked(float x, float z)
+{
+    FenceLoadLocked(); if (g_fence.empty()) return false;
+    float l = std::hypot(x, z); if (l < 0.1f) return false;
+    return SegHitsWall(0.0f, 0.0f, x + x / l * 0.6f, z + z / l * 0.6f);
 }
 // 6 Dec 2026 (user: steps, curbs and ramps must be solid and walkable): game/mods/theblock/height_<court>.bin - ground height
 // in the court frame, made from the venue's own walkable triangles (tools/block/blockheight.py): "HMAP", x0 z0 cell (float),
 // nx nz (int), then nx*nz uint16 = height in cm + 1 (0 = no ground known there). Returns false when unknown.
-static std::vector<uint16_t> g_hmap; static float g_hx0 = 0, g_hz0 = 0, g_hs = 0.1f; static int g_hnx = 0, g_hnz = 0, g_hmapFor = -1;
+static std::vector<uint16_t> g_hmap; static float g_hx0 = 0, g_hz0 = 0, g_hs = 0.1f; static int g_hnx = 0, g_hnz = 0, g_hmapNone = 0; static std::string g_hmapFor = "?";
 bool NbashBlockGroundHeight(float x, float z, float& h)
 {
     std::lock_guard lk(g_mx); EnsureLoaded();
-    if (g_hmapFor != S.court)
+    const std::string ven = VenueNow();
+    if (g_hmapFor != ven)
     {
-        g_hmapFor = S.court; g_hmap.clear(); g_hnx = g_hnz = 0;
-        if (FILE* f = fopen((std::string("game/mods/theblock/height_") + CourtFolder(S.court) + ".bin").c_str(), "rb"))
+        g_hmapFor = ven; g_hmap.clear(); g_hnx = g_hnz = 0;
+        if (FILE* f = fopen((std::string("game/mods/theblock/height_") + ven + ".bin").c_str(), "rb"))
         {
             char tag[4] = {}; float hd[3]; int n[2];
             if (fread(tag, 1, 4, f) == 4 && !memcmp(tag, "HMAP", 4) && fread(hd, 4, 3, f) == 3 && fread(n, 4, 2, f) == 2 && n[0] > 0 && n[1] > 0 && n[0] * n[1] < 20000000)
@@ -1678,7 +1752,7 @@ bool NbashBlockGroundHeight(float x, float z, float& h)
             }
             fclose(f);
         }
-        Log("[theblock] %s: ground heights %s (%dx%d)\n", CourtFolder(S.court), g_hmap.empty() ? "none" : "loaded", g_hnx, g_hnz);
+        Log("[theblock] %s: ground heights %s (%dx%d)\n", ven.c_str(), g_hmap.empty() ? "none" : "loaded", g_hnx, g_hnz);
     }
     if (g_hmap.empty()) return false;
     int i = int(std::floor((x - g_hx0) / g_hs)), j = int(std::floor((z - g_hz0) / g_hs));
@@ -1695,14 +1769,15 @@ bool NbashBlockFenceOnly(std::vector<std::array<float, 4>>& out)
 // 6 Dec 2026 (user: people on the bleachers, never on the court): game/mods/theblock/crowdzone_<court>.txt - "clear x0 x1 z0 z1" boxes
 // (world) where no crowd member may be, "keep x0 x1 z0 z1" boxes inside them where they may (the bleachers). blockmode.cpp moves a
 // crowd member found in a clear box (and in no keep box) out of sight, whatever way the game laid the crowd out that load.
-namespace { std::vector<std::array<float, 4>> g_czClear, g_czKeep; int g_czFor = -1; }
+namespace { std::vector<std::array<float, 4>> g_czClear, g_czKeep; std::string g_czFor = "?"; }
 bool NbashBlockCrowdForbidden(float x, float z, bool* any)
 {
     std::lock_guard lk(g_mx); EnsureLoaded();
-    if (g_czFor != S.court)
+    const std::string ven = VenueNow();
+    if (g_czFor != ven)
     {
-        g_czFor = S.court; g_czClear.clear(); g_czKeep.clear();
-        std::string path = std::string("game/mods/theblock/crowdzone_") + CourtFolder(S.court) + ".txt";
+        g_czFor = ven; g_czClear.clear(); g_czKeep.clear();
+        std::string path = std::string("game/mods/theblock/crowdzone_") + ven + ".txt";
         if (FILE* f = fopen(path.c_str(), "r"))
         {
             char l[160], w[16]; float a, b, c, d;
@@ -1728,11 +1803,12 @@ bool NbashBlockCrowdKept(float x, float z)
 bool NbashBlockSolidBoxes(std::vector<std::array<float, 5>>& out)
 {
     std::lock_guard lk(g_mx); EnsureLoaded();
-    static int forCourt = -1; static std::vector<std::array<float, 5>> boxes;
-    if (forCourt != S.court)
+    static std::string forCourt = "?"; static std::vector<std::array<float, 5>> boxes;
+    const std::string ven = VenueNow();
+    if (forCourt != ven)
     {
-        forCourt = S.court; boxes.clear();
-        if (FILE* f = fopen((std::string("game/mods/theblock/solid_") + CourtFolder(S.court) + ".txt").c_str(), "r"))
+        forCourt = ven; boxes.clear();
+        if (FILE* f = fopen((std::string("game/mods/theblock/solid_") + ven + ".txt").c_str(), "r"))
         {
             char line[200]; float a, b, c, d, h;
             while (fgets(line, sizeof line, f)) if (!strncmp(line, "box ", 4))
@@ -1792,11 +1868,12 @@ static std::vector<std::array<float, 6>> g_side;     // spots around the court (
 bool NbashBlockSideSpot(int i, float& x, float& z, int& pose, float& tx, float& tz) { std::lock_guard lk(g_mx); if (i < 0 || i >= (int)g_side.size()) return false; x = g_side[i][0]; z = g_side[i][1]; pose = (int)g_side[i][3]; tx = g_side[i][4]; tz = g_side[i][5]; return true; }
 void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, heading per spot (same order as the world list)
 {
-    std::lock_guard lk(g_mx); g_crowdPending = false;
+    std::lock_guard lk(g_mx); g_crowdPending = false; const bool homeVen = VenueNow() == "hometown_playground";
     struct Cand { float edge, x, z, h; }; std::vector<Cand> cand;
     for (size_t i = 0; i + 2 < c.size(); i += 3)
     {
         float x = c[i], z = c[i + 1], edge = std::hypot(std::max(std::fabs(x) - 11.33f, 0.0f), std::max(std::fabs(z) - 7.355f, 0.0f));
+        if (!homeVen && SpotBlocked(x, z)) continue;
         if (edge > 0.3f && edge < 1.8f) cand.push_back({ edge, x, z, c[i + 2] });
     }
     std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.edge < b.edge; });
@@ -1813,6 +1890,7 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         for (size_t i = 0; i + 2 < c.size(); i += 3)
         {
             float x = c[i], z = c[i + 1], off = std::fabs(z) - 7.355f; int kind = i / 3 < g_crowdKind.size() ? g_crowdKind[i / 3] : 8;
+            if (!homeVen && SpotBlocked(x, z)) continue;
             if (kind == 2 && std::fabs(x) > 11.33f && std::fabs(x) < 14.5f && std::fabs(z) < 9.0f) lean.push_back({ std::fabs(x) - 11.33f, x, z, c[i + 2] });
             else if (std::fabs(x) >= 11.0f || off <= 0.5f) continue;
             else if (kind == 2 && off < 4.0f) recruitSpot.push_back({ off, x, z, c[i + 2] });
@@ -1848,7 +1926,7 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
                 bool ok = true; for (auto& q : g_side) if (std::hypot(a.x - q[0], a.z - q[1]) < 1.2f) ok = false;
                 if (!ok || g_side.size() >= 14) continue;
                 float tx = g.at.size() > 1 ? mx : 0.0f, tz = g.at.size() > 1 ? mz : 0.0f;
-                if (g.at.size() == 1 && a.z > 11.5f) { g_side.push_back({ a.x, a.z, 3.14159f, 1.0f, a.x, 0.0f }); continue; }   // back to the street fence, facing the court
+                if (homeVen && g.at.size() == 1 && a.z > 11.5f) { g_side.push_back({ a.x, a.z, 3.14159f, 1.0f, a.x, 0.0f }); continue; }   // back to the street fence, facing the court
                 g_side.push_back({ a.x, a.z, 0.0f, 0.0f, tx, tz });
             }
         }
@@ -1857,7 +1935,8 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
         for (int i = 0; g_side.size() < 12 && i < 20; i++)
         {
             float x = -8.0f + (i % 10) * 1.8f, z = (i < 10 ? 1.0f : -1.0f) * (7.355f + 1.4f); bool ok = true;
-            if (z < 0 && x < 4.0f) continue;       // (the red court is there)
+            if (homeVen && z < 0 && x < 4.0f) continue;       // (Hometown: the red court is there)
+            if (!homeVen && SpotBlocked(x, z)) continue;
             for (auto& q : g_side) if (std::hypot(x - q[0], z - q[1]) < 1.8f) ok = false;
             if (ok) g_side.push_back({ x, z, 0.0f, 0.0f, 0.0f, 0.0f });
         }
@@ -1874,7 +1953,7 @@ void NbashBlockCrowdCourt(const std::vector<float>& c)       // court x, z, head
     Bump();
 }
 // story free roam begins: this court's crews (the challenge's people are recognised by their player ids)
-void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); g_people.clear(); { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } g_crowdFor.clear(); LoadCrowd(court.empty() ? CourtFolder(S.court) : court); } BuildStoryCrews(); Bump(); Log("[theblock] free roam: %zu story challenges\n", g_onCourt.size()); }
+void NbashBlockRoamBegin() { std::lock_guard lk(g_mx); EnsureLoaded(); g_people.clear(); g_autoSaveAt = NbashMs() + 8000; { std::string court; { std::lock_guard lk2(g_envMx); court = g_env; } g_crowdFor.clear(); LoadCrowd(court.empty() ? CourtFolder(S.court) : court); } BuildStoryCrews(); Bump(); Log("[theblock] free roam: %zu story challenges\n", g_onCourt.size()); }
 // drivecam.cpp, story free roam: a player on the court (database id; rel 1 crew of the loaded challenge, 2 teammate, 0 hanging around)
 void NbashBlockPersonAt(uint32_t id, int rel, float x, float z)
 {
@@ -1901,6 +1980,22 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
         int n = RowCount();
         if (pressed & 0x0001) g_sel = (g_sel + n - 1) % n;
         if (pressed & 0x0002) g_sel = (g_sel + 1) % n;
+        // (v310: X removes the save or the profile under the cursor - asked twice; it is moved to saves/story/_deleted, not erased)
+        if (pressed & 0x4000)
+        {
+            bool NbashSaveDelete(const std::string&, int);
+            bool can = g_saveStage == 0 ? g_sel < (int)g_saveProfiles.size() : (g_sel < (int)g_saveInfo.size() && !g_saveInfo[g_sel].empty());
+            if (!can) g_saveConfirm = -1;
+            else if (g_saveConfirm != g_sel) g_saveConfirm = g_sel;
+            else
+            {
+                g_saveConfirm = -1;
+                if (g_saveStage == 0) NbashSaveDelete(g_saveProfiles[g_sel], 0); else NbashSaveDelete(g_saveProfile, g_sel + 1);
+                SaveListRefresh(); if (g_sel >= RowCount()) g_sel = RowCount() - 1;
+            }
+            Bump(); return true;
+        }
+        if (pressed & ~0x4000) g_saveConfirm = -1;
         if ((pressed & 0x1000) && NbashMs() - g_saveAt > 400) Activate();
         else if ((pressed & 0x2000) && g_saveStage == 1) { g_saveStage = 0; SaveListRefresh(); g_sel = 0; for (int i = 0; i < (int)g_saveProfiles.size(); i++) if (g_saveProfiles[i] == g_saveProfile) g_sel = i; }
         Bump(); return true;
@@ -2022,5 +2117,5 @@ bool NbashBlockTakeStepAside(float& x, float& z) { std::lock_guard lk(g_mx); if 
 void NbashBlockOpenSavePick()
 {
     std::lock_guard lk(g_mx);
-    g_saveStage = 0; g_saveProfile.clear(); SaveListRefresh(); g_menu = SavePick; g_sel = 0; g_saveAt = NbashMs(); Bump();
+    g_saveConfirm = -1; g_saveStage = 0; g_saveProfile.clear(); SaveListRefresh(); g_menu = SavePick; g_sel = 0; g_saveAt = NbashMs(); Bump();
 }

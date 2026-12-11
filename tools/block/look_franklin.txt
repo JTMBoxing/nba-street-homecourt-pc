@@ -1,0 +1,4 @@
+# the Franklin gym's look (user 11 Dec 2026: no brown / reddish / pinkish, a brighter court). Applied by the last colour pass on court
+# pictures only (renderer_d3d11.cpp VenueLook); read again whenever this file changes, also with the game running.
+# gamma (below 1 = brighter mid-tones)   gain   warm (0..1: how much colour red / pink / brown lose, and how far the balance cools)   4 spare numbers
+0.66 1.10 0.30 1 1 1 1

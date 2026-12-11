@@ -1,0 +1,4 @@
+# where the story-match camera may be in the Franklin gym (court frame): "x0 x1 z0 z1 [hoop zone]" - inside the north wall, never
+# behind a backboard (the hoops hang from steel frames that reach back to the end walls and filled the picture from the corners);
+# the hall is open to the south (the second court)
+-9.3 9.3 -7.6 10.4 4.0

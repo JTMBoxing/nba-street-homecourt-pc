@@ -62,7 +62,8 @@ static std::mutex g_roamPoseMx; static std::map<uint32_t, int> g_roamPose; stati
 #include <atomic>
 extern std::atomic<uint64_t> g_matchCamAt;
 std::atomic<uint64_t> g_matchCamAt{0};   // blockmode.cpp: a match world with you in it is on screen
-std::atomic<uint32_t> g_myBaller{0};     // your created baller (id 900-999) in a story match
+std::atomic<uint32_t> g_myBaller{0};
+static std::atomic<int> g_roamAutoOrbit{0};   // free roam off Hometown: the camera is swinging round you to a side with room (+1 / -1)     // your created baller (id 900-999) in a story match
 namespace render { extern std::atomic<int> g_shotBurstFrames; }
 bool NbashStoryMatchActive();   // blockmode.cpp
 void NbashTrickMark(const char* name)
@@ -1373,7 +1374,12 @@ PPC_FUNC(sub_82164D20)
             //  camera always keeps its full distance: where the spot behind the play is outside the fence it swings round the play,
             //  just as far as it takes to be inside, and glides there. Near a baseline that makes it the side / corner view.
             const float h = 4.2f + 0.28f * (back - BACK), tz0 = sz * 0.6f;
-            auto insideF = [&](float x, float z) { return x > -12.2f && x < 11.0f && z > -10.5f && z < 11.4f; };   // (fence: west x -12.9, east 11.7, street side z 12.3)
+            // (v310, 11 Dec: the boss game is played at Cloverdale and the camera still used Hometown's fence, so a pole and a backboard
+            //  were in the way) - the limits belong to the court that is loaded (theblock.cpp NbashBlockCamBounds: Hometown's fence,
+            //  a cambounds_<court>.txt, or limits that keep the camera off the baselines on a court nobody measured)
+            void NbashBlockCamBounds(float*); static float cb[5] = { -12.2f, 11.0f, -10.5f, 11.4f, 0.0f }; static uint64_t cbAt = 0;
+            if (NbashMs() - cbAt > 2000) { cbAt = NbashMs(); NbashBlockCamBounds(cb); }
+            auto insideF = [&](float x, float z) { return x > cb[0] && x < cb[1] && z > cb[2] && z < cb[3] && !(cb[4] > 0 && std::fabs(z) < cb[4] && std::fabs(x) > 7.5f); };   // (Hometown fence: west x -12.9, east 11.7, street side z 12.3)
             const float a0 = std::atan2(-dz, -dx);
             static float swingS = 0; static int swingSign = 1;
             float want = 0; bool got = false;
@@ -1388,7 +1394,8 @@ PPC_FUNC(sub_82164D20)
             }
             swingS += (want - swingS) * (1.0f - std::exp(-2.2f * dt));
             float ang = a0 + swingS, ox2 = std::cos(ang), oz2 = std::sin(ang);
-            nex = std::clamp(sx + ox2 * back, -12.3f, 11.1f); nez = std::clamp(tz0 + oz2 * back, -10.6f, 11.5f); ney = h;
+            nex = std::clamp(sx + ox2 * back, cb[0] - 0.1f, cb[1] + 0.1f); nez = std::clamp(tz0 + oz2 * back, cb[2] - 0.1f, cb[3] + 0.1f); ney = h;
+            if (cb[4] > 0 && std::fabs(nez) < cb[4] && std::fabs(nex) > 7.5f) nex = nex > 0 ? 7.5f : -7.5f;   // (never beside the rim while the swing is still gliding)
             lx = sx - ox2 * 3.0f; lz = tz0 - oz2 * 3.0f; ly = 0.9f;
             // (v292, test of v291: run into a corner away from the others and you were off the screen, only the red arrow left) - your
             //  created player is ALWAYS in the picture: the look point slides toward you just as far as it takes to have you inside the
@@ -1478,6 +1485,7 @@ PPC_FUNC(sub_82164D20)
             { void NbashBlockGetLook(float&, float&); float lkx, lky; NbashBlockGetLook(lkx, lky);
               static const float INV = Env("NBASH_BLOCK_CAM_INVERT", 0.0f);
               orbit += lkx * 2.6f * dt; tilt += (INV > 0 ? lky : -lky) * 1.2f * dt;
+              if (lkx == 0) orbit += g_roamAutoOrbit.load() * 1.9f * dt;   // (no room behind you on a walled court: see the camera's wall check below)
               if (tilt > 0.9f) tilt = 0.9f; if (tilt < -0.45f) tilt = -0.45f;
               if (lkx == 0 && travelling && !NbashRoamActive()) orbit -= orbit * (1.0f - std::exp(-0.6f * dt));   // (free roam: no drift back)
               while (orbit > 3.14159265f) orbit -= 6.2831853f; while (orbit < -3.14159265f) orbit += 6.2831853f; }
@@ -1524,15 +1532,66 @@ PPC_FUNC(sub_82164D20)
                 static std::vector<std::array<float, 4>> fenceCam; static uint64_t fenceCamAt = 0;
                 if (NbashMs() - fenceCamAt > 2000) { fenceCamAt = NbashMs(); NbashBlockFenceOnly(fenceCam); }
                 float segLen = std::hypot(dx, dz);
+                // (v310, the gym: walking along a wall the camera sat ON the wall line and showed the black outside - a wall just
+                //  beyond the camera did not count.) Off Hometown a wall up to 0.6 m past the camera stops it as well.
+                bool NbashBlockVenueIs(const char*); static bool home = true; static uint64_t homeAt = 0;
+                if (NbashMs() - homeAt > 2000) { homeAt = NbashMs(); home = NbashBlockVenueIs("hometown_playground"); }
+                const float ext = (home || matchCam || segLen < 0.05f) ? 0.0f : 0.6f / segLen;
                 if (segLen > 0.05f)
                     for (auto& fr : fenceCam)
                     {
                         float ex = fr[2] - fr[0], ez = fr[3] - fr[1], den = dx * ez - dz * ex; if (std::fabs(den) < 1e-6f) continue;
                         float wx = fr[0] - ux, wz = fr[1] - uz;
                         float t = (wx * ez - wz * ex) / den, u = (wx * dz - wz * dx) / den;     // t along you->camera, u along the run
-                        if (t <= 0.0f || t >= 1.0f || u < 0.0f || u > 1.0f) continue;
+                        if (t <= 0.0f || t >= 1.0f + ext || u < 0.0f || u > 1.0f) continue;
                         best = std::min(best, std::max(0.0f, t - 0.35f / segLen));
                     }
+                {   // (v310, 11 Dec, the Franklin gym: walls all round, one of them 0.7 m behind the sideline - with your back near a
+                    //  wall the camera had no room, came in over your head and looked straight down.) In free roam on the other
+                    //  story courts the camera now swings round you to the nearest side that has room, and stops there. Hometown
+                    //  keeps the camera you already know.
+                    int dir = 0;
+                    if (!matchCam && !home && segLen > 0.5f)
+                    {
+                        auto fracOf = [&](float ddx, float ddz) {
+                            float bf = 1.0f;
+                            for (auto& b : boxes)
+                            {
+                                if (std::min(b[1] - b[0], b[3] - b[2]) < 1.0f) continue;
+                                const float g = 0.35f; float t0 = 0.0f, t1 = 1.0f; bool ok = true;
+                                auto slab = [&](float p0, float d, float lo, float hi) { if (std::fabs(d) < 1e-6f) { if (p0 < lo || p0 > hi) ok = false; return; }
+                                    float a2 = (lo - p0) / d, c2 = (hi - p0) / d; if (a2 > c2) std::swap(a2, c2); t0 = std::max(t0, a2); t1 = std::min(t1, c2); if (t0 > t1) ok = false; };
+                                slab(ux, ddx, b[0] - g, b[1] + g); slab(uz, ddz, b[2] - g, b[3] + g);
+                                if (!ok || t0 <= 0.0f || ney * t0 > b[4]) continue;
+                                bf = std::min(bf, t0);
+                            }
+                            for (auto& fr : fenceCam)
+                            {
+                                float ex = fr[2] - fr[0], ez = fr[3] - fr[1], den = ddx * ez - ddz * ex; if (std::fabs(den) < 1e-6f) continue;
+                                float wx = fr[0] - ux, wz = fr[1] - uz, t = (wx * ez - wz * ex) / den, u = (wx * ddz - wz * ddx) / den;
+                                if (t <= 0.0f || t >= 1.0f + ext || u < 0.0f || u > 1.0f) continue;
+                                bf = std::min(bf, std::max(0.0f, t - 0.35f / segLen));
+                            }
+                            return bf; };
+                        static bool swinging = false; static int swingDir = 1;
+                        if (best < 0.6f) swinging = true; else if (best >= 0.97f) swinging = false;
+                        if (swinging)
+                        {
+                            bool found = false;
+                            for (int k = 1; k <= 12 && !found; k++)
+                            {
+                                float a2 = k * 0.2618f;   // 15 degree steps
+                                bool okP = fracOf(dx * std::cos(a2) - dz * std::sin(a2), dx * std::sin(a2) + dz * std::cos(a2)) >= 0.97f;
+                                bool okN = fracOf(dx * std::cos(-a2) - dz * std::sin(-a2), dx * std::sin(-a2) + dz * std::cos(-a2)) >= 0.97f;
+                                if (!okP && !okN) continue;
+                                if (!(okP && okN)) swingDir = okP ? 1 : -1;      // (both work: it keeps turning the way it already turns)
+                                found = true;
+                            }
+                            dir = found ? swingDir : 0;
+                        }
+                    }
+                    g_roamAutoOrbit = dir;
+                }
                 if (best < 1.0f && matchCam)
                 {   // match: at most 30% closer (it keeps its distance to see the play), the rest is made up in height
                     float keep = std::max(best, 0.7f), pulled = 1.0f - best;
@@ -2396,9 +2455,28 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
         if (open && Guest(court) && opened != court)
         {
             opened = court; int n = 0;
+            // (v310, 11 Dec: in the Franklin gym "you" read 192.6 m off the court and the camera sat at a wall. One of the values this
+            //  scan changed there - a 7.355 - is not a size but part of the court's own world <-> court transform.) Outside Hometown
+            //  only the four size pairs every court keeps at the same place are changed, plus values that can only be the playing
+            //  area's edges; and if your court position still jumps, the extra ones are put back.
+            bool NbashBlockVenueIs(const char*); const bool home = NbashBlockVenueIs("hometown_playground") || !NbashRoamActive();
+            auto common = [](uint32_t o) { return o == 0x2F4 || o == 0x2F8 || o == 0x754 || o == 0x758 || o == 0xA74 || o == 0xA78 || o == 0xED4 || o == 0xED8; };
+            float bx = RF(me + kPos), by = RF(me + kPos + 4), bz = RF(me + kPos + 8); bool bOk = Convert(ctx, base, court, true, bx, by, bz);
+            { float o0x = 0, o0y = 0, o0z = 0, o1x = 1, o1y = 0, o1z = 0, o2x = 0, o2y = 0, o2z = 1;
+              if (Convert(ctx, base, court, false, o0x, o0y, o0z) && Convert(ctx, base, court, false, o1x, o1y, o1z) && Convert(ctx, base, court, false, o2x, o2y, o2z))
+                  Log("[theblock] court frame: court (0,0) = world %.3f %.3f | court +x = world %.3f %.3f | court +z = world %.3f %.3f\n", o0x, o0z, o1x - o0x, o1z - o0z, o2x - o0x, o2z - o0z); }
+            size_t firstNew = g_courtOpened.size();
             for (uint32_t o = 0; o < 0x1000; o += 4)
             {
                 float f = RF(court + o), nf = 0;
+                if (!home)
+                {
+                    if (common(o)) { if (f > 6.5f && f < 12.0f) nf = 200.0f; else if (f > 13.0f && f < 24.0f) nf = 400.0f; }
+                    else if (f > 11.0f && f < 11.6f) nf = 200.0f;
+                    else if (f > 7.0f && f < 7.5f && std::fabs(f - 7.355f) > 0.004f) nf = 200.0f;
+                    if (nf != 0) { Log("[theblock] court +%X: %.3f -> %.0f\n", o, f, nf); g_courtOpened.push_back({ court + o, f, nf }); WF(court + o, nf); n++; }
+                    continue;
+                }
                 // (5 Dec, user: the whole venue walkable) - 400 x 400 m
                 if (std::fabs(f - 11.33f) < 0.02f) nf = 200.0f; else if (std::fabs(f - 7.355f) < 0.015f) nf = 200.0f;
                 else if (std::fabs(f - 22.66f) < 0.02f) nf = 400.0f; else if (std::fabs(f - 14.71f) < 0.02f) nf = 400.0f;
@@ -2407,6 +2485,16 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 else if (NbashRoamActive() && f > 11.0f && f < 11.6f) nf = 200.0f; else if (NbashRoamActive() && f > 7.0f && f < 7.5f) nf = 200.0f;
                 else if (NbashRoamActive() && f > 22.0f && f < 23.2f) nf = 400.0f; else if (NbashRoamActive() && f > 14.0f && f < 15.0f) nf = 400.0f;
                 if (nf != 0) { Log("[theblock] court +%X: %.3f -> %.0f\n", o, f, nf); g_courtOpened.push_back({ court + o, f, nf }); WF(court + o, nf); n++; }
+            }
+            if (!home && bOk)
+            {
+                float ax = RF(me + kPos), ay = RF(me + kPos + 4), az = RF(me + kPos + 8);
+                if (Convert(ctx, base, court, true, ax, ay, az) && std::hypot(ax - bx, az - bz) > 1.0f)
+                {
+                    int back = 0;
+                    for (size_t k = firstNew; k < g_courtOpened.size(); k++) { uint32_t o = g_courtOpened[k].addr - court; if (!common(o)) { WF(g_courtOpened[k].addr, g_courtOpened[k].orig); g_courtOpened[k].now = g_courtOpened[k].orig; back++; } }
+                    Log("[theblock] court: your position moved %.1f m with the sizes opened - %d extra values put back\n", std::hypot(ax - bx, az - bz), back);
+                }
             }
             Log("[theblock] court %08X: %d size values opened up (walk anywhere)\n", court, n);
         }

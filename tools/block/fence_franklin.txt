@@ -1,0 +1,18 @@
+# The Block free roam: the walls of the Franklin gym (court frame metres, "x1 z1 x2 z2"), measured 11 Dec 2026 from the gym's own
+# triangles ("dumpgeo all" in nbash_rtest with the camera far outside, see PROJECT_NOTES; court = (-(x + 0.134), 7.355 - z) of world).
+# Deploy to game/mods/theblock/fence_franklin.txt. The gym is closed all round (the east doorway leads to a 8 m stub of corridor).
+# north wall (0.7 m behind the sideline)
+-14.9 -8.05 12.4 -8.05
+# east wall
+12.4 -8.05 12.4 22.75
+# south wall (behind the second court)
+12.4 22.75 -14.9 22.75
+# west wall
+-14.9 22.75 -14.9 -8.05
+# the folded stand leaning in the north-west corner
+-14.6 -2.4 -12.8 -7.5
+# the gym's corners are rounded (about 1.2 m) - cut off so the camera never sits outside the curve
+11.2 -8.05 12.4 -6.85
+-13.7 -8.05 -14.9 -6.85
+12.4 21.55 11.2 22.75
+-14.9 21.55 -13.7 22.75

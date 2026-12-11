@@ -47,7 +47,10 @@ PPC_FUNC(sub_821EFF40)
     // NBASH_BLOCK_STORYROAM=1 (5 Dec 2026, user: free roam on the story mode itself, not a practice court): the original Homecourt
     // Challenge session runs unchanged and The Block's free-roam layer is switched on inside it
     static const bool storyRoam = [] { const char* v = getenv("NBASH_BLOCK_STORYROAM"); return v && *v == '1'; }();
-    if (storyRoam && mode == 1) { extern std::atomic<bool> g_storySession; g_storySession = true; Log("[roam] story session started: free roam runs between its matches\n"); }
+    // (v310, 11 Dec: CONTINUING a saved story launches from the same place with 0 here, not 1 - the session was never switched on, so
+    //  the game's own playground screen came up and nothing of The Block ran) - both count
+    const bool storyStart = mode == 1 || (mode == 0 && (uint32_t)ctx.lr == 0x821A640C);
+    if (storyRoam && storyStart) { extern std::atomic<bool> g_storySession; g_storySession = true; Log("[roam] story session started (%s): free roam runs between its matches\n", mode == 1 ? "new story" : "continued story"); }
     if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
     // 5 Dec 2026: free roam launched straight through the game's own Practice (CmdGame.LaunchPractice, mode 4, lr 821A8EE0 path)
     // counts as The Block too; the user's slot gets the story baller (NbashFreeRoamLaunch sets it before the call)
@@ -271,6 +274,7 @@ std::atomic<bool> g_storySession{false};
 std::atomic<int> g_roamWorld{0};   // counts free-roam worlds (drivecam.cpp places people once per world)
 static std::atomic<bool> s_roamOn{false}, s_roamPending{false}, s_wantMatch{false}, s_inMatch{false};
 static std::atomic<uint64_t> s_hubCallAt{0};
+static std::atomic<uint64_t> s_recTabAt{0};   // the hub showed its recruit list with your team full (it may be waiting on its Recruit tab)
 static std::string s_roamQueued; static std::mutex s_roamMx;
 bool NbashRoamActive() { return s_roamOn.load(); }
 bool NbashStoryMatchActive() { return g_storySession.load() && s_inMatch.load() && !s_roamOn.load(); }   // a real story match is being played
@@ -370,7 +374,15 @@ PPC_FUNC(sub_821AB8B0)
     // (6 Dec 2026: after a challenge was accepted the hub lists its spare players again and the recruit court came back instead of the
     //  match) - it is the recruit step only while your two team slots are empty
     const bool teamEmpty = [] { uint32_t c = CareerPtr(); return c && !R32(c + 2004) && !R32(c + 2008); }();
-    if (recruitRoam && s_recPhase.load() == 0 && !list.empty() && !teamEmpty) Log("[recruit] your team is full - the hub's recruit list is left alone\n");
+    // (an EMPTY list counts too: continuing a story with nobody left to recruit, the hub still came up on its Recruit tab and sat there)
+    if (recruitRoam && s_recPhase.load() == 0 && !teamEmpty)
+    {
+        if (!list.empty()) Log("[recruit] your team is full - the hub's recruit list is left alone\n");
+        // (v310, 11 Dec: after the boss win the game's own playground screen came up on its Recruit tab and waited for you) - if the
+        //  hub does not list its challenges by itself in the next seconds, it is walked to Challenges for you (see the pad poll)
+        // (also with a challenge accepted: in a continued story the hub came up on Recruit when the boss game was to start, and sat there)
+        if (now - s_hubCallAt.load() > 20000) s_recTabAt = now;
+    }
     if (recruitRoam && s_recPhase.load() == 0 && !list.empty() && teamEmpty)
     {   // the story wants recruits: the court comes up with them on it
         s_recPhase = 1; s_recruitRoam = true; s_roamPending = true; { std::lock_guard lk(s_recMx); s_candidates = list; }
@@ -536,6 +548,7 @@ PPC_FUNC(sub_821AB450)
     s_inChallengeList = true; __imp__sub_821AB450(ctx, base); s_inChallengeList = false;
     if (!g_storySession.load()) return;
     Log("[roam] hub challenge list | menu context %d\n", (int)R32(0x825609C0));
+    s_recTabAt = 0;
     if (s_recPhase.load() == 7) s_recPhase = 8;   // the message is closed: no more presses
     if (s_recPhase.load() == 5) { s_recPhase = 6; s_showTeam = true; Log("[recruit] hub back - showing Team Details\n"); return; }
     // (6 Dec 2026, user: after recruiting the match glitched - it did not start, then it started outside the court) - the hub lists its
@@ -979,6 +992,26 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
             if (t >= nextAt && !NbashScriptBusy() && tries < 8) { tries++; nextAt = t + 1500; NbashScriptPress("J", 200, 300); Log("[recruit] closing the hub message (%d)\n", tries); }
         }
         else nextAt = 0;
+    }
+    {   // the hub is waiting on one of its tabs with your team full (after a boss win, or when a saved story is continued): the hub's
+        // own "list the challenges" command is called for it, and the story goes on as after any other win - the court loads for
+        // free roam, or the challenge you accepted starts.
+        // (v310 tests: first done with button presses - B, left, left, A. The tab row wraps and skips Recruit when nobody is left to
+        //  recruit, so the same presses once opened the Team tab instead. The command itself does not care where the cursor is.)
+        static int walks = 0; static uint64_t lastWalk = 0;
+        uint64_t at = s_recTabAt.load(), t = NbashMs();
+        if (at && t > at + (s_wantMatch.load() ? 1500u : 2200u) && !NbashScriptBusy() && s_recPhase.load() == 0 && !s_roamOn.load() && !s_roamPending.load() && t - g_matchCamAt.load() > 1500)
+        {
+            s_recTabAt = 0;
+            if (t - lastWalk > 60000) walks = 0;
+            if (walks++ < 3)
+            {
+                lastWalk = t; s_recTabAt = t + 2500;      // (asked again if the hub was not ready to answer)
+                Log("[roam] hub waits on a tab (menu context %d) - its challenge list is asked for (%d)\n", (int)R32(0x825609C0), walks);
+                if (!s_wantMatch.load()) BlackOn(20000);
+                FlashCall(ctx, base, "_global.CmdPlayground.GetChallengeList", nullptr);
+            }
+        }
     }
     if (s_showTeam.exchange(false))
     {

@@ -47,10 +47,15 @@ static ImportStats& Stats(const char* name)
 }
 
 extern thread_local const char* t_lastImport;
+std::atomic<uint32_t> g_traceThread{0}; std::atomic<int> g_traceLeft{0};
 void TraceImport(const char* name, PPCContext& ctx)
 {
     t_lastImport = name;
     if (t_thread) t_thread->lastImport = name;
+    {   // research (v310, the story never reached the save file): every system call of the save thread, once it is marked (content.cpp)
+        extern std::atomic<uint32_t> g_traceThread; extern std::atomic<int> g_traceLeft;
+        if (t_thread && g_traceThread.load() == t_thread->id && g_traceLeft.load() > 0 && !strstr(name, "CriticalSection")) { g_traceLeft--; Log("[savetrace] %s(%08X, %08X, %08X, %08X, %08X, %08X) lr %08llX\n", name, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, (unsigned long long)ctx.lr); }
+    }
     auto& s = Stats(name);
     uint64_t n = ++s.calls;
     if (n == 1)
@@ -1032,6 +1037,23 @@ static uint32_t OpenCommon(uint32_t handlePtr, uint32_t objAttr, uint32_t iosb, 
     return STATUS_SUCCESS;
 }
 
+// (v310, 11 Dec 2026: the story was never written to the save file. NtClose did nothing, so the save the game had just read stayed
+//  open; when it then asked to create the save again (XamContentCreateEx, create-always) the old folder could not be removed, the
+//  error went up as a C++ exception and ended the game's save thread - no write, and every later save waited behind it for ever.)
+//  Files under a save folder are closed for real: by content.cpp when the save is closed or about to be replaced.
+int NbashCloseFilesUnder(const std::string& hostDir)
+{
+    auto norm = [](std::string x) { for (char& c : x) { if (c == '\\') c = '/'; c = char(tolower((unsigned char)c)); } while (!x.empty() && x.back() == '/') x.pop_back(); return x; };
+    std::string d = norm(hostDir); if (d.empty()) return 0; int n = 0;
+    std::lock_guard lock(g_fileLock);
+    for (auto& kv : g_files)
+    {
+        OpenFile* of = kv.second; if (!of || !of->f) continue;
+        std::string pth = norm(of->path); if (pth.compare(0, d.size(), d) != 0 || (pth.size() > d.size() && pth[d.size()] != '/')) continue;
+        std::lock_guard fl(of->m); fflush(of->f); fclose(of->f); of->f = nullptr; n++;
+    }
+    return n;
+}
 static OpenFile* FileFor(uint32_t h) { std::lock_guard lock(g_fileLock); auto it = g_files.find(h); return it == g_files.end() ? nullptr : it->second; }
 
 IMPORT(NtCreateFile)
@@ -1054,6 +1076,7 @@ IMPORT(NtCreateFile)
             if (FILE* f = fopen(host.c_str(), "wb")) fclose(f);
         }
     }
+    { std::string nm = ObjectName(ARG(5).u32); if (nm.find("save") != std::string::npos) Log("[file] NtCreateFile %s: access %08X disposition %u options %X\n", nm.c_str(), ARG(4).u32, disposition, options); }
     RETURN(OpenCommon(ARG(3).u32, ARG(5).u32, ARG(6).u32, write));
 }
 IMPORT(NtOpenFile)   { TRACE(); RETURN(OpenCommon(ARG(3).u32, ARG(5).u32, ARG(6).u32, false)); }

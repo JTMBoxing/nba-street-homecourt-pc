@@ -1,0 +1,4 @@
+# solid boxes for free roam in the Franklin gym (court frame): "box x0 x1 z0 z1 height name", measured 11 Dec 2026 from the gym's triangles.
+box -14.90 -12.00 -1.90 3.50 2.5  bleachers on the west wall, beside the main court
+box -14.90 -12.00 8.60 16.90 2.5  bleachers on the west wall, beside the second court
+box -13.00 -12.10 4.10 6.10 1.5  table between the bleachers

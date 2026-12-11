@@ -32,6 +32,9 @@ float NbashCraneCrop();       // blockmode.cpp: the crane's crop of the live pic
 #include <thread>
 #include <string>
 #include <unordered_map>
+std::string NbashVenueName();   // theblock.cpp: the court folder that is loaded
+static float g_venueLook[7] = { 1, 1, 0, 1, 1, 1, 1 }; static bool g_venueLookOn = false; static uint64_t g_venueLookVer = 0;   // look_<court>.txt (see the colour cube upload)
+
 std::string GameRoot();      // main: the folder that holds data\ and mods\
 
 using namespace xe::gpu;
@@ -555,6 +558,28 @@ namespace
         if (ct.srv && g_frame - ct.checkedFrame < ct.interval) return ct.srv;
         uint64_t hsh = 1469598103934665603ull;
         for (uint64_t i = 0; i + 8 <= span; i += (span > (1u << 20) ? (span / 65536) & ~7ull : 8)) { uint64_t v; memcpy(&v, src + i, 8); hsh = (hsh ^ v) * 1099511628211ull; }
+        // (v310, 11 Dec 2026, user: "get rid of the brown, reddish, pinkish and make the gym court brighter") - a court can have its own
+        //  look file, game/mods/theblock/look_<court>.txt: "gamma gain warm" (+ 4 spare numbers). It is applied by the last colour
+        //  pass (GradeColor, VenueLook) on court pictures only - menus stay as they are. (First try: worked into the court's colour
+        //  cube. Tested: no change at all on screen - the court picture is taken from before the cube, the "clean composite".)
+        //  The file is read again when it changes, so the look can be tuned with the game running.
+        float* look = g_venueLook; bool& lookOn = g_venueLookOn; uint64_t& lookVer = g_venueLookVer; static uint64_t lookChk = ~0ull; static std::string lookVenue; static long long lookM = -1;
+        if (g_frame - lookChk > 45)
+        {
+            lookChk = g_frame; std::string ven = ::NbashVenueName();
+            std::string path = "game/mods/theblock/look_" + ven + ".txt"; WIN32_FILE_ATTRIBUTE_DATA fa{}; long long m = (!ven.empty() && GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fa)) ? (long long)(((uint64_t)fa.ftLastWriteTime.dwHighDateTime << 32 | fa.ftLastWriteTime.dwLowDateTime) & 0x7FFFFFFFFFFFFFFFull) : -1;
+            if (ven != lookVenue || m != lookM)
+            {
+                lookVenue = ven; lookM = m; lookOn = false; lookVer++;
+                if (m >= 0) if (FILE* lf = fopen(path.c_str(), "r"))
+                {
+                    char l[200]; float v[7];
+                    while (fgets(l, sizeof l, lf)) if (l[0] != '#' && sscanf(l, "%f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7) { memcpy(look, v, sizeof v); lookOn = true; }
+                    fclose(lf);
+                }
+                Logf("[render] court look for '%s': %s (gamma %.2f gain %.2f warm %.2f balance %.2f %.2f %.2f sat %.2f)\n", ven.c_str(), lookOn ? "on" : "none", look[0], look[1], look[2], look[3], look[4], look[5], look[6]);
+            }
+        }
         ct.checkedFrame = g_frame;
         if (ct.srv && ct.contentHash == hsh) return ct.srv;     // 3D tables are checked every frame
         ct.interval = 1;
@@ -587,7 +612,6 @@ namespace
             ct.width = w; ct.height = h;
             Logf("[render] 3D texture %ux%ux%u format %u at %08X\n", w, h, d, unsigned(f.format), base);
         }
-        g_ctx->UpdateSubresource(ct.tex3d, 0, nullptr, texels.data(), w * bpb, w * h * bpb);
         ct.contentHash = hsh;
         if (bpb == 4 && w == 32 && h == 32 && d == 32)      // identity table: every channel averages 127.5 and has only the 32 grid values
         {
@@ -597,6 +621,7 @@ namespace
             if (ct.courtCube != !ident) Logf("[render] colour cube at %08X: %s\n", base, ident ? "identity (menu)" : "court colours");
             ct.courtCube = !ident; if (ct.courtCube) g_courtLutFrame = g_frame;
         }
+        g_ctx->UpdateSubresource(ct.tex3d, 0, nullptr, texels.data(), w * bpb, w * h * bpb);
         return ct.srv;
     }
 
@@ -1665,12 +1690,12 @@ void Draw(const DrawCall& d)
         {
             geoReadAt = g_frame; char buf[512] = {}; if (FILE* rf = fopen("nbash_rtest", "rb")) { fread(buf, 1, sizeof buf - 1, rf); fclose(rf); }
             const char* q = strstr(buf, "dumpgeo");
-            if (q && geoDone && geoPs.empty()) { q += 7; char* e; for (int k = 0; k < 16; k++) { uint64_t v = strtoull(q, &e, 16); if (e == q) break; geoPs.push_back(v); q = e; }
+            if (q && geoDone && geoPs.empty()) { q += 7; if (strstr(q, "all")) geoPs.push_back(0);   /* (v310: "dumpgeo all" = every pixel shader) */ char* e; for (int k = 0; k < 16; k++) { uint64_t v = strtoull(q, &e, 16); if (e == q) break; geoPs.push_back(v); q = e; }
                                                  geoFrame = g_frame + 1; geoDone = false; }
             if (!q) { geoPs.clear(); geoDone = true; }
         }
         if (!geoDone && g_frame == geoFrame + 1 && geoF) { fclose(geoF); geoF = nullptr; geoDone = true; Logf("[rtest] wrote capture/geo.txt\n"); }
-        if (!geoDone && g_frame == geoFrame && std::find(geoPs.begin(), geoPs.end(), d.psHash) != geoPs.end() && !vs->shader->vertex_bindings().empty()
+        if (!geoDone && g_frame == geoFrame && !geoPs.empty() && (geoPs[0] == 0 || std::find(geoPs.begin(), geoPs.end(), d.psHash) != geoPs.end()) && !vs->shader->vertex_bindings().empty()
             && (prim == 4 || prim == 6) && source == 0)
         {
             if (!geoF) geoF = fopen("capture/geo.txt", "w");
@@ -2269,7 +2294,21 @@ float3 CourtLook(float3 c)
     float l = dot(c, float3(0.2126, 0.7152, 0.0722)); float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
     return saturate(l + (c - l) * (1.16 + 0.25 * (1 - sat) * (1 - sat)));
 }
-float3 GradeColor(float3 c)
+// A COURT'S OWN LOOK (g3.y = gamma, 0 = none; g3.z = warm 0..1; g3.w = gain) - look_<court>.txt, e.g. the Franklin gym: brighter, and
+// its brown / reddish / pinkish cast out (red-led colours lose colour, the balance moves a little to the cool side)
+float3 VenueLook(float3 c)
+{
+    if (g3.y < 0.01) return c;
+    c = saturate(c) * lerp(float3(1, 1, 1), float3(0.90, 1.0, 1.14), g3.z);
+    float L = dot(c, float3(0.299, 0.587, 0.114)), mx = max(c.r, max(c.g, c.b));
+    float wm = saturate((c.r - c.b) / (mx + 0.02) * 2.0);
+    c = L + (c - L) * (1 - g3.z * wm * wm * (3 - 2 * wm));
+    c = saturate(pow(saturate(c), g3.y) * g3.w);
+    return lerp(c, c * c * (3 - 2 * c), 0.35);      // (the lift alone left the picture hazy: blacks stay black)
+}
+float3 GradeColor0(float3 c);
+float3 GradeColor(float3 c) { return VenueLook(GradeColor0(c)); }
+float3 GradeColor0(float3 c)
 {
     if (g2.z > 1.5) return CourtLook(c);
     if (g2.z > 0.01) c = CourtFresh(c);
@@ -2436,10 +2475,12 @@ float4 ps_main(V i) : SV_Target
         bool court = freshK > 0 && pr != 0 && g_courtLutFrame != ~0ull && g_frame - g_courtLutFrame <= 2;
         static int lastCourt = -1;
         bool cleanComp = court && g_cleanCompFrame != ~0ull && g_frame - g_cleanCompFrame <= 2;
-        if (int(court) + 2 * int(cleanComp) + 4 * int(blockOn) != lastCourt)
+        const int lookKey = (court && g_venueLookOn) ? int(g_venueLookVer % 100000) * 8 + 8 : 0;
+        if (int(court) + 2 * int(cleanComp) + 4 * int(blockOn) + lookKey != lastCourt)
         {
-            lastCourt = int(court) + 2 * int(cleanComp) + 4 * int(blockOn); lastPr = pr; float cb[16]; memcpy(cb, presets[pr], sizeof cb); cb[10] = cleanComp ? 2.0f : court ? freshK : 0; cb[11] = cleanComp ? 0 : court ? unvig : 0;
+            lastCourt = int(court) + 2 * int(cleanComp) + 4 * int(blockOn) + lookKey; lastPr = pr; float cb[16]; memcpy(cb, presets[pr], sizeof cb); cb[10] = cleanComp ? 2.0f : court ? freshK : 0; cb[11] = cleanComp ? 0 : court ? unvig : 0;
             cb[12] = blockOn ? blockLook : 0;
+            cb[13] = lookKey ? g_venueLook[0] : 0; cb[14] = lookKey ? g_venueLook[2] : 0; cb[15] = lookKey ? g_venueLook[1] : 1;
             if (blockOn && cb[0] < 0.5f) memcpy(cb, presets[1], 12 * sizeof(float));   // the park look builds on the natural grade
             g_ctx->UpdateSubresource(gradeCb, 0, nullptr, cb, 0, 0); Logf("[render] court colours %s\n", court ? "ON (fresh look)" : "off (menu)");
         }
