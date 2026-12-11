@@ -849,38 +849,71 @@ PPC_FUNC(sub_820F6F48)
     __imp__sub_820F6F48(ctx, base);
 }
 
-// 6 Dec 2026 (user: it still switches me to whoever has the ball) - the game's human control is a controller port on the player's
-// character object (+0x119B0, field +684 = 0x2AC; -1 = AI). sub_821236A0 gives class 32 (cAssignUser) to whichever player has a port,
-// and a pass / steal / switch moves the port to another team mate. In a story match the port is pinned to your created baller:
-// any team mate holding it gives it back. nbash_oneplayer_off / NBASH_ONEPLAYER=0 turn it off.
+// 6 Dec 2026 (user: it still switches me to whoever has the ball) - the game's control switch is sub_82272348(controller, character):
+// the controller object (+0 its port, +4 the character it drives) moves to the new player's character object (player +0x119B0): the
+// old one gets +680 = 0, +684 = -1, the new one +680 = 1, +684 = port, +5796 = port. A pass, a steal or a defensive switch calls it.
+// In a story match every switch goes to your created baller instead, so you play ONE player all game (2K MyPLAYER style).
+// nbash_oneplayer_off / NBASH_ONEPLAYER=0 turn it off.
 bool NbashStoryMatchActive();
-static void PinControlToMine()
+static std::atomic<uint32_t> g_ctrlObj{0};
+static bool OnePlayerOn()
 {
     static const bool onePlayerEnv = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
     static uint64_t chk = 0; static bool off = false;
     if (NbashMs() - chk > 1000) { chk = NbashMs(); off = GetFileAttributesA("nbash_oneplayer_off") != INVALID_FILE_ATTRIBUTES; }
-    if (!onePlayerEnv || off || !NbashStoryMatchActive() || NbashRoamActive()) return;
-    uint32_t mine = g_myBaller.load(); if (!Guest(mine)) return;
-    uint32_t myCh = R32(mine + kBrain); if (!Guest(myCh)) return; uint32_t myTeam = R32(mine + kTeam);
-    for (auto& a : g_players)
+    return onePlayerEnv && !off && NbashStoryMatchActive() && !NbashRoamActive();
+}
+extern "C" PPC_FUNC(__imp__sub_82272348);
+PPC_FUNC(sub_82272348)
+{
+    uint32_t ctl = ctx.r3.u32, want = ctx.r4.u32;
+    if (Guest(ctl)) g_ctrlObj = ctl;
+    uint32_t mine = g_myBaller.load(), myCh = Guest(mine) ? R32(mine + kBrain) : 0;
+    if (OnePlayerOn() && Guest(want) && Guest(myCh) && want != myCh)
     {
-        uint32_t pl = a.load(); if (!Guest(pl) || pl == mine || R32(pl + kTeam) != myTeam) continue;
-        uint32_t ch = R32(pl + kBrain); if (!Guest(ch)) continue;
-        int32_t port = int32_t(R32(ch + 684)); if (port == -1) continue;
-        if (int32_t(R32(myCh + 684)) == -1) W32(myCh + 684, uint32_t(port));
-        W32(ch + 684, 0xFFFFFFFFu);
-        static int n = 0; if (n++ < 40) Log("[match] controller %d was moved to team mate %08X - back on your baller %08X\n", port, pl, mine);
+        static int n = 0; if (n++ < 40) Log("[match] control switch to character %08X (lr %08X) -> your baller's %08X\n", want, (uint32_t)ctx.lr, myCh);
+        ctx.r4.u64 = myCh;
     }
+    __imp__sub_82272348(ctx, base);
+}
+// (and when control is already on a team mate - the match began that way - the switch is made once, the game's own way)
+static void PinControlToMine(PPCContext& ctx, uint8_t* base)
+{
+    if (!OnePlayerOn()) return;
+    uint32_t mine = g_myBaller.load(); if (!Guest(mine)) return;
+    uint32_t myCh = R32(mine + kBrain), ctl = g_ctrlObj.load(); if (!Guest(myCh)) return;
+    if (!Guest(ctl))
+    {   // (v289: in story matches the switch function is not what moves control - tested, it is never called) - the port number itself
+        // (character +684, -1 = AI) is taken from any team mate holding it and put on your baller (v285 did this and the match ran:
+        // the inbounder passed in by himself)
+        uint32_t myTeam = R32(mine + kTeam);
+        for (auto& a : g_players)
+        {
+            uint32_t pl = a.load(); if (!Guest(pl) || pl == mine || R32(pl + kTeam) != myTeam) continue;
+            uint32_t ch = R32(pl + kBrain); if (!Guest(ch)) continue;
+            int32_t port = int32_t(R32(ch + 684)); if (port == -1) continue;
+            W32(myCh + 680, 1); W32(myCh + 684, uint32_t(port)); W32(myCh + 5796, uint32_t(port));
+            W32(ch + 680, 0); W32(ch + 684, 0xFFFFFFFFu);
+            static int n = 0; if (n++ < 40) Log("[match] controller %d was on team mate %08X - back on your baller %08X\n", port, pl, mine);
+        }
+        return;
+    }
+    uint32_t cur = R32(ctl + 4); if (!Guest(cur) || cur == myCh) return;
+    bool mate = false; uint32_t myTeam = R32(mine + kTeam);
+    for (auto& a : g_players) { uint32_t pl = a.load(); if (Guest(pl) && R32(pl + kBrain) == cur && R32(pl + kTeam) == myTeam) mate = true; }
+    if (!mate) return;
+    static int n = 0; if (n++ < 20) Log("[match] controller %08X was on team mate character %08X - moved to your baller's %08X\n", ctl, cur, myCh);
+    PPCContext saved = ctx; ctx.r3.u64 = ctl; ctx.r4.u64 = myCh; __imp__sub_82272348(ctx, base); ctx = saved;
 }
 extern "C" PPC_FUNC(__imp__sub_821236A0);
-PPC_FUNC(sub_821236A0) { PinControlToMine(); __imp__sub_821236A0(ctx, base); }
+PPC_FUNC(sub_821236A0) { PinControlToMine(ctx, base); __imp__sub_821236A0(ctx, base); }
 
 // ---------------------------------------------------------------- camera
 extern "C" PPC_FUNC(__imp__sub_82164D20);
 PPC_FUNC(sub_82164D20)
 {
     uint32_t out = ctx.r7.u32, camSelf = ctx.r3.u32, camIface = ctx.r4.u32;
-    PinControlToMine();
+    PinControlToMine(ctx, base);
     __imp__sub_82164D20(ctx, base);
     if (!CamMode() || !Guest(out)) return;
     uint32_t u = g_user.load();
@@ -1242,13 +1275,23 @@ PPC_FUNC(sub_82164D20)
         if (end) { g_tpArm = 0; g_tpHave = false; phase = 0; LX.clear(); LZ.clear(); LC.clear(); }
     }
 
+    bool storyFrame = false; float storyMeX = 0, storyMeZ = 0; const bool storyInb = realInb;
     {   // 6 Dec 2026 (user: don't track the ball, track my created player - 2K MyPLAYER style): in a story match the camera's
         // subject is always your created baller, never the ball carrier, a pass receiver, a loose ball or the inbounder. Which end it
         // looks toward still comes from the play (offense / defense). The inbound / made-basket wide views are not used.
         bool NbashStoryMatchActive();
         uint32_t mb = g_myBaller.load(); float mx2, my2, mz2;
+        (void)0;
         if (NbashStoryMatchActive() && !NbashRoamActive() && Guest(mb) && CourtPos(ctx, base, mb, mx2, my2, mz2))
-        { ux = mx2; uz = mz2; follow = mb; loose = false; inbView = false; ballUp = 0; lookUp = 0; target = playTarget; }
+        {
+            follow = mb; loose = false; inbView = false; ballUp = 0; lookUp = 0; target = playTarget;
+            // (user 6 Dec: zoom out to catch everybody on the court, zoom in once they close in on the basket - tracking and panning,
+            //  smooth) - the camera's point is between you and the middle of all six players, so it pans with the play and you stay in it
+            float gx = 0, gz = 0; int gn = 0;
+            for (auto& a : g_players) { uint32_t pl = a.load(); float px, py, pz; if (Guest(pl) && CourtPos(ctx, base, pl, px, py, pz) && std::fabs(px) < 16 && std::fabs(pz) < 12) { gx += px; gz += pz; gn++; } }
+            if (gn) { gx /= gn; gz /= gn; ux = mx2 * 0.6f + gx * 0.4f; uz = mz2 * 0.6f + gz * 0.4f; } else { ux = mx2; uz = mz2; }
+            storyFrame = true; storyMeX = mx2; storyMeZ = mz2;
+        }
     }
     float dt = (g_lastCam && now - g_lastCam < 200) ? float(now - g_lastCam) / 1000.0f : 0.016f; g_lastCam = now;
     static float sx = 0, sz = 0, side = 1.0f;
@@ -1269,7 +1312,21 @@ PPC_FUNC(sub_82164D20)
     {
         static const float ZMAX = Env("NBASH_DC_ZOOMMAX", 14.5f), ZLOOSE = Env("NBASH_DC_ZOOMLOOSE", 17.0f);
         float need = BACK; uint32_t ft = Guest(follow) ? R32(follow + kTeam) : 0;
-        if (!inbView)
+        if (storyFrame)
+        {   // story match: everybody on the court, both teams, has to fit (17 m at most); bunched up at a basket it comes back in to 9 m.
+            // Slower in and out than the plain drive cam, so the zoom is a smooth glide
+            for (auto& a : g_players)
+            {
+                uint32_t pl = a.load(); float px, py, pz;
+                if (!Guest(pl) || !CourtPos(ctx, base, pl, px, py, pz) || std::fabs(px) > 16 || std::fabs(pz) > 12) continue;
+                float rx = px - sx, rz = pz - sz, along = rx * dx + rz * dz, lat = std::fabs(-rx * dz + rz * dx);
+                float n = (lat + 1.2f) / 0.62f - along; if (-along + 4.0f > n) n = -along + 4.0f;
+                if (n > need) need = n;
+            }
+            if (need > 17.0f) need = 17.0f;
+            back += (need - back) * (1.0f - std::exp(-(need > back ? 1.1f : 0.6f) * dt));
+        }
+        else if (!inbView)
             for (auto& a : g_players)
             {
                 uint32_t pl = a.load(); float px, py, pz;
@@ -1281,8 +1338,9 @@ PPC_FUNC(sub_82164D20)
                 float n = lat / 0.72f - along; if (-along + 3.0f > n) n = -along + 3.0f;
                 if (n > need) need = n;
             }
+        if (!storyFrame) {
         float mx = loose ? ZLOOSE : ZMAX; if (need > mx) need = mx;
-        back += (need - back) * (1.0f - std::exp(-(need > back ? 2.2f : 1.0f) * dt));
+        back += (need - back) * (1.0f - std::exp(-(need > back ? 2.2f : 1.0f) * dt)); }
     }
     float nex = sx - dx * back, nez = sz * 0.6f - dz * back, ney = HT + 0.35f * (back - BACK);
     // never look through a backboard: behind a baseline the camera moves to the side of the hoop, a little higher, and not far out
@@ -1297,6 +1355,55 @@ PPC_FUNC(sub_82164D20)
     }
     if (nez > 9.0f) nez = 9.0f; if (nez < -9.0f) nez = -9.0f;
     float lx = sx + dx * AHEAD, ly = LOOKH + lookUp + ballUp, lz = sz * 0.85f + dz * AHEAD;
+    if (storyFrame)
+    {   // (user 6 Dec: the tree is in the way when inbounding) - the camera never goes behind a baseline in a story match (the trees
+        //  are out there).
+        // (v290, test of v289: the side-on swing looked across an empty court and lost the players) - one plain 2K-style camera instead:
+        //  behind the play on the line the play runs along, 9 m back and 4.2 m up when everybody is close, out to 17 m / 6.4 m when
+        //  they spread. It stays inside the fence.
+        {
+            // (v296, tests of v292-v295: pushed in by the fence the camera ended close over your head, looking straight down) - the
+            //  camera always keeps its full distance: where the spot behind the play is outside the fence it swings round the play,
+            //  just as far as it takes to be inside, and glides there. Near a baseline that makes it the side / corner view.
+            const float h = 4.2f + 0.28f * (back - BACK), tz0 = sz * 0.6f;
+            auto insideF = [&](float x, float z) { return x > -12.2f && x < 11.0f && z > -10.5f && z < 11.4f; };   // (fence: west x -12.9, east 11.7, street side z 12.3)
+            const float a0 = std::atan2(-dz, -dx);
+            static float swingS = 0; static int swingSign = 1;
+            float want = 0; bool got = false;
+            for (int st = 0; st <= 36 && !got; st++)
+            {
+                float d = st * 0.0873f;                                              // 5 degree steps
+                bool okP = insideF(sx + std::cos(a0 + d) * back, tz0 + std::sin(a0 + d) * back), okN = insideF(sx + std::cos(a0 - d) * back, tz0 + std::sin(a0 - d) * back);
+                if (!okP && !okN) continue;
+                // (the side it is already swinging to is kept unless only the other one works)
+                if (okP && okN) want = swingSign * d; else { want = okP ? d : -d; if (d > 0.01f) swingSign = okP ? 1 : -1; }
+                got = true;
+            }
+            swingS += (want - swingS) * (1.0f - std::exp(-2.2f * dt));
+            float ang = a0 + swingS, ox2 = std::cos(ang), oz2 = std::sin(ang);
+            nex = std::clamp(sx + ox2 * back, -12.3f, 11.1f); nez = std::clamp(tz0 + oz2 * back, -10.6f, 11.5f); ney = h;
+            lx = sx - ox2 * 3.0f; lz = tz0 - oz2 * 3.0f; ly = 0.9f;
+            // (v292, test of v291: run into a corner away from the others and you were off the screen, only the red arrow left) - your
+            //  created player is ALWAYS in the picture: the look point slides toward you just as far as it takes to have you inside the
+            //  middle 70% of the screen (eased, so it pans instead of snapping)
+            auto inside = [&](float w) {
+                float ax = lx + (storyMeX - lx) * w, ay = ly, az = lz + (storyMeZ - lz) * w;
+                float fx = ax - nex, fy = ay - ney, fz = az - nez, fl = std::sqrt(fx * fx + fy * fy + fz * fz); if (fl < 0.01f) return true;
+                fx /= fl; fy /= fl; fz /= fl;
+                float rxx = -fz, rzz = fx, rl = std::hypot(rxx, rzz); if (rl < 1e-4f) return true; rxx /= rl; rzz /= rl;   // right
+                // up = right x forward
+                float upx = rzz * fy, upy = rxx * fz - rzz * fx, upz = -rxx * fy;
+                if (upy < 0) { upx = -upx; upy = -upy; upz = -upz; }
+                float mx = storyMeX - nex, my = 0.9f - ney, mz = storyMeZ - nez;
+                float df = mx * fx + my * fy + mz * fz; if (df < 0.5f) return false;
+                float dr = mx * rxx + mz * rzz, du = mx * upx + my * upy + mz * upz;
+                return std::fabs(du / df) < std::tan(0.27f) * 0.70f && std::fabs(dr / df) < std::tan(0.27f) * 1.78f * 0.70f; };
+            float wNeed = 0; while (wNeed < 1.0f && !inside(wNeed)) wNeed += 0.05f;
+            static float wS = 0; wS += (wNeed - wS) * (1.0f - std::exp(-(wNeed > wS ? 9.0f : 1.5f) * dt));   // (v297: 5 was slow enough to lose you for a moment on a sprint across the court)
+            lx += (storyMeX - lx) * wS; lz += (storyMeZ - lz) * wS;
+        }
+        (void)storyMeX; (void)storyMeZ;
+    }
     if (inbView)
     {
         // centred behind the baseline, well back and high, looking up the court: the inbounder and everybody he can pass to
@@ -1491,8 +1598,8 @@ PPC_FUNC(sub_82164D20)
         if (NbashBlockRecruitCam(rex, rez, rlx, rlz))
         {   // 6 Dec 2026, recruit card: the baller you are talking to framed like you are in the locker - whole body, on the left of the
             // picture (his stats card is on the right); theblock.cpp picks a spot with nobody in the way
-            nex = rex; nez = rez; ney = g_roamGroundY + 1.35f;
-            lx = rlx; lz = rlz; ly = g_roamGroundY + 1.0f;
+            nex = rex; nez = rez; ney = g_roamGroundY + 1.45f;
+            lx = rlx; lz = rlz; ly = g_roamGroundY + 1.12f;   // (v292: heads were cut off at the top)
         }
         else if (sv)
         {
@@ -2005,11 +2112,8 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             if (!off && Guest(ch) && Convert(ctx, base, court, true, cx, cy, cz))
             {
                 if (!hHave || std::hypot(cx - hx, cz - hz) > 3.0f) { hx = cx; hz = cz; hHave = true; float h0; roamY = NbashBlockGroundHeight(cx, cz, h0) ? h0 : 0.0f; }
-                {   // test hook: a file "nbash_teleport" with "x z" (court frame) puts you there
-                    static uint64_t tpAt = 0;
-                    if (NbashMs() - tpAt > 500) { tpAt = NbashMs(); if (FILE* f = fopen("nbash_teleport", "r"))
-                    {
-                        float tx = 0, tz = 0; bool ok = fscanf(f, "%f %f", &tx, &tz) == 2; fclose(f); DeleteFileA("nbash_teleport");
+                auto TeleportTo = [&](float tx, float tz, bool ok)
+                {
                         float wx2 = tx, wy2 = 0, wz2 = tz;
                         if (ok && Convert(ctx, base, court, false, wx2, wy2, wz2))
                         {
@@ -2020,7 +2124,15 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                             for (uint32_t k : { 0x10FE0u, 0x110D0u, 0x111A0u, 0x11A50u, 0x11AC0u }) put2(me + k);
                             Log("[roam] teleported to %.2f %.2f\n", tx, tz); px = wx2; pz = wz2; cx = tx; cz = tz; hx = tx; hz = tz; { float h0; roamY = NbashBlockGroundHeight(tx, tz, h0) ? h0 : 0.0f; }
                         }
+                };
+                {   // test hook: a file "nbash_teleport" with "x z" (court frame) puts you there
+                    static uint64_t tpAt = 0;
+                    if (NbashMs() - tpAt > 500) { tpAt = NbashMs(); if (FILE* f = fopen("nbash_teleport", "r"))
+                    {
+                        float tx = 0, tz = 0; bool ok = fscanf(f, "%f %f", &tx, &tz) == 2; fclose(f); DeleteFileA("nbash_teleport");
+                        TeleportTo(tx, tz, ok);
                     } }
+                    {   bool NbashBlockTakeStepAside(float&, float&); float sx2, sz2; if (NbashBlockTakeStepAside(sx2, sz2)) TeleportTo(sx2, sz2, true); }
                 }
                 float h = roamY; bool known = NbashBlockGroundHeight(cx, cz, h);
                 bool blocked = known && h - roamY > 0.45f;
@@ -2141,7 +2253,15 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 {   // (6 Dec 2026, user: the recruit card must show his FRONT - turning him did not stick, the game decides how he stands)
                     // where his body really faces: character +0xE0, radians, facing = (sin, -cos) (tested: 0 faced south, pi north)
                     void NbashBlockPersonFacing(uint32_t id, float fx, float fz);
-                    float yaw = RF(ch + 0xE0); if (ok && yaw == yaw && std::fabs(yaw) < 20.0f) NbashBlockPersonFacing(id, std::sin(yaw), std::cos(yaw));   // (v283: (sin, -cos) put the camera behind Conrad and beside Alonzo - z was mirrored)
+                    float yaw = RF(ch + 0xE0); if (ok && yaw == yaw && std::fabs(yaw) < 20.0f) NbashBlockPersonFacing(id, std::cos(yaw), -std::sin(yaw));   // (v291, tested by writing it: yaw 0 faces +x, pi/2 faces -z)
+                    {   // the baller whose recruit card is open turns to face the card's camera (eased, about half a second)
+                        uint32_t NbashBlockRecruitFaceCam(float&, float&); float cdx, cdz;
+                        if (ok && NbashBlockRecruitFaceCam(cdx, cdz) == id && yaw == yaw && std::fabs(yaw) < 20.0f)
+                        {
+                            float want = std::atan2(-cdz, cdx), d = std::remainder(want - yaw, 6.2831853f);
+                            float ny = yaw + d * 0.12f; uint32_t u; memcpy(&u, &ny, 4); W32(ch + 0xE0, u);
+                        }
+                    }
                 }
             }
         }

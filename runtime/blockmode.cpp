@@ -431,6 +431,7 @@ PPC_FUNC(sub_821E2528)
     if (g_storySession.load() && s_recPhase.load() == 1) { Log("[recruit] the recruit list's own recruit held off (id %u)\n", ctx.r4.u32); ctx.r3.u64 = 0; return; }
     __imp__sub_821E2528(ctx, base);
 }
+static void FixCrewConflicts(uint8_t* base);
 static void SwapPicksIn(PPCContext& ctx, uint8_t* base)
 {
     uint32_t g = R32(0x82721850), g2 = R32(0x82721844); if (!g || !g2) return;
@@ -667,6 +668,7 @@ static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
             __imp__sub_821E2528(cc, base);
             Log("[recruit] %u signed into team slot %d (slot now %08X)\n", id, slot, R32(c + 2004 + 4 * slot));
         }
+        FixCrewConflicts(base);
     }
 }
 // 6 Dec 2026 (user: his head must aim where he walks/runs): the head and spine turn of every character comes from the game's attitude
@@ -750,8 +752,36 @@ static void CrowdKeeper(uint8_t* base)
     }
     static int lastSeen = -1; if (seen != lastSeen || moved) { lastSeen = seen; Log("[crowdkeep] %d crowd people, %d moved off the courts:%s\n", seen, moved, s_ckList.c_str()); }
 }
+// 11 Dec 2026 (user: the game play in a match is not working) - found in the game: a baller you recruited who was not on the game's own
+// recruit list stayed in the challenge crews the game had already made up (every entry of the playground list, career +24, is a crew:
+// three player pointers at +0 / +4 / +8, the lead's key at +20, next entry at +44; "... and two local ballers" are filled in when the
+// career starts). At the match he was loaded once, for the OTHER team, and yours played 2 against 3. Any crew entry that holds one of
+// your team mates (career +2004 / +2008) gets another baller from the other crews in his place.
+static void FixCrewConflicts(uint8_t* base)
+{
+    if (!g_storySession.load()) return;
+    auto ok = [](uint32_t p) { return p >= 0x40000000u && p < 0xC0000000u && !(p & 3); };
+    uint32_t g = R32(0x82721850); if (!ok(g)) return; uint32_t a = R32(g + 28); if (!ok(a)) return; uint32_t c = R32(a + 28); if (!ok(c)) return;
+    uint32_t me = R32(c + 2000), m0 = R32(c + 2004), m1 = R32(c + 2008); if (!m0 && !m1) return;
+    std::vector<uint32_t> nodes; for (uint32_t n = R32(c + 24); ok(n) && nodes.size() < 40; n = R32(n + 44)) nodes.push_back(n);
+    std::vector<uint32_t> pool;
+    for (int pass = 0; pass < 2; pass++)       // the crews' fill-ins first (slots 1 and 2), then the leads
+        for (uint32_t n : nodes) for (int k = pass ? 0 : 1; k < (pass ? 1 : 3); k++)
+        { uint32_t ch = R32(n + 4 * k); if (ok(ch) && ch != me && ch != m0 && ch != m1 && std::find(pool.begin(), pool.end(), ch) == pool.end()) pool.push_back(ch); }
+    for (uint32_t n : nodes) for (int k = 0; k < 3; k++)
+    {
+        uint32_t ch = R32(n + 4 * k); if (!ch || (ch != m0 && ch != m1)) continue;
+        uint32_t sub = 0;
+        for (uint32_t p : pool) if (p != R32(n) && p != R32(n + 4) && p != R32(n + 8)) { sub = p; break; }
+        static int lg = 0;
+        if (!sub) { if (lg++ < 10) Log("[crew] your team mate %u is in the crew of key %u and there is nobody to take his place\n", R32(ch + 0x68), R32(n + 20)); continue; }
+        W32(n + 4 * k, sub);
+        Log("[crew] your team mate %u was in the crew of key %u (place %d) - %u plays there instead\n", R32(ch + 0x68), R32(n + 20), k, R32(sub + 0x68));
+    }
+}
 void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
+    { static uint64_t at = 0; if (NbashMs() - at > 400 && !s_recruitRoam.load() && s_recPhase.load() == 0) { at = NbashMs(); FixCrewConflicts(base); } }   // (not on the recruit court: its two team mates are only on loan)
     RoamHeadForward(base, s_roamOn.load());
     if (s_roamOn.load()) CrowdKeeper(base);
     if (s_signPlaceholders.exchange(false))
@@ -777,6 +807,51 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
             for (auto& x : calls) { unsigned ad = 0, vv = 0;
                 if (sscanf(x.c_str(), "w32 %x %x", &ad, &vv) == 2) { Log("[roam] w32 %08X = %X (was %X)\n", ad, vv, R32(ad)); W32(ad, vv); continue; }
                 if (sscanf(x.c_str(), "r32 %x", &ad) == 1) { Log("[roam] r32 %08X = %X\n", ad, R32(ad)); continue; }
+                if (x == "avail")
+                {   // research (11 Dec 2026): the playground list's record of every baller (what marks a candidate / a signed team mate)
+                    uint32_t g = R32(0x82721850), g2 = R32(0x82721844);
+                    if (g && g2)
+                    {
+                        uint32_t c = R32(R32(g + 28) + 28), db = R32(g2 + 228); int keyBase = -1; std::string nodesS;
+                        for (uint32_t node = R32(c + 24), n = 0; node && n < 40; node = R32(node + 44), n++)
+                        { uint32_t o = R32(node); char t[64]; snprintf(t, sizeof t, " [%u key %u]", o ? R32(o + 0x68) : 0, R32(node + 20)); nodesS += t; if (o && keyBase < 0) keyBase = (int)R32(node + 20) - ((int)R32(o + 0x68) - 1000); }
+                        Log("[avail] career %08X slots %08X %08X | list:%s | key base %d\n", c, R32(c + 2004), R32(c + 2008), nodesS.c_str(), keyBase);
+                        if (keyBase >= 0) for (uint32_t id = 1000; id <= 1017; id++)
+                        {
+                            PPCContext cc = ctx; cc.r3.u64 = db; cc.r4.u64 = uint32_t(keyBase + (int)id - 1000); cc.r1.u64 = (ctx.r1.u32 - 1024) & ~15u; __imp__sub_821E6B90(cc, base);
+                            uint32_t r = cc.r3.u32; if (!r) { Log("[avail] %u: no record\n", id); continue; }
+                            Log("[avail] %u: %08X | %X %X %X %X %X %X %X %X %X %X %X %X\n", id, r, R32(r), R32(r + 4), R32(r + 8), R32(r + 12), R32(r + 16), R32(r + 20), R32(r + 24), R32(r + 28), R32(r + 32), R32(r + 36), R32(r + 40), R32(r + 44));
+                        }
+                    }
+                    continue;
+                }
+                {   // research (11 Dec 2026): "find3 a b c win" (hex) - every place in the game's memory where the three values sit within
+                    // win bytes of each other (where a challenge keeps its crew)
+                    unsigned fa = 0, fb = 0, fc = 0, fw = 0;
+                    if (sscanf(x.c_str(), "find3 %x %x %x %x", &fa, &fb, &fc, &fw) == 4)
+                    {
+                        int hits = 0; uint64_t pages = 0;
+                        for (uint64_t ad2 = 0x40000000ull; ad2 < 0xC0000000ull && hits < 60; )
+                        {
+                            MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + ad2, &mi, sizeof mi)) break;
+                            uint64_t end = (uint64_t)((uint8_t*)mi.BaseAddress - base) + mi.RegionSize; if (end > 0xC0000000ull) end = 0xC0000000ull;
+                            if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD))
+                            {
+                                pages += (end - ad2) >> 12;
+                                for (uint64_t q = ad2; q + 4 <= end && hits < 60; q += 4)
+                                {
+                                    if (R32((uint32_t)q) != fa) continue;
+                                    int ob = 0x7fffffff, oc = 0x7fffffff;
+                                    for (int o = -(int)fw; o <= (int)fw; o += 4) { uint64_t r = q + o; if (r < ad2 || r + 4 > end) continue; uint32_t v2 = R32((uint32_t)r); if (v2 == fb && ob == 0x7fffffff) ob = o; if (v2 == fc && oc == 0x7fffffff) oc = o; }
+                                    if (ob != 0x7fffffff && oc != 0x7fffffff) { hits++; Log("[find3] %08X: b at %+d, c at %+d\n", (uint32_t)q, ob, oc); }
+                                }
+                            }
+                            ad2 = end;
+                        }
+                        Log("[find3] %X %X %X within %u: %d places (%llu pages read)\n", fa, fb, fc, fw, hits, (unsigned long long)pages);
+                        continue;
+                    }
+                }
                 {   // research (6 Dec 2026, stores): "gear <type> <item>" = the game's own PreviewGear (sub_821DB798) on the gear manager,
                     // for the career's player (career +2000) - does the outfit change live in free roam?
                     int gt = 0, gi = 0;

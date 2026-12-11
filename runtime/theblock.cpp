@@ -48,6 +48,12 @@ void NbashScriptPress(const char* keys, int ms, int gap);   // input.cpp
 namespace
 {
     std::mutex g_mx;
+    // (v292, 11 Dec 2026, test: a recruited baller who is not on the game's own recruit list was put on the OTHER team by the game as
+    //  one of a challenge's "two local ballers", and your team played 2 against 3) - only the ballers on the game's own recruit list
+    //  for this playground can be recruited; everybody else's card is for looking at
+    //  (v295: the crews are put right instead - blockmode.cpp FixCrewConflicts - so everybody can be recruited again; a file
+    //   nbash_recruit_listonly brings this lock back)
+    bool CanRecruit(uint32_t id) { if (GetFileAttributesA("nbash_recruit_listonly") == INVALID_FILE_ATTRIBUTES) return true; auto c = NbashRecruitCandidates(); return c.empty() || std::find(c.begin(), c.end(), id) != c.end(); }
     std::atomic<int> g_ver{1};
     void Bump() { g_ver++; }
     // the story's road (Select Playground list positions): Hometown Park -> GOAT (East) -> Franklin (Midwest) -> Dirt Bowl (South) ->
@@ -838,6 +844,7 @@ namespace
                 Crew& c = g_crews[g_station];
                 if (c.kind == "joined") { Toast(c.names + " is already on your team"); return; }
                 uint32_t id = c.ids.empty() ? 0 : c.ids[0]; std::string nm = c.names;
+                if (!CanRecruit(id)) return;      // (v292) he runs with another crew: his card is for looking only
                 c.kind = "joined"; Close();
                 int n = 0; for (auto& o : g_crews) if (o.kind == "joined") n++;
                 Toast(nm + " joined your team  (" + std::to_string(n) + " of 2)");
@@ -1095,7 +1102,8 @@ namespace
                     auto it = g_ratings.find(id); int t = 0;
                     for (int a = 0; a < 8; a++) { int r = it != g_ratings.end() ? it->second.r[a] : 0; t += r; v.cardLabels.push_back(kAttr[a]); v.cardVals.push_back(r); }
                     v.cardName = c.names; v.cardOvr = (t + 4) / 8;
-                    snprintf(b, sizeof b, "%s  -  %d of 2 picked", c.kind == "joined" ? "On your team" : "Playground baller", std::min(joined, 2)); v.cardSub = b;
+                    v.cardLocked = c.kind != "joined" && !CanRecruit(id);
+                    snprintf(b, sizeof b, "%s  -  %d of 2 picked", c.kind == "joined" ? "On your team" : v.cardLocked ? "Runs with another crew" : "Playground baller", std::min(joined, 2)); v.cardSub = b;
                 }
                 v.footer = "A recruit   B leave"; break;
             }
@@ -1251,62 +1259,62 @@ std::vector<std::string> NbashBlockTakeOptCalls() { std::lock_guard lk(g_mx); st
 bool NbashBlockTakeSaveReq() { std::lock_guard lk(g_mx); bool r = g_saveReq; g_saveReq = false; return r; }
 // the stores' camera (drivecam.cpp): while a store menu is open, 0 = not open, 1 = upper body (jerseys, headbands, arm wear, cuts), 2 = whole body (shorts, shoes, socks, leg wear)
 std::map<uint32_t, std::pair<float, float>> g_facing;   // story free roam: which way each baller faces (unit x, z)
+float g_stepX = 0, g_stepZ = 0; bool g_stepWant = false;   // (v286) where you step to when a recruit card opens
 // 6 Dec 2026: the recruit card is open - the camera for it (court metres): he stands on the left of the picture, whole body, nobody
 // else in the way (user: lock on to HIM). Angles round him are tried, side on first; a spot is skipped when another baller stands at
 // the camera or in the line to him; you end up to the right of him (behind the card) when that can be had.
+// (v291, 11 Dec 2026: the user still saw backs and sides. Tested in the game: character +0xE0 is his yaw, he faces (cos, -sin) of it,
+//  and WRITING it turns him and it holds.) So the card no longer hunts for where his front is: when the card opens the camera spot
+//  is picked once - 3.9 m from him on open court, inside the fence, nobody in the way, toward the middle of the court - and he is
+//  turned to face it (drivecam.cpp writes his yaw while the card is open). You step to the camera's right, behind the card.
+float g_cardDX = 0, g_cardDZ = 1, g_cardDist = 3.9f; int g_cardFor = -1;
+static void PickCardCam(int station)
+{
+    float rx = 0, rz = 0; bool found = false;
+    for (auto& oc : g_onCourt) if (oc.first == station) { rx = Live(oc).x; rz = Live(oc).z; found = true; }
+    if (!found) return;
+    float bestS = -1e9f;
+    static const float kDist[] = { 3.9f, 3.2f, 2.6f };
+    for (int di = 0; di < 3; di++)
+    for (int ai = 0; ai < 24; ai++)
+    {
+        float a = ai * 6.2831853f / 24, dx = std::cos(a), dz = std::sin(a), dist = kDist[di];
+        float cx = rx + dx * dist, cz = rz + dz * dist;
+        float score = -(3.9f - dist) * 3.0f;
+        auto blocks = [&](float px, float pz, float r) {
+            float vx = rx - cx, vz = rz - cz, L = vx * vx + vz * vz; float t = L > 0 ? std::clamp(((px - cx) * vx + (pz - cz) * vz) / L, 0.0f, 0.9f) : 0;
+            return std::hypot(px - (cx + vx * t), pz - (cz + vz * t)) < r; };
+        for (auto& oc : g_onCourt) { if (oc.first == station) continue; Spot p = Live(oc); if (blocks(p.x, p.z, 0.8f)) score -= 100; }
+        if (cx < -11.8f || cx > 10.8f || cz > 11.3f || cz < -11.5f) score -= 200;      // inside the main court's fence
+        float cl = std::hypot(rx, rz); if (cl > 0.5f) score += 2.0f * (-(rx / cl) * dx - (rz / cl) * dz);   // on the court's middle side of him
+        // (behind him from the camera there should be something to see, not the camera looking at a blank stretch: no rule needed)
+        if (score > bestS) { bestS = score; g_cardDX = dx; g_cardDZ = dz; g_cardDist = dist; }
+    }
+    g_cardFor = station;
+    // you: to the camera's right of him (camera forward = -d, its right = (dz, -dx)... (-fz, fx) with f = -d), a little behind him
+    float sx = g_cardDZ, sz = -g_cardDX;
+    g_stepX = rx - g_cardDX * 0.3f + sx * 2.1f; g_stepZ = rz - g_cardDZ * 0.3f + sz * 2.1f; g_stepWant = true;
+    Log("[recruit] card for crew %d at %.2f %.2f: camera %.1f m away toward %.2f %.2f; you step to %.2f %.2f\n", station, rx, rz, g_cardDist, g_cardDX, g_cardDZ, g_stepX, g_stepZ);
+}
 bool NbashBlockRecruitCam(float& ex, float& ez, float& lx, float& lz)
 {
     std::lock_guard lk(g_mx); if (g_menu != RecruitPick || g_station < 0) return false;
     float rx = 0, rz = 0; bool found = false;
     for (auto& oc : g_onCourt) if (oc.first == g_station) { rx = Live(oc).x; rz = Live(oc).z; found = true; }
     if (!found) return false;
-    float d0x = g_ux - rx, d0z = g_uz - rz, dl = std::hypot(d0x, d0z); if (dl < 0.01f) { d0x = 0; d0z = 1; dl = 1; }
-    d0x /= dl; d0z /= dl;
-    // (user 6 Dec: it has to show his front, not his back) - the camera goes round in front of him: angles from the way he faces
-    // (from the line to you when his facing is not known)
-    // (user 6 Dec: it has to be his FRONT) - the camera goes on your side of him, off to an angle so you are not in the way, and he is
-    // turned to face the camera while the card is open (drivecam.cpp writes his heading every frame: NbashBlockRecruitFaceCam)
-    // (he does not turn for us - the game decides how he stands - so the camera goes where his body really faces: drivecam.cpp
-    //  reports it from character +0xE0; over your shoulder only when that is not known)
-    float bx = d0x, bz = d0z; bool faced = false;
-    { uint32_t id = g_crews[g_station].ids.empty() ? 0 : g_crews[g_station].ids[0]; auto f = g_facing.find(id); if (f != g_facing.end()) { bx = f->second.first; bz = f->second.second; faced = true; } }
-    const float side = 0.75f;
-    static const float kAngFace[] = { 0.0f, 0.3f, -0.3f, 0.55f, -0.55f, 0.8f, -0.8f };
-    static const float kAngYou[] = { 0.45f, -0.45f, 0.35f, -0.35f, 0.6f, -0.6f, 0.8f, -0.8f };
-    const float* kAng = faced ? kAngFace : kAngYou; const int nAng = faced ? 7 : 8;
-    float bestS = -1e9f;
-    // (v284, test: Bobby's front was outside the fence and the camera swung 46 degrees round Alonzo, to his side) - in front of him it
-    //  comes closer (3.9 / 3.0 / 2.4 m) before it turns off his front
-    static const float kDist[] = { 3.9f, 3.0f, 2.4f };
-    for (int di = 0; di < 3; di++)
-    for (int ai = 0; ai < nAng; ai++)
-    {
-        float a = kAng[ai]; const float dist = kDist[di];
-        float dx = bx * std::cos(a) - bz * std::sin(a), dz = bx * std::sin(a) + bz * std::cos(a);
-        float cx = rx + dx * dist, cz = rz + dz * dist;
-        float fx = -dx, fz = -dz, sx = -fz, sz = fx;               // camera forward; its right
-        float score = -(3.9f - dist) * 1.5f;   // (closer only when it has to be)
-        auto blocks = [&](float px, float pz, float r) {          // within r of the camera, or of the line camera -> him
-            float vx = rx - cx, vz = rz - cz, L = vx * vx + vz * vz; float t = L > 0 ? std::clamp(((px - cx) * vx + (pz - cz) * vz) / L, 0.0f, 0.9f) : 0;
-            return std::hypot(px - (cx + vx * t), pz - (cz + vz * t)) < r; };
-        for (auto& oc : g_onCourt) { if (oc.first == g_station) continue; Spot p = Live(oc); if (blocks(p.x, p.z, 0.75f)) score -= 100; }
-        if (std::hypot(g_ux - cx, g_uz - cz) < 0.9f) score -= 100;
-        if (blocks(g_ux, g_uz, 0.55f)) score -= 60;                 // you in front of him
-        score += (faced ? 0.3f : 2.0f) * ((g_ux - rx) * sx + (g_uz - rz) * sz);   // you to the right of him (behind the card)
-        score -= std::fabs(a) * (faced ? 4.0f : 1.0f);                          // as square on to his front as the court allows
-        if (faced) score -= std::fabs(a) * 2.0f;                     // as square on to his front as the court allows
-        if (std::fabs(cx) > 12.3f || std::fabs(cz) > 12.3f) score -= 200;  // (outside the fence: looking through the wire)
-        if (score > bestS) { bestS = score; ex = cx; ez = cz; lx = rx + sx * side; lz = rz + sz * side; }
-    }
-    { static uint64_t lg = 0; if (NbashMs() - lg > 3000) { lg = NbashMs(); Log("[recruit] card cam: him %.2f %.2f facing %s %.2f %.2f -> camera %.2f %.2f\n", rx, rz, faced ? "known" : "unknown", bx, bz, ex, ez); } }
+    if (g_cardFor != g_station) PickCardCam(g_station);
+    ex = rx + g_cardDX * g_cardDist; ez = rz + g_cardDZ * g_cardDist;
+    float sx = g_cardDZ, sz = -g_cardDX;                       // the camera's right
+    lx = rx + sx * 0.75f; lz = rz + sz * 0.75f;                // he stands left of the middle, the card is on the right
     return true;
 }
 bool NbashBlockRecruitView(float& x, float& z) { float a, b; return NbashBlockRecruitCam(a, b, x, z); }
 // drivecam.cpp: the baller whose card is open (player id) and where the camera is - he is turned to face it
-uint32_t NbashBlockRecruitFaceCam(float& cx, float& cz)
+uint32_t NbashBlockRecruitFaceCam(float& dx, float& dz)
 {
-    float lx, lz; if (!NbashBlockRecruitCam(cx, cz, lx, lz)) return 0;
-    std::lock_guard lk(g_mx); if (g_station < 0 || g_crews[g_station].ids.empty()) return 0; return g_crews[g_station].ids[0];
+    float ex, ez, lx, lz; if (!NbashBlockRecruitCam(ex, ez, lx, lz)) return 0;
+    std::lock_guard lk(g_mx); if (g_station < 0 || g_crews[g_station].ids.empty()) return 0;
+    dx = g_cardDX; dz = g_cardDZ; return g_crews[g_station].ids[0];
 }
 int NbashBlockStoreView() { std::lock_guard lk(g_mx); if (g_menu == StoreCats) return 2; if (g_menu != StoreItems) return 0; return (g_storeCat == kShorts || g_storeCat == kShoes || g_storeCat == kSocks || g_storeCat == kLegs) ? 2 : 1; }
 // stores: blockmode.cpp asks whether to rebuild your player now (it calls the game's PreviewGear), and passes every look the game
@@ -1816,7 +1824,9 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
     if ((pressed & Y) && g_nearCrew >= 0 && g_act == None && NbashRoamActive() && (g_crews[g_nearCrew].kind == "recruit" || g_crews[g_nearCrew].kind == "joined"))
     {   // 6 Dec 2026: recruiting is a list (everyone you can recruit down the side, the highlighted one's ratings on the right), opened
         // on the baller you walked up to
-        LoadStoryData(); Open(RecruitPick, g_nearCrew); g_talkId = 0; return true;
+        LoadStoryData(); Open(RecruitPick, g_nearCrew); g_talkId = 0;
+        g_cardFor = -1; PickCardCam(g_nearCrew);
+        return true;
     }
     if ((pressed & Y) && g_nearCrew >= 0 && g_act == None) { Open(CrewTalk, g_nearCrew); g_talkId = g_crews[g_nearCrew].ids.empty() ? 0 : g_crews[g_nearCrew].ids[0]; return true; }
     if ((pressed & Y) && g_near >= 0 && g_act == None) { Interact(g_near); return true; }
@@ -1862,3 +1872,6 @@ void NbashBlockGetLook(float& x, float& y) { x = g_lookX.load(); y = g_lookY.loa
 
 // shotswap.cpp: on the Block court your player shoots with the jumper picked at the Build Board (0 = his own / the standard one)
 uint32_t NbashBlockJumper() { return g_blockActive ? S.jumper : 0; }
+
+// drivecam.cpp: where you step to when a recruit card opens (court frame), once
+bool NbashBlockTakeStepAside(float& x, float& z) { std::lock_guard lk(g_mx); if (!g_stepWant) return false; g_stepWant = false; x = g_stepX; z = g_stepZ; return true; }

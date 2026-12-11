@@ -442,7 +442,7 @@ namespace
                 int y = Y0 + 222;
                 for (int a = 0; a < 8 && a < (int)v.cardVals.size(); a++) { Line(X0 + 50, X1 - 50, y, kNm[a], v.cardVals[a]); y += 41; }
                 Fill(X0 + 30, Y1 - 64, X1 - 30, Y1 - 62, rule, 1);
-                int bx = Btn(X0 + 40, Y1 - 46, 'A', "RECRUIT"); Btn(bx, Y1 - 46, 'B', "LEAVE");
+                if (v.cardLocked) Btn(X0 + 40, Y1 - 46, 'B', "LEAVE"); else { int bx = Btn(X0 + 40, Y1 - 46, 'A', "RECRUIT"); Btn(bx, Y1 - 46, 'B', "LEAVE"); }
             }
             if (v.team)
             {   // Start > Team: the whole team across the page
