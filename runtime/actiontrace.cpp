@@ -571,6 +571,7 @@ PPC_FUNC(sub_822DFB10)
         if (ctx.r3.u32 >= 0x82000000 && ctx.r3.u32 < 0x83000000)
         {
             const char* nm = reinterpret_cast<const char*>(G2H(ctx.r3.u32));
+            if (strstr(nm, "PlayerPhotoTaken")) { void NbashBlockNewCareer(); NbashBlockNewCareer(); }
             if (strstr(nm, "SubtitleCP") || strstr(nm, "SetBlenderKnob") || strstr(nm, "PlayerPhotoTaken"))
             { if (!g_createPlayerAt.exchange(NbashMs())) Log("[music] create-a-player screens: music quiet (%s)\n", nm); }
             else if (strstr(nm, "gHudScreen.screen.InitGUI") && g_createPlayerAt.exchange(0)) Log("[music] create-a-player screens over\n");

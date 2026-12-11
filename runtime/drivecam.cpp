@@ -661,7 +661,7 @@ PPC_FUNC(sub_820F6F48)
                     // which made him "the career baller" too, so "you" flipped between the two and the camera with it. Your created baller
                     // (id 900-999) is you whenever he is on the court; the career baller's id only counts when there is none.
                     const uint32_t cid = Guest(ch) ? R32(ch + 0x68) : 0; const bool isCreated = cid >= 900 && cid < 1000;
-                    if (isCreated) created = NbashMs();
+                    if (isCreated) { created = NbashMs(); static uint32_t told = 0; static uint64_t toldAt = 0; if (cid != told || NbashMs() - toldAt > 2000) { told = cid; toldAt = NbashMs(); void NbashBlockCareer(uint32_t); NbashBlockCareer(cid); } }   // (v298: the career The Block's files belong to)
                     const bool createdHere = NbashMs() - created.load() < 4000;
                     if (Guest(ch) && (isCreated || (!createdHere && b > 0 && (int)cid == b)))   // (900-999: the created ballers)
                     {
@@ -715,7 +715,7 @@ PPC_FUNC(sub_820F6F48)
                 if (onePlayer && ctx.r4.u32 == 2 && NbashStoryMatchActive() && Guest(ctx.r6.u32))
                 {
                     uint32_t ch = R32(ctx.r6.u32 + 0x119B0); uint32_t cid = Guest(ch) ? R32(ch + 0x68) : 0;
-                    if (cid >= 900 && cid < 1000) mine = ctx.r6.u32;
+                    if (cid >= 900 && cid < 1000) { mine = ctx.r6.u32; static uint32_t told = 0; static uint64_t toldAt = 0; if (cid != told || NbashMs() - toldAt > 2000) { told = cid; toldAt = NbashMs(); void NbashBlockCareer(uint32_t); NbashBlockCareer(cid); } }
                     if (Guest(mine.load()))
                     {
                         // (6 Dec 2026: in story matches he stood frozen at the court's corner - the game had given him 45, the walk to the

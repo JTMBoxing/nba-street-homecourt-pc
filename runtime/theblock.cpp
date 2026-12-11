@@ -101,7 +101,13 @@ namespace
         uint32_t base[10] = {}, baseAcc[9] = {}; bool baseAccSeen = false;
         uint32_t pick[12] = {};       // per store category: the item you wear (its first part hash), 0 = your own / none       // your own part per slot, seen before anything was changed (the game keeps the look you wear in your player's record)
     } S;
-    std::string SavePath() { return "saves/theblock.txt"; }
+    // 11 Dec 2026 (user: a new story started in the clothes picked in the story before - every new story and every save has to be
+    // separate): in the story everything The Block keeps (cash, XP, what you bought, what you wear) is kept per career, in files named
+    // after the career's created player (his player id, 900-999), with the game's saves in use (NBASH_SAVEDIR, else saves). A new
+    // career (the create-a-player photo) starts from nothing. Outside the story (no career) the old single files are used.
+    uint32_t g_careerId = 0; bool g_newCareer = false;
+    std::string SaveDir() { const char* d = getenv("NBASH_SAVEDIR"); return std::string(d && *d ? d : "saves"); }
+    std::string SavePath() { if (g_careerId) return SaveDir() + "/theblock_career" + std::to_string(g_careerId) + ".txt"; return "saves/theblock.txt"; }
     void Save()
     {
         FILE* f = fopen(SavePath().c_str(), "w"); if (!f) { Log("[theblock] cannot write %s\n", SavePath().c_str()); return; }
@@ -451,6 +457,26 @@ namespace
         g_live = live;
     }
     std::string Speaker(const Crew& c) { if (NbashRoamActive() && c.speaker) { std::string n = NameOf(c.speaker); if (!n.empty()) return n; } return Lead(c); }
+    // 11 Dec 2026 (user: fix the other ballers' names - the story mixes them up): a challenge's words name the crew you really play. The
+    // database text of some challenges names other people (challenge 25 names three NBA players, its crew is local ballers), and the
+    // game fills "two local ballers" in itself. The loaded challenge (the crew standing on the court) is named in full, the one you
+    // talk to first; the others by their lead "And Two Local Ballers".
+    std::string StoryDesc(const Crew& c)
+    {
+        if (!NbashRoamActive() || c.kind == "recruit" || c.kind == "joined") return c.desc;
+        std::string who;
+        if (c.hubIdx == 0 && c.names.find(", ") != std::string::npos)
+        {
+            std::vector<std::string> n; { size_t a = 0; while (true) { size_t b = c.names.find(", ", a); n.push_back(c.names.substr(a, b == std::string::npos ? b : b - a)); if (b == std::string::npos) break; a = b + 2; } }
+            std::string sp = Speaker(c); auto it = std::find(n.begin(), n.end(), sp); if (it != n.end()) std::rotate(n.begin(), it, it + 1);
+            for (size_t i = 0; i < n.size(); i++) who += (i == 0 ? "" : i + 1 == n.size() ? " & " : ", ") + n[i];
+        }
+        else { std::string lead = c.ids.empty() ? std::string() : NameOf(c.ids[0]); if (lead.empty()) return c.desc; who = lead + (c.kind == "boss" ? " And His Crew" : " And Two Local Ballers"); }
+        size_t a = c.desc.find("Against ");
+        if (a == std::string::npos) return c.title + " Against " + who + ".";
+        size_t e = c.desc.find('.', a); if (e == std::string::npos) e = c.desc.size();
+        return c.desc.substr(0, a + 8) + who + c.desc.substr(e);
+    }
     float g_cam[7] = {}; uint64_t g_camAt = 0;
     bool Project(float px, float py, float pz, float& sx, float& sy, float& depth)
     {
@@ -693,7 +719,7 @@ namespace
             g_cats[kHeadbands].items.size(), g_cats[kLegs].items.size(), g_cats[kMoreAcc].items.size(), g_cats[kCuts].items.size());
     }
     // what you wear lives with the game's saves in use (NBASH_SAVEDIR, else saves): <dir>/theblock_look.txt
-    std::string LookPath() { const char* d = getenv("NBASH_SAVEDIR"); return std::string(d && *d ? d : "saves") + "/theblock_look.txt"; }
+    std::string LookPath() { if (g_careerId) return SaveDir() + "/theblock_look_career" + std::to_string(g_careerId) + ".txt"; return SaveDir() + "/theblock_look.txt"; }
     void SaveLook()
     {
         FILE* f = fopen(LookPath().c_str(), "w"); if (!f) return;
@@ -704,7 +730,9 @@ namespace
     bool g_lookLoaded = false;
     void LoadLook()
     {
-        if (g_lookLoaded) return; g_lookLoaded = true;
+        if (g_lookLoaded) return;
+        if (!g_careerId) return;      // (which career this is is not known yet: nothing is put on anybody until it is)
+        g_lookLoaded = true;
         FILE* f = fopen(LookPath().c_str(), "r"); if (!f) return;
         char tag[8] = {}; unsigned h = 0; int seen = 0;
         if (fscanf(f, "%7s %x %d", tag, &h, &seen) == 3 && !strcmp(tag, "v2"))
@@ -1165,10 +1193,10 @@ namespace
                 static const char* kHiBoss[] = { "So you got through my people. Now you got me.", "Whole court's watching. Don't embarrass yourself." };
                 int h = int(c.title.size() + c.names.size());
                 std::string hi = c.kind == "boss" ? kHiBoss[h % 2] : c.kind == "recruit" ? kHiRec[h % 2] : kHiCrew[h % 3];
-                v.body = hi + " " + c.desc + " You in?";
+                v.body = hi + " " + StoryDesc(c) + " You in?";
                 if (NbashRoamActive())
                 {   // story free roam: the original challenge, its title and the game's own rules text
-                    v.title = c.title; v.body = c.desc.empty() ? c.title : c.desc;
+                    v.title = c.title; { std::string d = StoryDesc(c); v.body = d.empty() ? c.title : d; }
                     if (c.kind == "recruit") { v.title = "RECRUIT"; row("Recruit him", ""); row("Not right now", ""); v.footer = "A choose   B leave"; break; }
                     row("Accept challenge", ""); row("Not right now", ""); v.footer = "A choose   B leave"; break;
                 }
@@ -1374,6 +1402,47 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
     return changed;
 }
 // saved court choice for the autopilot (bus stop); -1 = no save yet
+// actiontrace.cpp: the create-a-player photo was taken - a new career begins. What the last career wore and owned is let go at once
+// (so nothing of it is put on the new player), and the new career's files start empty once its player is seen.
+void NbashBlockNewCareer()
+{
+    std::lock_guard lk(g_mx);
+    if (!g_newCareer) Log("[theblock] new career: The Block starts from nothing for it\n");
+    g_newCareer = true; g_careerId = 0; int court = S.court; S = State(); S.court = court; g_loaded = true; g_lookLoaded = false; g_prevCat = -1; g_prevKey = 0;
+}
+// drivecam.cpp: your created player in the story (player id 900-999) - the career The Block's files belong to
+void NbashBlockCareer(uint32_t id)
+{
+    extern std::atomic<bool> g_storySession; if (!g_storySession.load() || id < 900 || id >= 1000) return;
+    std::lock_guard lk(g_mx);
+    if (id == g_careerId && !g_newCareer) return;
+    bool fresh = g_newCareer; g_newCareer = false;
+    auto exists = [](const std::string& p) { return GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+    int court = S.court; S = State(); S.court = court; g_loaded = true; g_lookLoaded = false;
+    g_careerId = id;
+    if (fresh)
+    {   // (an older career that used this player's place: its files are kept aside as .old, not read again)
+        for (const std::string& p : { SavePath(), LookPath() }) if (exists(p)) MoveFileExA(p.c_str(), (p + ".old").c_str(), MOVEFILE_REPLACE_EXISTING);
+        S.baller = (int)id; Save(); SaveLook(); g_lookLoaded = true;
+        Log("[theblock] career %u is new: cash %d, nothing bought, your own clothes\n", id, S.cash);
+    }
+    else
+    {
+        if (exists(SavePath())) { Load(); S.court = court; }
+        else { g_careerId = 0; Load(); g_careerId = id; S.court = court; S.baller = (int)id; Save(); Log("[theblock] career %u: carried over from the old single save\n", id); }   // (the career played before this build)
+        if (exists(LookPath())) LoadLook();
+        else
+        {   // the old single look file belongs to the career played before this build: it moves to this career, once
+            std::string legacy = SaveDir() + "/theblock_look.txt";
+            if (exists(legacy)) { MoveFileExA(legacy.c_str(), LookPath().c_str(), MOVEFILE_REPLACE_EXISTING); LoadLook(); Log("[theblock] career %u: the old look file is now this career's\n", id); }
+            else { g_lookLoaded = true; SaveLook(); }
+        }
+        Log("[theblock] career %u loaded: cash %d, xp %d\n", id, S.cash, S.xp);
+    }
+    bool any = false; for (uint32_t o : S.pick) if (o) any = true;
+    if (any) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 1500; }
+    Bump();
+}
 int NbashBlockBaller() { const char* e = getenv("NBASH_BLOCK_BALLER"); if (e && *e) return atoi(e); std::lock_guard lk(g_mx); EnsureLoaded(); return S.baller; }
 void NbashBlockSetBaller(int id) { std::lock_guard lk(g_mx); EnsureLoaded(); if (S.baller != id) { S.baller = id; Save(); Log("[theblock] story baller is player %d\n", id); } }
 int NbashBlockSavedCourt() { std::lock_guard lk(g_mx); EnsureLoaded(); FILE* f = fopen(SavePath().c_str(), "r"); if (f) fclose(f); return f ? S.court : -1; }
