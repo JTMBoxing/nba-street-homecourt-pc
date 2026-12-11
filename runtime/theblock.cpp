@@ -38,6 +38,7 @@
 bool NbashRoamActive(); void NbashStoryRoamAccept(int hubIdx);
 int NbashCranePhase(float& t);   // blockmode.cpp: the camera crane after you pick your team
 int NbashStoryTeam(uint32_t ids[3], int live[3][8], bool haveLive[3], const int want[3][8], std::string* names);   // blockmode.cpp: your team
+std::string NbashSlotDirRel(); std::vector<std::string> NbashSaveProfiles(); std::string NbashSaveSlotInfo(const std::string&, int); std::string NbashSaveNewProfile(); void NbashSaveSlotPick(const std::string&, int); int NbashSaveSlotsUsed(const std::string&);   // content.cpp: profiles and save slots
 bool NbashRecruitRoam(); std::vector<uint32_t> NbashRecruitCandidates(); void NbashStoryRecruitPick(uint32_t id);   // blockmode.cpp: walk-up recruiting   // blockmode.cpp: story free roam
 void Log(const char* fmt, ...);
 uint64_t NbashMs();
@@ -106,7 +107,8 @@ namespace
     // after the career's created player (his player id, 900-999), with the game's saves in use (NBASH_SAVEDIR, else saves). A new
     // career (the create-a-player photo) starts from nothing. Outside the story (no career) the old single files are used.
     uint32_t g_careerId = 0; bool g_newCareer = false;
-    std::string SaveDir() { const char* d = getenv("NBASH_SAVEDIR"); return std::string(d && *d ? d : "saves"); }
+    std::string SaveDir() { std::string sl = NbashSlotDirRel(); if (!sl.empty()) return sl;   // (the save slot in use - content.cpp)
+                            const char* d = getenv("NBASH_SAVEDIR"); return std::string(d && *d ? d : "saves"); }
     std::string SavePath() { if (g_careerId) return SaveDir() + "/theblock_career" + std::to_string(g_careerId) + ".txt"; return "saves/theblock.txt"; }
     void Save()
     {
@@ -556,7 +558,7 @@ namespace
     }
 
     // ------------------------------------------------------------------ menus
-    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu, PauseSettings, RecruitPick, PauseTeam };
+    enum Menu { Closed, Talk, BuildPick, BuildBoard, Shop, Coach, Challenger, StoryTalk, CrewTalk, Intro, StarPick, JumpPick, StoreCats, StoreItems, PauseMenu, PauseSettings, RecruitPick, PauseTeam, SavePick };
 
     Menu g_menu = Closed; int g_sel = 0, g_station = -1; std::string g_talk; uint32_t g_talkId = 0;   // who you are talking to (his id: the crew list is rebuilt as people move)
     uint64_t g_talkAt = 0; std::string g_talkBody; uint64_t g_talkDoneAt = 0; bool g_talkSkip = false;
@@ -564,6 +566,14 @@ namespace
     void Open(Menu m, int st) { g_menu = m; g_sel = 0; g_station = st; g_talkBody.clear(); g_closeAt = 0; g_haveLast = false; Bump(); }
     float g_selAnim = 0; uint64_t g_selAnimAt = 0;
     void Close() { if (g_haveLast) g_closeAt = NbashMs(); g_menu = Closed; Bump(); }
+    // 11 Dec 2026 (user: multiple profiles, each with multiple saves): the profile / save slot screen, up while the game waits at
+    // its storage device question (content.cpp). Stage 0 = profiles (and New Profile), stage 1 = that profile's 10 slots.
+    int g_saveStage = 0; std::string g_saveProfile; std::vector<std::string> g_saveProfiles; std::vector<std::string> g_saveInfo; uint64_t g_saveAt = 0;
+    void SaveListRefresh()
+    {
+        g_saveProfiles = NbashSaveProfiles(); g_saveInfo.clear();
+        if (g_saveStage == 1) for (int n = 1; n <= 10; n++) g_saveInfo.push_back(NbashSaveSlotInfo(g_saveProfile, n));
+    }
     // ------------------------------------------------------------------ stores (6 Dec 2026, user: a clothing store and a barber shop)
     // Your player is made of the game's own create-a-player parts (data/database/cpsubobjectDB.bin: hash, id, slot, flags, file name):
     // slot 1 head (with the hair), 5 top, 6 shorts, 7 shoes, 8 accessories. The stores swap the part of a slot in the look the game
@@ -789,6 +799,7 @@ namespace
             case Intro: return 2;
             case StarPick: return std::max(1, (int)g_stars.size());
             case JumpPick: return std::max(1, (int)g_jumpers.size());
+            case SavePick: return g_saveStage == 0 ? (int)g_saveProfiles.size() + 1 : 10;
             case PauseMenu: return 5;
             case PauseSettings: return 4;
             case StoreCats: return kCuts + 2;      // the clothing categories + Jumpshot + Leave
@@ -877,6 +888,19 @@ namespace
                 int n = 0; for (auto& o : g_crews) if (o.kind == "joined") n++;
                 Toast(nm + " joined your team  (" + std::to_string(n) + " of 2)");
                 NbashStoryRecruitPick(id); return;
+            }
+            case SavePick:
+            {
+                if (g_saveStage == 0)
+                {
+                    g_saveProfile = g_sel < (int)g_saveProfiles.size() ? g_saveProfiles[g_sel] : NbashSaveNewProfile();
+                    g_saveStage = 1; g_sel = 0; SaveListRefresh();
+                    for (int i = 0; i < (int)g_saveInfo.size(); i++) if (!g_saveInfo[i].empty()) { g_sel = i; break; }     // (on the first used slot)
+                    Bump(); return;
+                }
+                int slot = g_sel + 1; std::string prof = g_saveProfile;
+                g_menu = Closed; Bump();
+                NbashSaveSlotPick(prof, slot); return;
             }
             case PauseMenu:
                 switch (g_sel)
@@ -1228,6 +1252,25 @@ bool g_blockActive = false;     // the Block court is up (first tick seen)
 bool NbashBlockGetView(BlockView& v)
 {
     std::lock_guard lk(g_mx);
+    if (g_menu == SavePick)
+    {   // the profile / save slot screen (no court is up yet)
+        v = BlockView(); v.menu = true; v.saves = true; v.sel = g_sel;
+        v.pop = std::clamp((NbashMs() - g_saveAt) / 350.0f, 0.0f, 1.0f); if (v.pop < 1) Bump();
+        if (g_saveStage == 0)
+        {
+            v.title = "Profiles"; v.savesSub = "WHO IS PLAYING?";
+            for (auto& p : g_saveProfiles) { int n = NbashSaveSlotsUsed(p); v.rows.push_back({ p, n == 1 ? "1 save" : std::to_string(n) + " saves", false }); }
+            v.rows.push_back({ "New Profile", "", false });
+            v.footer = "A choose";
+        }
+        else
+        {
+            v.title = g_saveProfile; v.savesSub = "PICK A SAVE - AN EMPTY ONE STARTS A NEW STORY";
+            for (int n = 0; n < 10; n++) { const std::string& inf = n < (int)g_saveInfo.size() ? g_saveInfo[n] : std::string(); v.rows.push_back({ "Save " + std::to_string(n + 1), inf.empty() ? "Empty" : inf, inf.empty() }); }
+            v.footer = "A choose   B back";
+        }
+        return true;
+    }
     if (!g_blockActive || NbashMs() - g_posAt > 1500) return false;
     Fill(v);
     if (NbashRoamActive()) { v.markers.clear(); v.hud = false; v.talkName.clear(); }   // 5 Dec (user): story free roam - no name tags, no info strip
@@ -1832,6 +1875,15 @@ bool NbashBlockInput(uint16_t pressed, uint16_t held)
 {
     (void)held;
     std::lock_guard lk(g_mx);
+    if (g_menu == SavePick)
+    {
+        int n = RowCount();
+        if (pressed & 0x0001) g_sel = (g_sel + n - 1) % n;
+        if (pressed & 0x0002) g_sel = (g_sel + 1) % n;
+        if ((pressed & 0x1000) && NbashMs() - g_saveAt > 400) Activate();
+        else if ((pressed & 0x2000) && g_saveStage == 1) { g_saveStage = 0; SaveListRefresh(); g_sel = 0; for (int i = 0; i < (int)g_saveProfiles.size(); i++) if (g_saveProfiles[i] == g_saveProfile) g_sel = i; }
+        Bump(); return true;
+    }
     if (!g_blockActive || NbashMs() - g_posAt > 1500) return false;
     const uint16_t UP = 0x0001, DOWN = 0x0002, A = 0x1000, B = 0x2000, Y = 0x8000, BACK = 0x0020;
     if (g_menu != Closed)
@@ -1944,3 +1996,10 @@ uint32_t NbashBlockJumper() { return g_blockActive ? S.jumper : 0; }
 
 // drivecam.cpp: where you step to when a recruit card opens (court frame), once
 bool NbashBlockTakeStepAside(float& x, float& z) { std::lock_guard lk(g_mx); if (!g_stepWant) return false; g_stepWant = false; x = g_stepX; z = g_stepZ; return true; }
+
+// content.cpp: the game is waiting at its storage device question - the profile / save slot screen comes up
+void NbashBlockOpenSavePick()
+{
+    std::lock_guard lk(g_mx);
+    g_saveStage = 0; g_saveProfile.clear(); SaveListRefresh(); g_menu = SavePick; g_sel = 0; g_saveAt = NbashMs(); Bump();
+}

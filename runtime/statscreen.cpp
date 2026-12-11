@@ -373,6 +373,39 @@ namespace
             }
             else if (A > 0.9f) Text(T18, x0 + BW - padX, y1 - 26, "A  SKIP", Rgb(130, 120, 100), 2, A);
         }
+        else if (v.menu && v.saves)
+        {   // 11 Dec 2026 (user: multiple profiles, each with multiple saves): the profile / save slot sheet - the game's paper, the
+            // title in script, a blue pen note, one typewriter line per profile / slot, the chosen one under a maroon bar
+            const uint32_t paper = Rgb(236, 230, 212), paperDk = Rgb(206, 196, 170), frame = Rgb(12, 11, 10), script = Rgb(34, 28, 24),
+                           pen = Rgb(36, 66, 168), maroon = Rgb(128, 28, 26), rule = Rgb(156, 116, 46), type = Rgb(26, 23, 20), faint = Rgb(120, 110, 96);
+            float t = std::clamp(v.pop, 0.0f, 1.0f);
+            Fill(0, 0, W, H, Rgb(6, 6, 5), 0.86f * t);
+            const int n = (int)v.rows.size(), rowH = 44, X0 = 300, X1 = 980, listH = std::max(n, 4) * rowH;
+            const int Y0 = std::max(24, (H - (listH + 210)) / 2), Y1 = Y0 + listH + 210;
+            RRect(X0 + 8, Y0 + 10, X1 + 8, Y1 + 10, 26, Rgb(0, 0, 0), 0.40f * t);
+            RRect(X0 - 10, Y0 - 10, X1 + 10, Y1 + 10, 30, frame, 0.97f * t);
+            RRect(X0, Y0, X1, Y1, 22, paper, t);
+            for (int k = 0; k < 14; k++) { float al = 0.16f * (1 - k / 14.0f) * t; Fill(X0 + k, Y0 + 22, X0 + k + 1, Y1 - 22, paperDk, al); Fill(X1 - k - 1, Y0 + 22, X1 - k, Y1 - 22, paperDk, al); }
+            Text(P48, X0 + 34, Y0 + 14, v.title, script, 0, t);
+            Text(K24, X0 + 38, Y0 + 82, v.savesSub, pen, 0, t);
+            Fill(X0 + 30, Y0 + 122, X1 - 30, Y0 + 124, rule, t);
+            int y = Y0 + 136;
+            for (int i = 0; i < n; i++, y += rowH)
+            {
+                bool sel = i == v.sel; const auto& r = v.rows[i];
+                if (sel) RRect(X0 + 26, y - 4, X1 - 26, y + rowH - 10, 8, maroon, t);
+                Text(T22, X0 + 46, y + 2, Upper(r.left), sel ? Rgb(246, 236, 214) : type, 0, t);
+                if (!r.right.empty()) Text(T18, X1 - 46, y + 5, Upper(r.right), sel ? Rgb(246, 236, 214) : r.dim ? faint : pen, 2, t);
+            }
+            Fill(X0 + 30, Y1 - 64, X1 - 30, Y1 - 62, rule, t);
+            {
+                auto Btn = [&](int x, int yy, char k, const char* label) {
+                    RRect(x, yy, x + 26, yy + 26, 13, Rgb(14, 12, 10), t); RRect(x + 2, yy + 2, x + 24, yy + 24, 11, Rgb(60, 56, 52), t);
+                    std::string ks(1, k); Text(S20, x + 13, yy + 3, ks, Rgb(246, 240, 222), 1, t);
+                    Text(T18, x + 34, yy + 3, label, type, 0, t); return x + 44 + TextW(T18, label) + 22; };
+                int bx = Btn(X0 + 40, Y1 - 46, 'A', "CHOOSE"); if (v.footer.find("B back") != std::string::npos) Btn(bx, Y1 - 46, 'B', "BACK");
+            }
+        }
         else if (v.menu && v.pause)
         {   // 6 Dec 2026 (user: the Start menu like the game's own Playground screen): its layout - a dark vignette frame round the
             // picture, the choices as a short list of dark bars on the left (the chosen one red with the white stroke), a paper card at

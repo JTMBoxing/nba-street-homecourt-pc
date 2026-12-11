@@ -9,6 +9,12 @@
 #include <mutex>
 #include <vector>
 #include <cstring>
+#include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <sys/stat.h>
+#include <thread>
+#include <string>
 
 namespace fs = std::filesystem;
 
@@ -28,7 +34,7 @@ namespace
     // arguments past the 8th are on the guest stack
     uint32_t StackArg(PPCContext& ctx, int n) { return R32(ctx.r1.u32 + 0x54 + (n - 9) * 8); }
 
-    fs::path SavesRoot()
+    fs::path BaseRoot()
     {
         // NBASH_SAVEDIR (5 Dec 2026): test runs keep their game saves in another folder next to the game (e.g. saves_test), so a
         // test that walks through Homecourt Challenge never writes the player's real profile in saves/
@@ -36,6 +42,37 @@ namespace
         fs::path p = fs::path(GameRoot()).parent_path() / (dir && *dir ? dir : "saves");
         std::error_code ec; fs::create_directories(p, ec);
         return p;
+    }
+    // 11 Dec 2026 (user: multiple profiles, each with multiple saves - 10 slots): The Block's story keeps every save slot in its own
+    // folder, <saves>/story/<profile>/slotNN. The game's "Profiles" save (its career) and The Block's own files for that career live
+    // there; "Options" (controls, sound) stays shared in <saves>. The slot is picked on The Block's own screen while the game waits
+    // at its storage device question (XamShowDeviceSelectorUI), before it has loaded any career.
+    std::mutex g_slotMx; std::string g_slotRel;          // "story/<profile>/slotNN", empty = no slot (the plain saves folder)
+    bool g_holding = false, g_pickDone = false;
+    fs::path SavesRootFor(const std::string& file)
+    {
+        std::string rel; { std::lock_guard lk(g_slotMx); rel = g_slotRel; }
+        if (rel.empty() || file == "Options") return BaseRoot();
+        fs::path p = BaseRoot() / rel; std::error_code ec; fs::create_directories(p, ec); return p;
+    }
+    fs::path SlotPath(const std::string& profile, int n) { char b[16]; snprintf(b, sizeof b, "slot%02d", n); return BaseRoot() / "story" / profile / b; }
+    bool SlotUsed(const fs::path& d)
+    {
+        std::error_code ec; if (!fs::exists(d, ec)) return false;
+        for (auto& e : fs::directory_iterator(d, ec)) { std::string n = e.path().filename().string(); if (n == "Profiles" || n.rfind("theblock_career", 0) == 0) return true; }
+        return false;
+    }
+    // the saves from before there were slots become Profile 1, slot 1 (copied, the old ones stay where they are)
+    void MigrateOnce()
+    {
+        std::error_code ec; fs::path story = BaseRoot() / "story"; if (fs::exists(story, ec)) return;
+        fs::create_directories(story, ec);
+        if (!fs::exists(BaseRoot() / "Profiles", ec)) return;
+        fs::path d = SlotPath("Profile 1", 1); fs::create_directories(d, ec);
+        fs::copy(BaseRoot() / "Profiles", d / "Profiles", fs::copy_options::recursive, ec);
+        fs::copy_file(BaseRoot() / "Profiles.meta", d / "Profiles.meta", ec);
+        for (auto& e : fs::directory_iterator(BaseRoot(), ec)) { std::string n = e.path().filename().string(); if (e.is_regular_file() && n.rfind("theblock_", 0) == 0 && n != "theblock_settings.txt" && n.find(".old") == std::string::npos) fs::copy_file(e.path(), d / n, ec); }
+        Log("[saves] the saves from before became Profile 1, slot 1\n");
     }
 
     std::string FileName(uint32_t contentData)          // XCONTENT_DATA.szFileName (char[42] at 0x108)
@@ -73,6 +110,23 @@ IMPORT(XamShowDeviceSelectorUI)
 {
     TRACE_IMPORT();
     uint32_t idPtr = ARG(7).u32, ov = ARG(8).u32;
+    {   // The Block: the first time, the game waits here while you pick your profile and save slot. (Tested: the game does not wait for
+        // the answer to arrive later - it went on at once to "No storage device selected" - so the call itself waits. It comes from
+        // the game's save thread; the main loop keeps drawing and reading the pad.)
+        extern bool NbashBlockMode(); void NbashBlockOpenSavePick(); bool NbashSaveAutoPick();
+        bool hold = false;
+        { std::lock_guard lk(g_slotMx); if (NbashBlockMode() && !g_pickDone && !g_holding) { g_holding = true; hold = true; } }
+        if (hold)
+        {
+            MigrateOnce();
+            if (!NbashSaveAutoPick())      // (test runs: a file names the slot)
+            {
+                Log("[saves] the game waits at its storage device question - pick a profile and a save slot\n");
+                NbashBlockOpenSavePick();
+                while (true) { { std::lock_guard lk(g_slotMx); if (g_pickDone) break; } std::this_thread::sleep_for(std::chrono::milliseconds(15)); }
+            }
+        }
+    }
     Log("[content] storage device selector -> hard drive\n");
     if (idPtr) W32(idPtr, kHdd);
     BroadcastNotification(0x09, 1);                      // system UI shown...
@@ -115,7 +169,7 @@ IMPORT(XamContentCreateEx)
     uint32_t ov = StackArg(ctx, 9);
     std::string file = FileName(data);
     if (file.empty()) RETURN(0x7B);                       // ERROR_INVALID_NAME
-    fs::path dir = SavesRoot() / file;
+    fs::path dir = SavesRootFor(file) / file;
     bool exists = fs::exists(dir);
     uint32_t result = 0, disposition = 0;                 // 1 = created, 2 = opened
     switch (flags & 0xF)
@@ -157,7 +211,7 @@ IMPORT(XamContentClose)
 IMPORT(XamContentDelete)
 {
     TRACE_IMPORT();
-    fs::path dir = SavesRoot() / FileName(ARG(4).u32);
+    fs::path dir = SavesRootFor(FileName(ARG(4).u32)) / FileName(ARG(4).u32);
     std::error_code ec;
     uint32_t r = fs::exists(dir) ? 0 : ERROR_PATH_NOT_FOUND;
     fs::remove_all(dir, ec); fs::remove(dir.string() + ".meta", ec);
@@ -185,9 +239,15 @@ IMPORT(XamContentCreateEnumerator)
     if (sizePtr) W32(sizePtr, kContentDataSize * (items ? items : 1));
     Enumerator e;
     std::error_code ec;
-    for (auto& d : fs::directory_iterator(SavesRoot(), ec))
+    std::vector<fs::directory_entry> found;
+    {   // "Options" from the shared folder, everything else from the save slot in use
+        fs::path slot = SavesRootFor("Profiles"); bool slotted = slot != BaseRoot();
+        for (auto& d : fs::directory_iterator(BaseRoot(), ec)) if (d.is_directory() && (!slotted || d.path().filename() == "Options")) found.push_back(d);
+        if (slotted) for (auto& d : fs::directory_iterator(slot, ec)) if (d.is_directory() && d.path().filename() != "Options") found.push_back(d);
+    }
+    for (auto& d : found)
     {
-        if (!d.is_directory()) continue;
+        if (!d.is_directory() || d.path().filename() == "story") continue;
         std::vector<uint8_t> raw(kContentDataSize, 0);
         if (FILE* f = fopen((d.path().string() + ".meta").c_str(), "rb")) { fread(raw.data(), 1, raw.size(), f); fclose(f); }
         else
@@ -301,4 +361,59 @@ PPC_FUNC(sub_821A09D8)
 {
     Log("[save] show message: r3 %08X r4 %08X r5 %08X r6 %08X (called from %08X)\n", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, (uint32_t)ctx.lr);
     __imp__sub_821A09D8(ctx, base);
+}
+
+// ---------------------------------------------------------------- The Block: profiles and save slots (theblock.cpp draws the screen)
+std::string NbashSlotDirRel()
+{
+    std::string rel; { std::lock_guard lk(g_slotMx); rel = g_slotRel; } if (rel.empty()) return {};
+    const char* dir = getenv("NBASH_SAVEDIR"); return std::string(dir && *dir ? dir : "saves") + "/" + rel;
+}
+std::vector<std::string> NbashSaveProfiles()
+{
+    std::vector<std::string> v; std::error_code ec;
+    for (auto& e : fs::directory_iterator(BaseRoot() / "story", ec)) if (e.is_directory()) v.push_back(e.path().filename().string());
+    std::sort(v.begin(), v.end()); return v;
+}
+std::string NbashSaveNewProfile()
+{
+    std::error_code ec;
+    for (int n = 1; n < 100; n++) { std::string nm = "Profile " + std::to_string(n); fs::path d = BaseRoot() / "story" / nm; if (!fs::exists(d, ec)) { fs::create_directories(d, ec); Log("[saves] new profile \"%s\"\n", nm.c_str()); return nm; } }
+    return "Profile 1";
+}
+// "" = empty slot; else when it was last played (and the cash The Block holds in it)
+std::string NbashSaveSlotInfo(const std::string& profile, int n)
+{
+    fs::path d = SlotPath(profile, n); if (!SlotUsed(d)) return {};
+    std::error_code ec; time_t newest = 0; int cash = -1;
+    for (auto& e : fs::recursive_directory_iterator(d, ec))
+    {
+        if (!e.is_regular_file()) continue;
+        struct stat st; if (!stat(e.path().string().c_str(), &st) && st.st_mtime > newest) newest = st.st_mtime;
+        std::string nm = e.path().filename().string();
+        if (nm.rfind("theblock_career", 0) == 0 && nm.find(".old") == std::string::npos) if (FILE* f = fopen(e.path().string().c_str(), "r")) { char k[32]; int v2; while (fscanf(f, "%31s", k) == 1) { if (!strcmp(k, "cash") && fscanf(f, "%d", &v2) == 1) cash = v2; } fclose(f); }
+    }
+    struct tm tmv; localtime_s(&tmv, &newest);
+    char b[96]; strftime(b, sizeof b, "Played %b %d, %I:%M %p", &tmv);
+    std::string out = b; if (cash >= 0) out += "  -  $" + std::to_string(cash); return out;
+}
+int NbashSaveSlotsUsed(const std::string& profile) { int c = 0; for (int n = 1; n <= 10; n++) if (SlotUsed(SlotPath(profile, n))) c++; return c; }
+// the slot is chosen: the game's saves and The Block's files now live in it, and the game goes on from its storage device question
+void NbashSaveSlotPick(const std::string& profile, int n)
+{
+    char b[16]; snprintf(b, sizeof b, "slot%02d", n);
+    bool used = SlotUsed(SlotPath(profile, n));
+    std::error_code ec; fs::create_directories(SlotPath(profile, n), ec);
+    { std::lock_guard lk(g_slotMx); g_slotRel = "story/" + profile + "/" + b; g_pickDone = true; g_holding = false; }
+    Log("[saves] profile \"%s\", slot %d (%s) - saves in %s\n", profile.c_str(), n, used ? "continue" : "empty: a new story", NbashSlotDirRel().c_str());
+}
+// test runs: a file "nbash_autoslot" with "<profile>|<slot>" picks without the screen
+bool NbashSaveAutoPick()
+{
+    FILE* f = fopen("nbash_autoslot", "r"); if (!f) return false;
+    char l[128] = {}; fgets(l, sizeof l, f); fclose(f);
+    std::string x = l; while (!x.empty() && (x.back() == '\n' || x.back() == '\r' || x.back() == ' ')) x.pop_back();
+    size_t k = x.find('|'); if (k == std::string::npos || k == 0) return false;
+    int n = std::clamp(atoi(x.c_str() + k + 1), 1, 10); std::string prof = x.substr(0, k);
+    NbashSaveSlotPick(prof, n); return true;
 }
