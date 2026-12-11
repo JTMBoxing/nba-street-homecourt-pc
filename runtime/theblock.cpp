@@ -1705,6 +1705,31 @@ static std::string VenueNow() { std::string e; { std::lock_guard lk(g_envMx); e 
 // own fence art (top-down shots, see PROJECT_NOTES) - game/mods/theblock/fence_<court>.txt, one "x1 z1 x2 z2" line per fence run, court
 // frame. Free roam stops you at them (drivecam.cpp); the real openings in the art (hometown: the gap by the light pole beside the red
 // court, and the two ends of the field fence) are simply not listed, so you walk out where the fence really stops.
+// (v313, 11 Dec, user: "jersey back = your name, no number") - the name on the back of your jersey in the story: your created player's
+// last name as the game saved it. The Profiles save holds 3 profiles x 3 ballers, 24-byte names at 9930 + profile * 91603 +
+// baller * 25364; the career's player id is 900 + profile * 3 + baller (checked on the test save: 903 = "Junior Santos").
+std::string NbashBlockJerseyName()
+{
+    extern std::atomic<bool> g_storySession; if (!g_storySession.load()) return {};
+    std::lock_guard lk(g_mx);
+    static uint32_t forId = 0; static std::string name; static uint64_t at = 0;
+    if (!g_careerId || g_careerId < 900 || g_careerId > 908) return {};
+    if (forId == g_careerId && NbashMs() - at < 15000) return name;
+    forId = g_careerId; at = NbashMs(); name.clear();
+    std::string sl = NbashSlotDirRel(); if (sl.empty()) { const char* d = getenv("NBASH_SAVEDIR"); sl = d && *d ? d : "saves"; }
+    if (FILE* f = fopen((sl + "/Profiles/Profiles").c_str(), "rb"))
+    {
+        int k = int(g_careerId - 900); char b[25] = {};
+        if (!fseek(f, 9930 + (k / 3) * 91603 + (k % 3) * 25364, SEEK_SET) && fread(b, 1, 24, f) == 24)
+        {
+            std::string full = b; bool ok = !full.empty(); for (char c : full) if (!isalnum((unsigned char)c) && c != ' ' && c != '-' && c != '.' && c != '\'') ok = false;
+            if (ok && full != "NEWBALLER") { size_t sp = full.rfind(' '); name = sp == std::string::npos ? full : full.substr(sp + 1); for (char& c : name) c = char(toupper((unsigned char)c)); }
+        }
+        fclose(f);
+    }
+    static std::string told; if (name != told) { told = name; Log("[theblock] the name on your jersey: \"%s\" (career %u)\n", name.c_str(), g_careerId); }
+    return name;
+}
 std::string NbashVenueName() { std::lock_guard lk(g_envMx); return g_env; }   // the court folder that is loaded (renderer: its look file)
 bool NbashBlockVenueIs(const char* name) { std::lock_guard lk(g_mx); return VenueNow() == name; }
 // where the story-match camera may be (x0 x1 z0 z1, court frame): Hometown's fence; game/mods/theblock/cambounds_<court>.txt

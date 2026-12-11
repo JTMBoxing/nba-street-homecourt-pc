@@ -33,6 +33,7 @@ float NbashCraneCrop();       // blockmode.cpp: the crane's crop of the live pic
 #include <string>
 #include <unordered_map>
 std::string NbashVenueName();   // theblock.cpp: the court folder that is loaded
+std::string NbashBlockJerseyName();   // theblock.cpp: the name for the back of your jersey ("" = not in a story)
 static float g_venueLook[7] = { 1, 1, 0, 1, 1, 1, 1 }; static bool g_venueLookOn = false; static uint64_t g_venueLookVer = 0;   // look_<court>.txt (see the colour cube upload)
 
 std::string GameRoot();      // main: the folder that holds data\ and mods\
@@ -784,6 +785,101 @@ namespace
         for (size_t i = 0; i + 8 <= b.size(); i += 8) { uint64_t v; memcpy(&v, &b[i], 8); h = (h ^ v) * 1099511628211ull; }
         return h;
     }
+    // (v313, 11 Dec 2026, user: "jersey back = your name, no number") - in a story the new kits' jersey pictures are swapped for the
+    // same picture without the player's name and numbers (game/mods/theblock/jerseys/<kit>.bc1, made by tools/block/jerseyblank.py:
+    // 1024 x 1024 DXT1 blocks in the game's row order, listed in jerseys.txt by the hash of the game's picture) and YOUR name is
+    // set on the back in the kit's own lettering colour. Outside a story (pick-up games) the players keep their jerseys.
+    ID3D11ShaderResourceView* JerseyLookup(uint64_t hash, const std::vector<uint8_t>& blk, uint32_t bw, uint32_t bh)
+    {
+        struct Ent { std::string file; int cx, cy, h; uint8_t rgb[3]; std::string madeFor; ID3D11ShaderResourceView* srv = nullptr; };
+        static std::unordered_map<uint64_t, std::shared_ptr<Ent>> tab; static bool loaded = false;
+        static std::vector<std::shared_ptr<Ent>> order; static std::vector<uint8_t> sigs;      // jerseys.sig: 3072 bytes per kit, in file order
+        if (!loaded)
+        {
+            loaded = true;
+            if (FILE* f = fopen("game/mods/theblock/jerseys/jerseys.txt", "r"))
+            {
+                char l[300], code[64]; unsigned long long h0, h1; int cx, cy, hh, r, g, b;
+                while (fgets(l, sizeof l, f)) if (l[0] != '#' && sscanf(l, "%llx %llx %63s %d %d %d %d %d %d", &h0, &h1, code, &cx, &cy, &hh, &r, &g, &b) == 9)
+                { auto e = std::make_shared<Ent>(); e->file = std::string("game/mods/theblock/jerseys/") + code + ".bc1"; e->cx = cx; e->cy = cy; e->h = hh; e->rgb[0] = uint8_t(r); e->rgb[1] = uint8_t(g); e->rgb[2] = uint8_t(b); tab[h0] = e; tab[h1] = e; order.push_back(e); }
+                fclose(f);
+            }
+            if (FILE* f = fopen("game/mods/theblock/jerseys/jerseys.sig", "rb")) { sigs.resize(order.size() * 3072); if (fread(sigs.data(), 1, sigs.size(), f) != sigs.size()) sigs.clear(); fclose(f); }
+            Logf("[jersey] %zu jersey pictures can carry your name\n", tab.size() / 2);
+        }
+        std::shared_ptr<Ent> hit; { auto it = tab.find(hash); if (it != tab.end()) hit = it->second; }
+        if (!hit && bw == 256 && bh == 256 && !sigs.empty() && blk.size() >= size_t(256) * 256 * 8)
+        {   // (test: a created player's jersey picture reaches here re-made by the game - same picture, another hash) - found by its
+            // colours instead: the endpoint colours of every 8th block against each kit's list
+            uint8_t sg[3072]; int n = 0;
+            for (int gy = 0; gy < 32; gy++) for (int gx = 0; gx < 32; gx++)
+            {
+                const uint8_t* q = &blk[(size_t(gy * 8 + 4) * 256 + gx * 8 + 4) * 8]; uint16_t c0 = uint16_t(q[0] | q[1] << 8), c1 = uint16_t(q[2] | q[3] << 8);
+                sg[n++] = uint8_t((((c0 >> 11) & 31) * 255 / 31 + ((c1 >> 11) & 31) * 255 / 31) / 2); sg[n++] = uint8_t((((c0 >> 5) & 63) * 255 / 63 + ((c1 >> 5) & 63) * 255 / 63) / 2); sg[n++] = uint8_t(((c0 & 31) * 255 / 31 + (c1 & 31) * 255 / 31) / 2);
+            }
+            long long best = 1LL << 60; size_t bi = 0;
+            for (size_t k = 0; k < order.size(); k++) { long long d = 0; const uint8_t* t = &sigs[k * 3072]; for (int i = 0; i < 3072; i++) d += std::abs(int(sg[i]) - int(t[i])); if (d < best) { best = d; bi = k; } }
+            // (test: two dark gym pictures came within 12.5 of the black Iverson jersey on the average alone) - the picture must also
+            //  agree cell by cell: at most 6 % of the 1024 cells may be far off (a plain dark picture misses every trim and logo cell)
+            int farCells = 0; { const uint8_t* t = &sigs[bi * 3072]; for (int c = 0; c < 1024; c++) if (std::abs(int(sg[c * 3] - t[c * 3])) + std::abs(int(sg[c * 3 + 1] - t[c * 3 + 1])) + std::abs(int(sg[c * 3 + 2] - t[c * 3 + 2])) > 150) farCells++; }
+            { static int ln2 = 0; if (ln2++ < 60 && best < 3072 * 40) Logf("[jersey] 1024 picture %016llx: nearest %s, difference %.1f, %d cells far off\n", (unsigned long long)hash, order[bi]->file.c_str() + 27, best / 3072.0, farCells); }
+            if (best < 3072 * 26 && farCells <= 61) { hit = order[bi]; static int ln = 0; if (ln++ < 20) Logf("[jersey] picture %016llx looks like %s (difference %.1f)\n", (unsigned long long)hash, hit->file.c_str(), best / 3072.0); }
+        }
+        if (!hit) return nullptr;
+        std::string name = ::NbashBlockJerseyName(); if (name.empty()) return nullptr;
+        Ent& e = *hit;
+        if (e.srv && e.madeFor == name) return e.srv;
+        const int N = 1024; std::vector<uint8_t> bc(size_t(N) * N / 2);
+        { FILE* f = fopen(e.file.c_str(), "rb"); if (!f) return nullptr; size_t n = fread(bc.data(), 1, bc.size(), f); fclose(f); if (n != bc.size()) return nullptr; }
+        std::vector<uint8_t> px(size_t(N) * N * 4);
+        for (int by = 0; by < N / 4; by++) for (int bx = 0; bx < N / 4; bx++)
+        {   // DXT1 block -> 16 pixels
+            const uint8_t* q = &bc[(size_t(by) * (N / 4) + bx) * 8]; uint16_t c0 = uint16_t(q[0] | q[1] << 8), c1 = uint16_t(q[2] | q[3] << 8); uint32_t idx = q[4] | q[5] << 8 | q[6] << 16 | uint32_t(q[7]) << 24;
+            int pal[4][3]; auto un = [](uint16_t c, int* o) { o[0] = ((c >> 11) & 31) * 255 / 31; o[1] = ((c >> 5) & 63) * 255 / 63; o[2] = (c & 31) * 255 / 31; };
+            un(c0, pal[0]); un(c1, pal[1]);
+            for (int k = 0; k < 3; k++) { if (c0 > c1) { pal[2][k] = (2 * pal[0][k] + pal[1][k]) / 3; pal[3][k] = (pal[0][k] + 2 * pal[1][k]) / 3; } else { pal[2][k] = (pal[0][k] + pal[1][k]) / 2; pal[3][k] = 0; } }
+            for (int i = 0; i < 16; i++) { int s = (idx >> (2 * i)) & 3; uint8_t* o = &px[((size_t(by) * 4 + i / 4) * N + bx * 4 + i % 4) * 4]; o[0] = uint8_t(pal[s][0]); o[1] = uint8_t(pal[s][1]); o[2] = uint8_t(pal[s][2]); o[3] = 255; }
+        }
+        {   // the name: bold capitals, set with Windows' own text drawing at 2x and worked in with soft edges; never wider than 300 px
+            const int TW = 800, TH = 160; BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = TW; bi.bmiHeader.biHeight = -TH; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+            void* bits = nullptr; HDC dc = CreateCompatibleDC(nullptr); HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (dc && bm && bits)
+            {
+                HGDIOBJ ob = SelectObject(dc, bm); memset(bits, 0, size_t(TW) * TH * 4);
+                int fh = int(e.h * 2 / 0.72f); SIZE sz{}; HFONT font = nullptr; int wq = 0;
+                for (int tries = 0; tries < 6; tries++)
+                {
+                    if (font) DeleteObject(font);
+                    font = CreateFontA(-fh, wq, 0, 0, FW_HEAVY, 0, 0, 0, ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, "Arial Black");
+                    SelectObject(dc, font); SetTextCharacterExtra(dc, 3); GetTextExtentPoint32A(dc, name.c_str(), int(name.size()), &sz);
+                    if (sz.cx <= 600) break;
+                    TEXTMETRICA tm{}; GetTextMetricsA(dc, &tm); wq = std::max(4, int(tm.tmAveCharWidth * 600 / sz.cx));      // narrower letters for a long name
+                }
+                SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255, 255, 255)); TEXTMETRICA tm{}; GetTextMetricsA(dc, &tm);
+                int tx = (TW - sz.cx) / 2, ty = (TH - tm.tmHeight) / 2; TextOutA(dc, tx, ty, name.c_str(), int(name.size())); GdiFlush();
+                const uint8_t* tb = (const uint8_t*)bits; int capMid = ty + tm.tmAscent - int(tm.tmAscent - tm.tmInternalLeading) / 2;     // middle of the capitals
+                for (int y = 0; y < TH / 2; y++) for (int x = 0; x < TW / 2; x++)
+                {
+                    int cov = (tb[((y * 2) * TW + x * 2) * 4 + 1] + tb[((y * 2) * TW + x * 2 + 1) * 4 + 1] + tb[((y * 2 + 1) * TW + x * 2) * 4 + 1] + tb[((y * 2 + 1) * TW + x * 2 + 1) * 4 + 1]) / 4;
+                    if (!cov) continue;
+                    int dx = e.cx - TW / 4 + x, dyTop = e.cy - capMid / 2 + y; if (dx < 0 || dx >= N || dyTop < 0 || dyTop >= N) continue;
+                    uint8_t* o = &px[(size_t(N - 1 - dyTop) * N + dx) * 4];          // (the game's rows run bottom-up)
+                    for (int k = 0; k < 3; k++) o[k] = uint8_t((o[k] * (255 - cov) + e.rgb[k] * cov) / 255);
+                }
+                SelectObject(dc, ob); if (font) DeleteObject(font);
+            }
+            if (bm) DeleteObject(bm); if (dc) DeleteDC(dc);
+        }
+        SafeRelease(e.srv);
+        D3D11_TEXTURE2D_DESC td{}; td.Width = N; td.Height = N; td.MipLevels = 0; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ID3D11Texture2D* t = nullptr; if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &t))) return nullptr;
+        g_ctx->UpdateSubresource(t, 0, nullptr, px.data(), N * 4, 0);
+        if (FAILED(g_dev->CreateShaderResourceView(t, nullptr, &e.srv))) { t->Release(); e.srv = nullptr; return nullptr; }
+        g_ctx->GenerateMips(e.srv); t->Release(); e.madeFor = name;
+        Logf("[jersey] %s: your name \"%s\" is on the back\n", e.file.c_str(), name.c_str());
+        return e.srv;
+    }
     ID3D11ShaderResourceView* HdLookup(uint64_t hash)
     {
         static std::unordered_map<uint64_t, ID3D11ShaderResourceView*> loaded;      // nullptr = no file / failed
@@ -983,7 +1079,9 @@ namespace
             uint64_t bhash = HdHash(blocks);
             static const bool hdLog = getenv("NBASH_HDLOG") != nullptr;
             if ((hdLog || w >= 1024) && ct.uploads == 1) Logf("[hd] game texture %ux%u dxgi %u: %016llx\n", w, h, unsigned(fi.dxgi), (unsigned long long)bhash);
-            if (ID3D11ShaderResourceView* hd = HdLookup(bhash))
+            ID3D11ShaderResourceView* hd = JerseyLookup(bhash, blocks, bw, bh);
+            if (!hd) hd = HdLookup(bhash);
+            if (hd)
             {
                 SafeRelease(ct.srv); SafeRelease(ct.tex); SafeRelease(ct.mipSrv); SafeRelease(ct.mipUav); SafeRelease(ct.mipTex);
                 hd->AddRef(); ct.srv = hd; ct.width = 0; ct.height = 0; ct.contentHash = hsh;      // width 0: a later change of the game texture builds a normal one again
