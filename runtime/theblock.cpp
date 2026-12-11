@@ -454,6 +454,22 @@ namespace
             for (auto& p : g_people) if (CrewOfPerson(p) == i) { float d = std::hypot(g_ux - p.at.x, g_uz - p.at.z); if (d < best) { best = d; who = &p; } }
             if (who) { live.push_back({ i, who->at }); g_crews[i].speaker = who->id; } else g_crews[i].speaker = 0;
         }
+        // (v309, 11 Dec 2026: the round's BOSS GAME - an NBA crew, e.g. Carmelo Anthony's - had nobody on the court to speak for it, so it
+        //  could never be started from free roam and the story could not move on.) A challenge nobody on the court belongs to is
+        //  brought to you by one of the ballers hanging around (the lowest id not speaking for anything else): walk up, Y.
+        if (!NbashRecruitRoam())
+            for (int i = 0; i < (int)g_crews.size(); i++)
+            {
+                if (g_crews[i].speaker || g_crews[i].hubIdx <= 0) continue;
+                const Person* who = nullptr;
+                for (auto& p : g_people)
+                {
+                    if (p.rel != 0 || CrewOfPerson(p) >= 0) continue;
+                    bool used = false; for (auto& c : g_crews) if (c.speaker == p.id) used = true;
+                    if (!used && (!who || p.id < who->id)) who = &p;
+                }
+                if (who) { live.push_back({ i, who->at }); g_crews[i].speaker = who->id; }
+            }
         { std::string names; for (auto& p : g_people) if (p.rel == 1) { std::string n = NameOf(p.id); if (!n.empty()) names += (names.empty() ? "" : ", ") + n; }
           for (auto& c : g_crews) if (c.hubIdx == 0 && !names.empty()) c.names = names; }     // the loaded challenge: the crew the game really put out
         g_live = live;
@@ -472,6 +488,11 @@ namespace
             std::vector<std::string> n; { size_t a = 0; while (true) { size_t b = c.names.find(", ", a); n.push_back(c.names.substr(a, b == std::string::npos ? b : b - a)); if (b == std::string::npos) break; a = b + 2; } }
             std::string sp = Speaker(c); auto it = std::find(n.begin(), n.end(), sp); if (it != n.end()) std::rotate(n.begin(), it, it + 1);
             for (size_t i = 0; i < n.size(); i++) who += (i == 0 ? "" : i + 1 == n.size() ? " & " : ", ") + n[i];
+        }
+        else if (c.kind == "boss" && c.names.find(", ") != std::string::npos)
+        {   // the boss crew by name (they are not on the court: one of the ballers hanging around brings their call-out)
+            who = c.names; size_t k = who.rfind(", "); who = who.substr(0, k) + " & " + who.substr(k + 2);
+            return who + " Run This Playground. Beat Them In A Boss Game To Move Up.";
         }
         else { std::string lead = c.ids.empty() ? std::string() : NameOf(c.ids[0]); if (lead.empty()) return c.desc; who = lead + (c.kind == "boss" ? " And His Crew" : " And Two Local Ballers"); }
         size_t a = c.desc.find("Against ");

@@ -876,6 +876,7 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
                         if (sa >= 0) W32(e + 76, (uint32_t)sa); if (sb >= 0) W32(e + 80, (uint32_t)sb); continue;
                     }
                 }
+                { int an = 0; if (sscanf(x.c_str(), "accept %d", &an) == 1) { Log("[roam] test: accepting hub challenge %d\n", an); NbashStoryRoamAccept(an); continue; } }
                 if (x == "win" || x == "lose")
                 {   // test help: the real score (found 11 Dec: HUD entry - 288 -> match object, +11984 -> rules, +20 -> team records, points at
                     // +4 (yours) and +16) is set past any target, so the match ends at once
