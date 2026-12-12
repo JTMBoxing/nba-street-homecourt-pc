@@ -624,6 +624,7 @@ namespace
     enum { kJerseys, kShorts, kShoes, kSocks, kArms, kHeadbands, kLegs, kMoreAcc, kArmsR, kLegsR, kOwnAcc, kCuts, kNumCats };
     const uint32_t kOwnOffKey = 0x0000B10C;   // the "take them off" item of kOwnAcc (not a real part)
     std::vector<StoreCat> g_cats; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
+    std::map<uint32_t, std::string> g_partName;     // part hash -> mesh / file name (logs)
     std::string PersonLabel(const std::string& code)
     {
         static const std::map<std::string, std::string> k = {
@@ -664,6 +665,7 @@ namespace
             {
                 M m; m.h = be(d, o); m.slot = be(d, o + 8); m.mesh = std::string((const char*)&d[o + 14], strnlen((const char*)&d[o + 14], 60)); m.tex = std::string((const char*)&d[o + 78], strnlen((const char*)&d[o + 78], 60));
                 if (m.slot <= 10) g_partSlot[m.h] = int(m.slot);
+                g_partName[m.h] = m.mesh + " / " + m.tex;
                 if ((m.h >> 20) == 0x1EB) mods.push_back(m);
             }
         }
@@ -758,7 +760,7 @@ namespace
                 uint32_t h = be(d, o), id = be(d, o + 4), slot = be(d, o + 8); if (!h || id >= 64 || slot > 9) continue;
                 const char* nm = (const char*)&d[o + 16]; size_t len = strnlen(nm, 40); if (len < 6 || len >= 40 || !strstr(nm, ".f1")) continue;
                 bool ok = true; for (size_t i = 0; i < len; i++) if (nm[i] < 32 || nm[i] > 126) ok = false; if (!ok) continue;
-                g_partSlot[h] = int(slot);
+                g_partSlot[h] = int(slot); if (!g_partName.count(h)) g_partName[h] = nm;
                 if ((h >> 20) == 0x1EB) continue;     // the new kits' own records (tools/block/blockcpkits.py) - listed above already
                 if ((h >> 20) == 0x1EC) { if (o + 632 <= d.size() && !memcmp(&d[o + 620], "COLR", 4)) colourOf[be(d, o + 624)].push_back(h); continue; }   // a colour of a part
                 int cat = slot == 5 ? kJerseys : slot == 6 ? kShorts : slot == 7 ? kShoes : slot == 8 ? kMoreAcc : slot == 1 ? kCuts : -1; if (cat < 0) continue;
@@ -1477,15 +1479,69 @@ bool NbashBlockTakeLookRebuild()
 }
 static uint64_t g_lookAppliedAt = 0;     // when your look last went through a build of your player (v319)
 void NbashBlockLookRetry() { std::lock_guard lk(g_mx); g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 250; }
+// v325 (12 Dec 2026, user: "the ballers are naked in the game the clothes should be randomized"): every street baller the story builds
+// (crews, recruits, the extra players) comes with the same bare-chest top, B734BEEF. Anyone but you who wears it gets an outfit from
+// the stores - a top and shorts, mostly of one team, home or away - picked from his own head part, so he wears the same clothes every
+// time he is built. (Called with g_mx held, parts loaded.)
+static bool DressBaller(uint32_t* w)
+{
+    constexpr uint32_t kBareTop = 0xB734BEEFu;
+    int topAt = -1; for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it != g_partSlot.end() && it->second == 5) { topAt = i; break; } }
+    if (topAt < 0 || w[topAt] != kBareTop) return false;
+    // (only the team kits: with the game's own create-a-player tops / shorts the court never finished loading - tested 12 Dec)
+    static std::vector<const StoreItem*> J, H; static bool lists = false;
+    if (!lists)
+    {
+        lists = true;
+        auto kit = [](const StoreItem& it, const char* what) { return it.name.size() > strlen(what) && it.name.compare(it.name.size() - strlen(what), strlen(what), what) == 0 && (it.parts[0].second >> 20) == 0x1EB; };
+        for (auto& it : g_cats[kJerseys].items) if (kit(it, " jersey")) J.push_back(&it);
+        for (auto& it : g_cats[kShorts].items) if (kit(it, " shorts")) H.push_back(&it);
+        Log("[look] outfits for the ballers: %zu team jerseys, %zu team shorts\n", J.size(), H.size());
+    }
+    if (J.empty() || H.empty()) return false;
+    uint32_t r = w[3] * 2654435761u ^ 0x5bd1e995u;
+    auto next = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return r; };
+    // the jersey: any store top but the bare one
+    const StoreItem* top = J[next() % J.size()];
+    auto partsOf = [&](const StoreItem& it, int colour) -> std::vector<std::pair<int, uint32_t>> {
+        if (!it.alts.empty() && !it.colours.empty()) { auto a = it.alts.find(it.colours[size_t(colour) % it.colours.size()]); if (a != it.alts.end()) return a->second; }
+        auto p = it.parts; if (!it.colours.empty()) p[0].second = it.colours[size_t(colour) % it.colours.size()]; return p; };
+    int colour = int(next() % 8);
+    // shorts: the same team's (3 in 4 times) when it has them, else any
+    const StoreItem* shorts = nullptr;
+    std::string team = top->name; size_t sp = team.rfind(" jersey"); if (sp != std::string::npos) team = team.substr(0, sp); else team.clear();
+    if (!team.empty() && next() % 4 != 0) for (auto* h : H) if (h->name == team + " shorts") shorts = h;
+    if (!shorts) shorts = H[next() % H.size()];
+    std::vector<std::pair<int, uint32_t>> want = partsOf(*top, colour), ws = partsOf(*shorts, colour);
+    want.insert(want.end(), ws.begin(), ws.end());
+    std::vector<uint32_t> acc;
+    for (auto& [sl, h] : want)
+    {
+        if (sl == 8) { acc.push_back(h); continue; }
+        for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it != g_partSlot.end() && it->second == sl) { w[i] = h; break; } }
+    }
+    // the jersey / shorts pieces go in first; his own accessories keep the places left
+    std::vector<uint32_t> own; for (int i = 8; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (w[i] && it != g_partSlot.end() && it->second == 8) { own.push_back(w[i]); w[i] = 0; } }
+    for (uint32_t a : own) if (std::find(acc.begin(), acc.end(), a) == acc.end()) acc.push_back(a);
+    size_t k = 0; for (int i = 8; i < 17 && k < acc.size(); i++) if (!w[i]) w[i] = acc[k++];
+    static int n = 0; if (n++ < 30) Log("[look] baller with head %08X dressed: %s + %s (colour %d)\n", w[3], top->name.c_str(), shorts->name.c_str(), colour);
+    return true;
+}
 bool NbashBlockLookApply(uint32_t* w, bool mine)
 {
     std::lock_guard lk(g_mx); EnsureLoaded(); LoadLook(); LoadParts();
+    {   // v325 research: what every built player wears (first 40 builds)
+        static int n = 0; if (n++ < 40) { std::string t; char b[200]; for (int i = 0; i < 17; i++) { if (!w[i]) continue; auto sl = g_partSlot.find(w[i]); auto nm = g_partName.find(w[i]);
+            snprintf(b, sizeof b, " [%d:%08X s%d %s]", i, w[i], sl == g_partSlot.end() ? -1 : sl->second, nm == g_partName.end() ? "?" : nm->second.c_str()); t += b; }
+            Log("[look] build%s:%s\n", mine ? " (yours, stores)" : "", t.c_str()); }
+    }
     auto effective = [&](int cat) -> const StoreItem* { uint32_t key = (cat == g_prevCat) ? g_prevKey : S.pick[cat]; return ItemOf(cat, key); };
     const StoreItem* cut = effective(kCuts); uint32_t cutPick = S.pick[kCuts];
     // a build the stores asked for is your player for sure: his own head part is how he is known in every other build (a new career
     // with a different head takes over). The game writes the look it built back into your player's record, so after a cut his
     // record carries the cut's head.
     if (mine && w[3] && w[3] != S.lookHead && w[3] != cutPick) { S.lookHead = w[3]; for (uint32_t& o : S.base) o = 0; S.baseAccSeen = false; SaveLook(); Log("[store] your player: head part %08X\n", w[3]); }
+    if (S.lookHead && !mine && w[3] != S.lookHead && (!cutPick || w[3] != cutPick)) return DressBaller(w);
     if (!S.lookHead || (w[3] != S.lookHead && (!cutPick || w[3] != cutPick))) return false;
     {   // your own parts, the first time they are seen (before anything from the stores is on him)
         bool got = false, any = false; for (uint32_t pk : S.pick) if (pk) any = true;
@@ -1711,6 +1767,8 @@ bool NbashBlockNpcSpot(int i, float& x, float& z)
 // 5 Dec 2026: the ballers on the court are real players - at launch the leaders of the challengers this round (first 5) are put into
 // the game's own selected-player slots (blockmode.cpp), so the practice set-up loads THEM; out = player ids in on-court order
 static const char* CourtFolder(int venue) { switch (venue) { case 1: return "hometown_playground"; case 2: return "goat"; case 3: return "venice"; case 4: return "franklin"; case 5: return "dirt_bowl"; default: return ""; } }
+// blockmode.cpp (v325, court intro videos): the court about to be played - the story's court (bus stop), else the one loaded last
+std::string NbashBlockCourtForIntro() { std::lock_guard lk(g_mx); EnsureLoaded(); const char* f = CourtFolder(S.court); if (*f) return f; std::lock_guard lk2(g_envMx); return g_env; }
 // (v310, 11 Dec, user: the next story courts must work like the first) - the fence, solid boxes, ground heights and crowd zones belong
 // to the court that is LOADED (the story moves you to Franklin, Cloverdale...), not to the court picked on the Block's own menu.
 // A court with no data files simply has no walls of ours.

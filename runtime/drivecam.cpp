@@ -2353,6 +2353,16 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                         else { float ox = nx - kx, oz = nz - kz, ol = std::hypot(ox, oz); if (ol < 1e-4f) { ox = qx * side; oz = qz * side; ol = 1; } nx = kx + ox / ol * back; nz = kz + oz / ol * back; }   // round the end post
                         moved = true;
                     }
+                {   // v325: the background game's ballers are solid too (gpu.cpp NbashGhostSpots): you are kept 0.6 m from each
+                    bool NbashGhostSpots(std::vector<std::array<float, 2>>&); static std::vector<std::array<float, 2>> gs;
+                    if (NbashGhostSpots(gs))
+                        for (auto& g : gs)
+                        {
+                            float ox = nx - g[0], oz = nz - g[1], d = std::hypot(ox, oz); if (d >= 0.55f) continue;
+                            if (d < 1e-3f) { ox = lx - g[0]; oz = lz - g[1]; d = std::hypot(ox, oz); if (d < 1e-3f) { ox = 1; oz = 0; d = 1; } }
+                            nx = g[0] + ox / d * 0.6f; nz = g[1] + oz / d * 0.6f; moved = true;
+                        }
+                }
                 if (moved)
                 {
                     float wx = nx, wy = 0, wz = nz;

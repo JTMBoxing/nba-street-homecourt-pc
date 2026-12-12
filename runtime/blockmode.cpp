@@ -1437,3 +1437,50 @@ void NbashMemGrep(uint8_t* base)
     Log("[memgrep] '%s': %d hits\n", want, hits);
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// v325 (12 Dec 2026, user: "the intro videos to every court are off - they are playing randomly and not matching the appropriate
+// court"). Before a match the game's sub_821EA848(screen, name out) picks the video: one of 13 pros' hometown pieces at random
+// (rand() % 13 from the table at 0x825605E8 - Bibby's Shadow Mountain, Taurasi, LeBron's Akron, Rip's Coatesville, Melo's Cloverdale
+// ...), whatever the court. Now the court decides: game\mods\theblock\court_intros.txt, one line per court folder:
+//   <court> <video> [<video> ...]   (several = taken in turn, one per visit; "none" = no video)
+// A court not in the file plays no video.
+std::string NbashBlockCourtForIntro();
+extern "C" PPC_FUNC(__imp__sub_821EA848);
+PPC_FUNC(sub_821EA848)
+{
+    uint32_t out = ctx.r4.u32;
+    __imp__sub_821EA848(ctx, base);
+    if (!GuestOk(out)) return;
+    char orig[64] = {}; for (int i = 0; i < 63; i++) { orig[i] = char(R8(out + i)); if (!orig[i]) break; }
+    if (!orig[0]) return;                                    // the game chose no video: nothing to change
+    static std::map<std::string, std::vector<std::string>> table; static bool loaded = false; static std::map<std::string, size_t> turn;
+    if (!loaded)
+    {
+        loaded = true;
+        if (FILE* f = fopen("game/mods/theblock/court_intros.txt", "r"))
+        {
+            char ln[512];
+            while (fgets(ln, sizeof ln, f))
+            {
+                if (ln[0] == '#') continue;
+                std::vector<std::string> w; char* t = strtok(ln, " \t\r\n"); while (t) { w.push_back(t); t = strtok(nullptr, " \t\r\n"); }
+                if (w.size() >= 2) table[w[0]] = std::vector<std::string>(w.begin() + 1, w.end());
+            }
+            fclose(f);
+        }
+        Log("[intro] court videos set for %zu courts\n", table.size());
+    }
+    std::string court = NbashBlockCourtForIntro(), pick;
+    auto it = table.find(court);
+    if (it != table.end() && !it->second.empty()) { pick = it->second[turn[court]++ % it->second.size()]; if (pick == "none") pick.clear(); }
+    // keep the game's own form of the name: the table entry may carry a path / suffix around the bare name
+    std::string o = orig, name = pick;
+    if (!pick.empty())
+    {
+        size_t s0 = o.find_last_of("\\/"); s0 = s0 == std::string::npos ? 0 : s0 + 1; size_t e = o.find("_ntsc", s0); if (e == std::string::npos) e = o.find('.', s0); if (e == std::string::npos) e = o.size();
+        name = o.substr(0, s0) + pick + o.substr(e);
+    }
+    for (size_t i = 0; i <= name.size() && i < 255; i++) W8(out + uint32_t(i), i < name.size() ? uint8_t(name[i]) : 0);
+    Log("[intro] court %s: the game picked '%s' - playing %s\n", court.c_str(), orig, name.empty() ? "no video" : ("'" + name + "'").c_str());
+}

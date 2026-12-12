@@ -1038,6 +1038,14 @@ static uint32_t OpenCommon(uint32_t handlePtr, uint32_t objAttr, uint32_t iosb, 
             }
     }
     Log("[file] open %s%s (thread %u)\n", name.c_str(), of->dir ? " (folder)" : "", t_thread ? t_thread->id : 0);
+    if (name.find("movies") != std::string::npos && name.find(".vp6") != std::string::npos && t_thread && t_thread->ctx)
+    {   // v325 research (user: the courts' intro videos play at random, not the court's own): who opens a movie
+        char chain[512]; int n = 0; uint32_t frame = t_thread->ctx->r1.u32;
+        for (int depth = 0; depth < 24 && frame >= 0x40000000 && frame < 0x7F000000 && n < 480; depth++)
+        { uint32_t back = R32(frame); if (back <= frame || back - frame > 0x100000) break; uint32_t ret = R32(back - 8);
+          if (ret >= PPC_CODE_BASE && ret < PPC_CODE_BASE + PPC_CODE_SIZE) n += snprintf(chain + n, sizeof(chain) - n, " %08X", ret); frame = back; }
+        chain[n] = 0; Log("[movie] %s opened from:%s\n", name.c_str(), chain);
+    }
     {   // The Block: remember which court's environment was opened last (data\environment\<court>\environment.big)
         extern void NbashNoteEnvironment(const std::string&); NbashNoteEnvironment(name);
     }

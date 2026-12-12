@@ -14,6 +14,7 @@ int NbashFps();
 #include <mutex>
 #include <string>
 #include <filesystem>
+#include <array>
 #include <set>
 bool NbashRoamActive(); bool NbashRoamLoading(); std::string NbashVenueName(); void NbashBlockUserPos(float& x, float& z);   // blockmode.cpp, theblock.cpp (background game per court)
 #ifdef _WIN32
@@ -304,6 +305,7 @@ namespace
         std::vector<std::vector<uint32_t>> ballFrames; std::vector<uint32_t> recBall;
     } g_gh;
     int g_ballLogFrames = 0;
+    std::mutex g_ghSpotsMx; std::vector<std::array<float, 2>> g_ghSpots;   // ghosts' places this frame (court metres)
     float g_ghCourtD[2] = {}; bool g_ghCourtSet = false;   // background game: world = court + d (court file line "court")
     const uint64_t kExportAccVs = 15258508025455063281ull;
     constexpr int kAccBones = 28;
@@ -443,7 +445,7 @@ namespace
         d.init = dc.initiator; d.dmaB = dc.dmaBase; d.dmaS = dc.dmaSize; d.pass = PassKey(g_regs.data()); return d;
     }
     render::DrawCall GhCall(const GhDraw& d, const std::vector<uint32_t>& regs) { return render::DrawCall{ regs.data(), &d.vs, &d.ps, d.vsH, d.psH, d.init, d.dmaB, d.dmaS }; }
-    void GhostForgetDonors() { g_donors.clear(); g_donorOfBase.clear(); g_liveBase.clear(); g_grpDonor.clear(); g_ghostPart.clear(); g_ghostDonor.clear(); }
+    void GhostForgetDonors() { { std::lock_guard lk(g_ghSpotsMx); g_ghSpots.clear(); } g_donors.clear(); g_donorOfBase.clear(); g_liveBase.clear(); g_grpDonor.clear(); g_ghostPart.clear(); g_ghostDonor.clear(); }
     // a live export draw: which donor, and (every ~2 s) copy it
     void GhostCacheExport(const render::DrawCall& live, int grp, bool firstOfGroup)
     {
@@ -504,6 +506,15 @@ namespace
         if (!g_gh.scratch) g_gh.scratch = AllocPhysical(GhostState::kScratch);
         size_t fi = size_t((sw - g_gh.playStart) % g_gh.frames.size());
         const auto& fr = g_gh.frames[fi];
+        {   // where the ghosts stand this frame, court metres (drivecam.cpp keeps you from walking through them)
+            std::vector<std::array<float, 2>> at; const float* g = g_gh.spot;
+            if (g_ghCourtSet) for (int k = 0; k < g_gh.tracks; k++) if (size_t(k) < fr.size() && !fr[k].empty())
+            {
+                float x = FBits(fr[k][(116 - kBoneLo) * 4]) - g[4], z = FBits(fr[k][(116 - kBoneLo) * 4 + 2]) - g[5];
+                at.push_back({ x * g[6] - z * g[7] + g[4] + g[0] - g_ghCourtD[0], x * g[7] + z * g[6] + g[5] + g[2] - g_ghCourtD[1] });
+            }
+            std::lock_guard lk(g_ghSpotsMx); g_ghSpots.swap(at);
+        }
         for (int k = 0; k < g_gh.tracks; k++)
         {
             if (size_t(k) >= fr.size() || fr[k].empty()) continue;
@@ -1166,3 +1177,6 @@ IMPORT(VdSwap)
     for (uint32_t i = 3; i < 64; i++) W32(buf + i * 4, 0);
     RETURN(0);
 }
+
+// drivecam.cpp (free roam): where the background game's ballers stand now, court metres - they are solid
+bool NbashGhostSpots(std::vector<std::array<float, 2>>& out) { std::lock_guard lk(g_ghSpotsMx); out = g_ghSpots; return !out.empty(); }

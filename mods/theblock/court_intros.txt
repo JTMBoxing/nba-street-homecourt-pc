@@ -1,0 +1,22 @@
+# The Block (v325): which video plays before a game on each court (read by runtime/blockmode.cpp).
+#   <court folder> <video> [<video> ...]    several = taken in turn, one per visit; "none" = no video
+# The game itself picked one of 13 pros' hometown pieces at random before every game, whatever the court. Only these courts have
+# a video of their own (seen frame by frame, 12 Dec 2026):
+#   ash_park     Coatesville - Rip Hamilton's park (ash_park; rip01..rip04 are more of his)
+#   cloverdale   Baltimore - Carmelo Anthony's Cloverdale courts (cloverdale, cloverdale_shrt; melo01..melo03 are more of his)
+#   rupert_bell  Winston-Salem - Chris Paul's Rupert Bell rec center (rupert)
+#   hometown_gym the H gym (spj_intro)
+# The rest are other pros' home parks that are not courts in this game (bibby, diana, perkins, hillcrest, bolden_mack, lonnie)
+# and marm07 is an ad - they can be put on a court here if you like one for it. A court not listed plays no video.
+ash_park ash_park rip01 rip02 rip03 rip04
+cloverdale cloverdale melo01 melo02 melo03
+cloverdale_tourney cloverdale_shrt
+rupert_bell rupert
+hometown_gym spj_intro
+hometown_playground none
+goat none
+venice none
+franklin none
+dirt_bowl none
+rucker none
+nike_gym none
