@@ -256,6 +256,36 @@ namespace
         }
         g_cap.drawIndex++;
     }
+    // ---------------------------------------------------------------- background game ("ghost" ballers), step 0: proof
+    // (12 Dec 2026, user: extra ballers - not the ones to recruit / challenge - have a game in the background. The game world only
+    //  holds six players, so the extra ones are DRAWN by us: the game skins every player on the graphics chip into a buffer of finished
+    //  world-space points (20 bytes each: x y z as floats + 8 packed bytes) and then draws that buffer with vertex shader ..522780 /
+    //  pixel shader ..755166, the buffer in vertex fetch slot 95. A second draw with another buffer of points is another baller.)
+    //  Step 0, file "nbash_ghosttest": every such draw is repeated 3 m to the side - checks that a re-issued draw works.
+    const uint64_t kGhostVs = 88257059172522780ull, kGhostPs = 10598609707274755166ull;
+    void GhostAfterDraw(const render::DrawCall& live)
+    {
+        static const bool on = std::filesystem::exists("nbash_ghosttest"); if (!on) return;
+        // (second try: the players are not drawn with ..522780 - that is the crowd. A player's draw is any draw whose slot-95 buffer was
+        //  written by this frame's skinning pass: the shadow pass and the main pass both read it.)
+        static uint32_t scratch = AllocPhysical(4u << 20); static std::vector<uint32_t> r; if (!scratch) return;
+        uint32_t d0 = g_regs[0x4800 + 95 * 2], d1 = g_regs[0x4800 + 95 * 2 + 1];
+        if ((d0 & 3) != 3) return;
+        uint32_t addr = d0 & 0x1FFFFFFC, bytes = ((d1 >> 2) & 0xFFFFFF) * 4; if (!bytes || bytes > (4u << 20) || bytes % 20) return;
+        uint8_t* dst = G2H(scratch); static std::vector<uint32_t> rb;
+        if (render::ReadExported(addr, bytes, rb)) memcpy(dst, rb.data(), bytes); else return;     // (only what was skinned this frame: the players)
+        for (uint32_t o = 0; o < bytes; o += 20) { uint32_t u; memcpy(&u, dst + o, 4); u = __builtin_bswap32(u); float x; memcpy(&x, &u, 4); x += 3.0f; memcpy(&u, &x, 4); u = __builtin_bswap32(u); memcpy(dst + o, &u, 4); }
+        r = g_regs; r[0x4800 + 95 * 2] = (scratch & 0x1FFFFFFC) | (d0 & 0xE0000003);
+        render::DrawCall dc = live; dc.regs = r.data();
+        render::Draw(dc);
+        static int n = 0;
+        if (n++ < 12)
+        {
+            auto f = [&](uint32_t o) { uint32_t u; memcpy(&u, dst + o, 4); u = __builtin_bswap32(u); float x; memcpy(&x, &u, 4); return x; };
+            std::string sl; for (int k = 92; k <= 95; k++) { char t[40]; snprintf(t, sizeof t, " %d:%08X/%u", k, g_regs[0x4800 + k * 2] & ~3u, ((g_regs[0x4800 + k * 2 + 1] >> 2) & 0xFFFFFF) * 4); sl += t; }
+            Log("[ghost] test: draw vs %llu ps %llu, %u bytes in slot 95 (%08X); first point %.2f %.2f %.2f / %.2f %.2f; slots%s\n", (unsigned long long)live.vsHash, (unsigned long long)live.psHash, bytes, addr, f(0) - 3.0f, f(4), f(8), f(12), f(16), sl.c_str());
+        }
+    }
     void CaptureEndFrame()
     {
         if (!g_cap.active) return;
@@ -485,6 +515,7 @@ namespace
                 auto t0 = std::chrono::steady_clock::now();
                 render::Draw(dc);
                 g_drawNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+                GhostAfterDraw(dc);
             }
 #endif
             g_draws++;

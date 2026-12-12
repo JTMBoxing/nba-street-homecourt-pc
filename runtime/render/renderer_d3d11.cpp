@@ -43,6 +43,7 @@ using namespace xe::gpu;
 
 void NbashStatsDraw(ID3D11Device*, ID3D11DeviceContext*);
 ID3DBlob* NbashCompileShader(const char* src, const char* name, const char* profile, const char* entry);
+extern std::atomic<bool> g_captureRequest;   // gpu.cpp: save the next frame (draws, registers, memory) under capture\frameN
 namespace render
 {
 uint8_t* (*PhysToHost)(uint32_t physical) = nullptr;
@@ -2274,6 +2275,28 @@ void Draw(const DrawCall& d)
     Mark(7);
 }
 
+// Background game recorder: the finished (skinned) points of a player live only on the graphics card - this reads a stretch of them
+// back as the dwords guest memory would hold. Slow (a copy to a staging texture and a wait), used while RECORDING only.
+bool ReadExported(uint32_t guestAddr, uint32_t bytes, std::vector<uint32_t>& out)
+{
+    uint32_t row = 0, x0 = 0; if (!g_arena || !bytes || !ArenaLocate(guestAddr, bytes, row, x0)) return false;
+    uint32_t n = (bytes + 3) / 4, rows = (x0 + n + kVmemRowDwords - 1) / kVmemRowDwords;
+    static ID3D11Texture2D* stage = nullptr; static uint32_t stageRows = 0;
+    if (!stage || stageRows < rows)
+    {
+        if (stage) stage->Release();
+        D3D11_TEXTURE2D_DESC td{}; td.Width = kVmemRowDwords; td.Height = stageRows = std::max<uint32_t>(rows, 256); td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R32_UINT;
+        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &stage))) { stage = nullptr; return false; }
+    }
+    D3D11_BOX box{ 0, row, 0, kVmemRowDwords, row + rows, 1 };
+    g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, g_arena, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE m; if (FAILED(g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m))) return false;
+    out.resize(n);
+    for (uint32_t i = 0; i < n; i++) { uint32_t dw = x0 + i; out[i] = *(const uint32_t*)((const uint8_t*)m.pData + size_t(dw / kVmemRowDwords) * m.RowPitch + size_t(dw % kVmemRowDwords) * 4); }
+    g_ctx->Unmap(stage, 0);
+    return true;
+}
 bool ExportedOverlap(uint32_t addr, uint32_t bytes)
 {
     addr &= 0x1FFFFFFF;
@@ -2799,6 +2822,7 @@ void Present(uint32_t frontBuffer)
     // the newest build), "nbash_quit" just closes the program.
     if (g_frame % 30 == 15)
     {
+        if (GetFileAttributesA("nbash_capnow") != INVALID_FILE_ATTRIBUTES) { DeleteFileA("nbash_capnow"); ::g_captureRequest = true; Logf("[render] capture of the next frame asked for\n"); }
         if (GetFileAttributesA("nbash_quit") != INVALID_FILE_ATTRIBUTES) { DeleteFileA("nbash_quit"); Logf("[render] remote quit\n"); ExitProcess(0); }
         if (GetFileAttributesA("nbash_restart") != INVALID_FILE_ATTRIBUTES)
         {

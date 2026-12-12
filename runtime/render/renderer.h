@@ -30,6 +30,8 @@ namespace render
     // true if [addr, addr+bytes) overlaps memory written by GPU memory export (replay uses this
     // to keep captured snapshots from overwriting freshly exported vertex data)
     bool ExportedOverlap(uint32_t addr, uint32_t bytes);
+    // reads back vertex data that this frame's memory export left on the graphics card (false: that range was not exported)
+    bool ReadExported(uint32_t guestAddr, uint32_t bytes, std::vector<uint32_t>& out);
     extern void (*LogFn)(const char* text);
     // Tiled rendering collapse: a surface drawn in screen pieces (window offsets) last frame is
     // drawn once at full size: 0 = normal, 1 = first piece (draw everything, full scissor),
