@@ -46,6 +46,7 @@ ID3DBlob* NbashCompileShader(const char* src, const char* name, const char* prof
 extern std::atomic<bool> g_captureRequest;   // gpu.cpp: save the next frame (draws, registers, memory) under capture\frameN
 namespace render
 {
+extern float g_ghost[8];
 uint8_t* (*PhysToHost)(uint32_t physical) = nullptr;
 void (*LogFn)(const char* text) = nullptr;
 
@@ -1679,6 +1680,22 @@ void Draw(const DrawCall& d)
     if (!count || !d.vs || !d.ps) return;
     CachedShader* vs = GetShader(false, d.vsHash, *d.vs);
     CachedShader* ps = GetShader(true, d.psHash, *d.ps);
+    {   // research: a file "nbash_hidedraw" holding shader hashes -> draws with those shaders are left out (to see what they are); empty file = none
+        static uint64_t chk = 0; static std::vector<uint64_t> hide;
+        if (g_frame != chk && g_frame % 30 == 9) { chk = g_frame; if (FILE* f = fopen("nbash_hidedraw", "r")) { hide.clear(); unsigned long long h; while (fscanf(f, "%llu", &h) == 1) hide.push_back(h); fclose(f); DeleteFileA("nbash_hidedraw"); Logf("[render] hiding draws of %zu shaders\n", hide.size()); } }
+        if (!hide.empty() && (std::find(hide.begin(), hide.end(), d.vsHash) != hide.end() || std::find(hide.begin(), hide.end(), d.psHash) != hide.end())) return;
+    }
+    {   // research: a file "nbash_dumpshader" holding shader hashes -> their microcode disassembly and HLSL go to capture\sh_<hash>.txt
+        static uint64_t chk = 0; static std::vector<uint64_t> want; static std::set<uint64_t> done;
+        if (g_frame != chk && g_frame % 60 == 3) { chk = g_frame; if (FILE* f = fopen("nbash_dumpshader", "r")) { unsigned long long h; while (fscanf(f, "%llu", &h) == 1) want.push_back(h); fclose(f); DeleteFileA("nbash_dumpshader"); } }
+        for (CachedShader* c : { vs, ps })
+            if (c && c->shader && !want.empty() && !done.count(c == vs ? d.vsHash : d.psHash) && std::find(want.begin(), want.end(), c == vs ? d.vsHash : d.psHash) != want.end())
+            {
+                uint64_t h = c == vs ? d.vsHash : d.psHash; done.insert(h); char nm[80]; snprintf(nm, sizeof nm, "capture\\sh_%llu.txt", (unsigned long long)h);
+                if (FILE* o = fopen(nm, "w")) { fprintf(o, "%s\n==== HLSL\n%s\n", c->shader->ucode_disassembly().c_str(), c->hlsl.c_str()); fclose(o); }
+                Logf("[render] shader %llu written to %s\n", (unsigned long long)h, nm);
+            }
+    }
     static const bool drawLog = getenv("NBASH_DRAWLOG") != nullptr;
     if (!vs || !ps)
     {
@@ -2070,6 +2087,7 @@ void Draw(const DrawCall& d)
     sys.flags[3] = uint32_t(cc.alpha_func) | (cc.alpha_test_enable ? 8u : 0u);
     sys.rtSize[0] = float(g_width); sys.rtSize[1] = float(g_height); sys.rtSize[2] = 2.0f / g_width; sys.rtSize[3] = 2.0f / g_height;
     memcpy(&sys.alphaRef[0], &regs[XE_GPU_REG_RB_ALPHA_REF], 4);
+    memcpy(sys.ghost0, g_ghost, sizeof g_ghost);
     // A surface with MSAA covers 2 (2x: vertical) or 2x2 (4x) host pixels per guest pixel:
     // D3D fast-clears the screen by drawing into a half-size 4x MSAA view of the same EDRAM.
     reg::RB_SURFACE_INFO si; si.value = regs[XE_GPU_REG_RB_SURFACE_INFO];
@@ -2297,6 +2315,9 @@ bool ReadExported(uint32_t guestAddr, uint32_t bytes, std::vector<uint32_t>& out
     g_ctx->Unmap(stage, 0);
     return true;
 }
+float g_ghost[8] = {};
+void SetGhost(const float* g) { if (g) memcpy(g_ghost, g, sizeof g_ghost); else memset(g_ghost, 0, sizeof g_ghost); }
+bool IsExported(uint32_t guestAddr, uint32_t bytes) { uint32_t r, x; return g_arena && ArenaLocate(guestAddr, bytes, r, x); }
 bool ExportedOverlap(uint32_t addr, uint32_t bytes)
 {
     addr &= 0x1FFFFFFF;

@@ -32,6 +32,8 @@ namespace render
     bool ExportedOverlap(uint32_t addr, uint32_t bytes);
     // reads back vertex data that this frame's memory export left on the graphics card (false: that range was not exported)
     bool ReadExported(uint32_t guestAddr, uint32_t bytes, std::vector<uint32_t>& out);
+    bool IsExported(uint32_t guestAddr, uint32_t bytes);    // that range was written by this frame's memory export (skinned players)
+    void SetGhost(const float* g8);                         // the next draws: a fetch slot's points turned + moved (null = off)
     extern void (*LogFn)(const char* text);
     // Tiled rendering collapse: a surface drawn in screen pieces (window offsets) last frame is
     // drawn once at full size: 0 = normal, 1 = first piece (draw everything, full scissor),

@@ -28,7 +28,16 @@ cbuffer SystemConstants : register(b1)
     uint4 xe_flags;
     float4 xe_rt_size;
     float4 xe_alpha_ref;
+    float4 xe_ghost0;
+    float4 xe_ghost1;
 };
+// background ballers: one fetch slot's points turned about a pivot and moved (a second copy of a player drawn somewhere else)
+float4 XGhost(float4 p, uint fc)
+{
+    if (xe_ghost0.w != float(fc + 1u)) return p;
+    float x = p.x - xe_ghost1.x, z = p.z - xe_ghost1.y;
+    return float4(x * xe_ghost1.z - z * xe_ghost1.w + xe_ghost1.x + xe_ghost0.x, p.y + xe_ghost0.y, x * xe_ghost1.w + z * xe_ghost1.z + xe_ghost1.y + xe_ghost0.z, p.w);
+}
 // half -> float without f16tof32 (not available in every HLSL compiler)
 float XeHalf(uint h)
 {
@@ -430,6 +439,7 @@ void HlslTranslator::ProcessVertexFetchInstruction(const ParsedVertexFetchInstru
         case xenos::VertexFormat::k_32_FLOAT:
         case xenos::VertexFormat::k_32_32_FLOAT:
         case xenos::VertexFormat::k_32_32_32_FLOAT:
+            v = "XGhost(asfloat(d), uint(vfc))"; break;
         case xenos::VertexFormat::k_32_32_32_32_FLOAT:
             v = "asfloat(d)"; break;
         default:

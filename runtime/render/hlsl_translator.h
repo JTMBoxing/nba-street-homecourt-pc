@@ -30,6 +30,8 @@ namespace render
         uint32_t flags[4];          // x: PA_CL_VTE_CNTL, y: vertex index offset, z: param gen (bit0 on, bits1-4 reg), w: alpha test func | enable<<3
         float    rtSize[4];         // render target width, height, 2/width, 2/height
         float    alphaRef[4];       // x: alpha test reference, zw: sample scale (MSAA surfaces in EDRAM)
+        float    ghost0[4];         // background ballers: xyz = offset added to the points of one vertex fetch, w = that fetch slot + 1 (0 = off)
+        float    ghost1[4];         //   x, y = pivot (x, z) of the turn, z = cos, w = sin of the turn about the vertical
     };
 
     class HlslTranslator : public xe::gpu::ShaderTranslator
