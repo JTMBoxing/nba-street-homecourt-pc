@@ -27,6 +27,7 @@ std::atomic<bool> g_storyTestLaunched{false};    // NBASH_BLOCK_STORYTEST: the o
 bool NbashBlockLaunched() { return g_blockLaunched.load(); }
 
 extern "C" PPC_FUNC(__imp__sub_821EFF40);
+static void BlackOn(uint64_t maxMs);
 PPC_FUNC(sub_821EFF40)
 {
     uint32_t settings = ctx.r4.u32, mode = settings ? R32(settings + 4) : 0xFFFFFFFF;
@@ -51,7 +52,11 @@ PPC_FUNC(sub_821EFF40)
     // (v310, 11 Dec: CONTINUING a saved story launches from the same place with 0 here, not 1 - the session was never switched on, so
     //  the game's own playground screen came up and nothing of The Block ran) - both count
     const bool storyStart = mode == 1 || (mode == 0 && (uint32_t)ctx.lr == 0x821A640C);
-    if (storyRoam && storyStart) { extern std::atomic<bool> g_storySession; g_storySession = true; Log("[roam] story session started (%s): free roam runs between its matches\n", mode == 1 ? "new story" : "continued story"); }
+    if (storyRoam && storyStart) { extern std::atomic<bool> g_storySession; g_storySession = true; Log("[roam] story session started (%s): free roam runs between its matches\n", mode == 1 ? "new story" : "continued story");
+        // v315 (11 Dec 2026, user: "it shows the default menu and then switches over to the free roam - the default menu should not show at
+        // all"): a continued story came up on the game's own playground screen for 2-3 s before its challenge list was asked for. The picture
+        // is held black from here until the court is up (released where free roam switches on; capped).
+        if (mode == 0) BlackOn(45000); }
     if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
     // 5 Dec 2026: free roam launched straight through the game's own Practice (CmdGame.LaunchPractice, mode 4, lr 821A8EE0 path)
     // counts as The Block too; the user's slot gets the story baller (NbashFreeRoamLaunch sets it before the call)

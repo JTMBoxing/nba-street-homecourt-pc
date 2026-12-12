@@ -110,7 +110,7 @@ namespace
                         case 'A': p.lx = -32768; break; case 'D': p.lx = 32767; break;
                         case 'T': p.rt = 255; break;    case 'J': p.buttons |= 0x1000; break; case 'X': p.buttons |= 0x2000; break;
                         case 'U': p.buttons |= 0x0001; break; case 'V': p.buttons |= 0x0002; break;
-                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break; case 'Y': p.buttons |= 0x8000; break; case 'K': p.buttons |= 0x0020; break; case 'Z': p.buttons |= 0x4000; break;   /* Z = the pad's X, which the custom layout hands the game as B (back) */ case 'O': p.rx = 32767; break; case 'P': p.rx = -32768; break; case 'N': p.ry = 32767; break; case 'M': p.ry = -32768; break;
+                        case 'L': p.buttons |= 0x0004; break; case 'R': p.buttons |= 0x0008; break; case 'G': p.buttons |= 0x0010; break; case 'Y': p.buttons |= 0x8000; break; case 'K': p.buttons |= 0x0020; break; case 'Q': p.buttons |= 0x0100; break; case 'E': p.buttons |= 0x0200; break; case 'F': p.lt = 255; break;   /* v315: Q / E = left / right shoulder, F = left trigger (menu tabs) */ case 'Z': p.buttons |= 0x4000; break;   /* Z = the pad's X, which the custom layout hands the game as B (back) */ case 'O': p.rx = 32767; break; case 'P': p.rx = -32768; break; case 'N': p.ry = 32767; break; case 'M': p.ry = -32768; break;
                     }
                 return true;
             }

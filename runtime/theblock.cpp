@@ -1487,15 +1487,19 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
     if (!S.lookHead || (w[3] != S.lookHead && (!cutPick || w[3] != cutPick))) return false;
     {   // your own parts, the first time they are seen (before anything from the stores is on him)
         bool got = false, any = false; for (uint32_t pk : S.pick) if (pk) any = true;
+        // v315 (11 Dec 2026, a new 6'10" centre stood naked): when something was already picked before his own parts were ever seen, the
+        // own parts were never taken down - the top and shorts were swapped for the hidden bases but the jersey / shorts pieces (which
+        // ride with the accessories) were never put on. His own parts are still told apart: the stores' parts are all 0x1EB... records.
+        auto storePart = [](uint32_t h) { return (h >> 20) == 0x1EB || (h >> 20) == 0x1EC; };
         for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it == g_partSlot.end()) continue; int sl = it->second;
-            if ((sl == 1 || sl == 5 || sl == 6 || sl == 7) && !S.base[sl] && !any) { S.base[sl] = w[i]; got = true; } }
-        if (!S.baseAccSeen && !any) { S.baseAccSeen = true; int k = 0; for (int i = 8; i < 17 && k < 9; i++) if (w[i] && g_partSlot.count(w[i]) && g_partSlot[w[i]] == 8) S.baseAcc[k++] = w[i]; got = true; }
+            if ((sl == 1 || sl == 5 || sl == 6 || sl == 7) && !S.base[sl] && (!any || !storePart(w[i]))) { S.base[sl] = w[i]; got = true; } }
+        if (!S.baseAccSeen) { S.baseAccSeen = true; int k = 0; for (int i = 8; i < 17 && k < 9; i++) if (w[i] && g_partSlot.count(w[i]) && g_partSlot[w[i]] == 8 && !(any && storePart(w[i]))) S.baseAcc[k++] = w[i]; got = true; }
         if (got) { SaveLook(); Log("[store] your own parts: head %08X top %08X shorts %08X shoes %08X\n", S.base[1], S.base[5], S.base[6], S.base[7]); }
     }
     bool changed = false;
     uint32_t slotWant[10] = {}; for (int sl = 0; sl < 10; sl++) slotWant[sl] = S.base[sl];
     const bool ownOff = ((kOwnAcc == g_prevCat) ? g_prevKey : S.pick[kOwnAcc]) == kOwnOffKey;      // "My own accessories: take them off"
-    std::vector<uint32_t> accWant; if (!ownOff) for (uint32_t a : S.baseAcc) if (a) accWant.push_back(a);
+    std::vector<uint32_t> accWant;      // (v315: what you picked goes on FIRST - jersey and shorts pieces before anything - and your own accessories fill what is left of the 9 places; a baller with 8 own accessories lost his jersey piece otherwise)
     for (int c = 0; c < kNumCats; c++)
         if (const StoreItem* it = effective(c))
         {
@@ -1508,6 +1512,7 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
                 else if (pr.first >= 0 && pr.first < 10) slotWant[pr.first] = pr.second;
             }
         }
+    if (!ownOff) for (uint32_t a : S.baseAcc) if (a && std::find(accWant.begin(), accWant.end(), a) == accWant.end()) accWant.push_back(a);
     for (int slot : { 1, 5, 6, 7 })
     {
         uint32_t h = slotWant[slot]; if (!h) continue;
