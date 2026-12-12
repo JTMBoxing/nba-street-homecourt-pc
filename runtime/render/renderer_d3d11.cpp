@@ -2658,6 +2658,8 @@ float4 ps_main(V i) : SV_Target
     // 4 Dec 2026: a file "nbash_peekback" saves what the window really shows (with the overlays) to capture\peek.bmp, half size
     bool peekBack = (g_frame % 30 == 7) && GetFileAttributesA("nbash_peekback") != INVALID_FILE_ATTRIBUTES;
     if (peekBack) DeleteFileA("nbash_peekback");
+    // (v314: "nbash_peekfull" = the same at FULL size, capture\\peekfull.bmp - for judging skin tones and how clothes sit)
+    static bool peekFull = false; if (!peekBack && (g_frame % 30 == 7) && GetFileAttributesA("nbash_peekfull") != INVALID_FILE_ATTRIBUTES) { DeleteFileA("nbash_peekfull"); peekBack = true; peekFull = true; }
     const bool dumpBack = dumpBackEnv || peekBack;
     if (dumpBack)   // test: save what the window shows
     {
@@ -2679,7 +2681,7 @@ float4 ps_main(V i) : SV_Target
                     {
                         uint32_t hw = td.Width / 2, hh = td.Height / 2; std::vector<uint32_t> half(size_t(hw) * hh);
                         for (uint32_t y = 0; y < hh; y++) for (uint32_t x = 0; x < hw; x++) half[size_t(y) * hw + x] = px[size_t(y * 2) * td.Width + x * 2];
-                        CreateDirectoryA("capture", nullptr); WriteBmp("capture\\peek.bmp", half, hw, hh); Logf("[render] peek (window) saved\n");
+                        CreateDirectoryA("capture", nullptr); if (peekFull) { peekFull = false; WriteBmp("capture\\peekfull.bmp", px, td.Width, td.Height); } else WriteBmp("capture\\peek.bmp", half, hw, hh); Logf("[render] peek (window) saved\n");
                     }
                     else WriteBmp("backbuffer.bmp", px, td.Width, td.Height);
                 }

@@ -1645,15 +1645,15 @@ PPC_FUNC(sub_82164D20)
         {   // the crane after you pick your team (blockmode.cpp): up over the court, then back down to you
             int NbashCranePhase(float&); float ct = 0; int cp = NbashCranePhase(ct);
             // test: a file "nbash_cranetest" with "ex ey ez lx lz" holds the aerial shot in free roam (to frame it)
-            static uint64_t ctChk = 0; static bool ctOn = false; static float ctv[5] = { 0, 19, 27, 0, 3 };
-            if (NbashMs() - ctChk > 500) { ctChk = NbashMs(); ctOn = false; if (FILE* f = fopen("nbash_cranetest", "r")) { ctOn = fscanf(f, "%f %f %f %f %f", &ctv[0], &ctv[1], &ctv[2], &ctv[3], &ctv[4]) == 5; fclose(f); } }
+            static uint64_t ctChk = 0; static bool ctOn = false; static float ctv[5] = { 0, 19, 27, 0, 3 }; static float ctLookY = 0;   // (v314: a 6th number = look height, for close-ups)
+            if (NbashMs() - ctChk > 500) { ctChk = NbashMs(); ctOn = false; ctLookY = 0; if (FILE* f = fopen("nbash_cranetest", "r")) { ctOn = fscanf(f, "%f %f %f %f %f", &ctv[0], &ctv[1], &ctv[2], &ctv[3], &ctv[4]) == 5; if (ctOn && fscanf(f, "%f", &ctLookY) != 1) ctLookY = 0; fclose(f); } }
             static float cv[5] = { 0.0f, 22.0f, 17.0f, 0.0f, 4.0f };   // the aerial shot: eye x, height, z; look x, z
             if (ctOn) { memcpy(cv, ctv, sizeof cv); cp = 1; ct = 1; }
             if (cp)
             {
                 float t = std::clamp(ct, 0.0f, 1.0f), e = t * t * (3 - 2 * t); if (cp == 2) e = 1 - e;
                 // high over the court, the whole court and everyone on it in the picture (user: so it is not a separate scene)
-                const float ax = cv[0], ay = g_roamGroundY + cv[1], az = cv[2], bx = cv[3], by = g_roamGroundY, bz = cv[4];
+                const float ax = cv[0], ay = g_roamGroundY + cv[1], az = cv[2], bx = cv[3], by = g_roamGroundY + (ctOn ? ctLookY : 0.0f), bz = cv[4];
                 nex += (ax - nex) * e; ney += (ay - ney) * e; nez += (az - nez) * e;
                 lx += (bx - lx) * e; ly += (by - ly) * e; lz += (bz - lz) * e;
             }
