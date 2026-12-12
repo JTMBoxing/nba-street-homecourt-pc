@@ -9,11 +9,29 @@ k=int(sys.argv[1]); O='../straight%d'%k; os.makedirs(O,exist_ok=True); ZC=0.02; 
 def mesh(f):
     _,B,g=load(f); V=g('Common_Position','<f4').reshape(-1,3).astype(float); I=g('Game_TriangleConnects','<u2').reshape(-1,3).astype(int)
     I=I[(I<len(V)).all(1)]; I=I[(I[:,0]!=I[:,1])&(I[:,1]!=I[:,2])&(I[:,0]!=I[:,2])]; return trimesh.Trimesh(V,I,process=False)
+# 1b (12 Dec 2026 00:25, user: "the jersey is messed up on that body type" - seen on the slim shape: a shelf sticking out at the hips).
+# The body-to-body carry follows the torso skin, and the torso mesh ends at the waist: below about 1.22 m the hem band had nothing to
+# follow and kept the first shape's width - 34 mm wider than the cloth just above it on the slim body (measured at the sides). The band
+# below 1.235 m now takes the move of the waist ring above it (the points at 1.235-1.30 m in the same direction, first shape -> this
+# shape), so it hangs from the waist exactly as it does on the first shape. Eased in over 3 cm; normals rebuilt.
+def hang(ref,f):
+    _,B0,g0=load(ref); V0=g0('Common_Position','<f4').reshape(-1,3).astype(float)
+    d,B,g=load(f); V=g('Common_Position','<f4').reshape(-1,3).astype(float)
+    if len(V0)!=len(V): print('hang: point counts differ',f); return
+    y0=V0[:,1]; A=np.where((y0>=1.235)&(y0<=1.30))[0]; L=np.where(y0<1.235)[0]
+    if len(A)<8 or not len(L): return
+    t0=np.arctan2(V0[:,0],V0[:,2]-ZC); Dv=V[A]-V0[A]; P=V.copy()
+    for i in L:
+        dt=np.abs(np.angle(np.exp(1j*(t0[A]-t0[i])))); o=np.argsort(dt)[:6]; w=1.0/(dt[o]+0.03); mv=(Dv[o]*w[:,None]).sum(0)/w.sum()
+        b=min(1.0,(1.235-y0[i])/0.03); P[i]=(1-b)*V[i]+b*(V0[i]+mv)
+    d2=bytearray(d); o=B['Common_Position'][4]; d2[o:o+len(P)*12]=P.astype('<f4').tobytes(); open(f+'.hg','wb').write(lit(bytes(d2)))
+    subprocess.run([sys.executable,'fixnrm.py',f,f+'.hg',f+'.h2'],check=True,capture_output=True); os.remove(f+'.hg'); os.replace(f+'.h2',f)
 # 1 jerseys: fitted shape without the hem push, seams welded
 jers=[]
 for src in sorted(glob.glob('../jm/*-jersey-msh.f1')):
     n=os.path.basename(src); a=('../jm/fit/cap-'+n) if k==0 else ('../body%d/work/a-%s'%(k,n))
     subprocess.run([sys.executable,'weld.py',src,a,O+'/'+pre+n],check=True,capture_output=True); jers.append(O+'/'+pre+n)
+    if k: hang('../straight_pkg/cap-'+n,O+'/'+pre+n)
 # 2 the narrowest jersey: radius from the body axis per direction and height
 NT=96; YS=np.arange(1.00,1.2501,0.01); env=np.full((len(YS),NT),9.0); th=-np.pi+(np.arange(NT)+0.5)*2*np.pi/NT; dirs=np.stack([np.sin(th),np.zeros(NT),np.cos(th)],1)
 for f in jers[::2]:

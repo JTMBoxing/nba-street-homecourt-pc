@@ -314,6 +314,7 @@ static std::atomic<uint64_t> s_blackUntil{0}, s_blackMax{0};
 static void BlackOn(uint64_t maxMs) { s_blackHold = true; s_blackMax = NbashMs() + maxMs; }
 static void BlackOff(uint64_t tailMs) { s_blackUntil = NbashMs() + tailMs; s_blackHold = false; }
 bool NbashPresentFreeze() { return s_freezeShow.load(); }
+bool NbashPresentKeepBright() { return s_contFast.load() && !s_roamOn.load(); }
 bool NbashPresentFreezeArm() { return s_roamOn.load() || g_storySession.load(); }   // any free roam (the crane into a match starts there too)
 bool NbashPresentHold() { uint64_t n = NbashMs(); return (s_blackHold.load() && n < s_blackMax.load()) || n < s_blackUntil.load(); }
 // 5 Dec 2026: at the recruit step you are alone on your team, and the match then starts with YOU taking the ball out (held in place).
@@ -679,6 +680,14 @@ extern "C" PPC_FUNC(__imp__sub_821DC080);
 PPC_FUNC(sub_821DC080)
 {
     uint32_t look = ctx.r4.u32; uint32_t lw[17];
+    if (g_storySession.load())
+    {   // v319 (12 Dec 2026 00:25, user: "the clothes should not have to switch automatically to the right outfit in the beginning"):
+        // which career this is was only learned once your baller was seen walking in free roam, so the court's own build of him came
+        // out in the story's stock outfit and he was dressed again afterwards. The career's player is read from the story itself
+        // (career +2000, id at +0x68) before any look is built - the court loads with him already in his clothes.
+        uint32_t g = R32(0x82721850), a = GuestOk(g) ? R32(g + 28) : 0, c = GuestOk(a) ? R32(a + 28) : 0, me = GuestOk(c) ? R32(c + 2000) : 0, id = GuestOk(me) ? R32(me + 0x68) : 0;
+        if (id >= 900 && id < 1000) { void NbashBlockCareer(uint32_t); NbashBlockCareer(id); }
+    }
     if (GuestOk(look)) { for (int i = 0; i < 17; i++) lw[i] = R32(look + 4 * i); if (NbashBlockLookApply(lw, g_storeBuild)) for (int i = 0; i < 17; i++) W32(look + 4 * i, lw[i]); }
     __imp__sub_821DC080(ctx, base);
 }
@@ -821,55 +830,65 @@ static void RoamHeadForward(uint8_t* base, bool roam)
 bool NbashBlockCrowdForbidden(float x, float z, bool* any);
 static void CrowdKeeper(uint8_t* base)
 {
-    static uint64_t last = 0; uint64_t t = NbashMs(); if (t - last < 4000) return; last = t;
+    // v318 / v319 (steady 60 fps): this used to walk half a gigabyte of the game's memory on the game's thread every 4 s. v318 kept the
+    // objects it found and only looked at those - but still asked Windows about each one (VirtualQuery), and MEASURED on the home court
+    // that alone took 180-210 ms every 4 s, and each of the three whole searches 60-95 ms. Now: the whole search is done a slice at a
+    // time (1.2 ms a frame, 4 s / 9 s / 20 s into each world), and the remembered objects are checked with a guarded read each
+    // (ReadProcessMemory: cannot fault, no question to Windows).
     bool any = false; NbashBlockCrowdForbidden(0, 0, &any); if (!any) return;
     static int logged = 0; int seen = 0, moved = 0; std::string s_ckList;
-    // v318 (steady 60 fps): this walked half a gigabyte of the game's memory on the game's thread EVERY 4 s - a skipped frame or two each
-    // time on the home court. The crowd objects are made when the court loads: they are looked for 4 s, 9 s and 20 s into each world and
-    // remembered; after that only the remembered ones are looked at (still every 4 s, a few microseconds).
-    static std::vector<uint32_t> known; static int worldSeen = -1, fullScans = 0; static uint64_t worldAt = 0;
-    { int w = g_roamWorld.load(); if (w != worldSeen) { worldSeen = w; worldAt = t; fullScans = 0; known.clear(); } }
-    static const uint64_t kFull[3] = { 4000, 9000, 20000 };
-    const bool full = fullScans < 3 && t - worldAt >= kFull[fullScans];
-    if (full) { fullScans++; known.clear(); }
+    static std::vector<uint32_t> known, found; static int worldSeen = -1, fullScans = 0; static uint64_t worldAt = 0, cursor = 0, last = 0;
+    uint64_t t = NbashMs();
+    { int w = g_roamWorld.load(); if (w != worldSeen) { worldSeen = w; worldAt = t; fullScans = 0; known.clear(); found.clear(); cursor = 0; } }
     auto t0 = std::chrono::steady_clock::now();
-    std::vector<std::pair<uint64_t, uint64_t>> spans;
-    if (full) spans.push_back({ 0xA0000000ull, 0xC0000000ull }); else for (uint32_t o : known) spans.push_back({ o, (uint64_t)o + 0x878 });
-    for (auto& sp : spans)
-    for (uint64_t a = sp.first; a < sp.second; )
+    auto visit = [&](uint32_t o)
     {
-        MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
-        uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = std::min<uint64_t>(rb + mi.RegionSize, sp.second);
-        if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-            for (uint64_t c = (std::max(rb, a) + 15) & ~15ull; c < re; c += 16)
-            {
-                if (c + 0x878 > rb + mi.RegionSize) break;
-                if (*(const uint32_t*)(base + c) != 0xA8DA0A82u) continue;           // 820ADAA8, big-endian in memory
-                const uint32_t o = (uint32_t)c; if (R32(o - 4) != 0x878) continue;   // the heap block's size word
-                if (full) known.push_back(o);
-                uint32_t n = R32(o + 848); if (n == 0 || n > 40) continue;
-                for (uint32_t k = 0; k < n; k++)
-                {
-                    uint32_t e = o + 860 + 28 * k; float x, y, z; uint32_t w;
-                    w = R32(e); memcpy(&x, &w, 4); w = R32(e + 4); memcpy(&y, &w, 4); w = R32(e + 8); memcpy(&z, &w, 4);
-                    if (!(std::fabs(x) < 500 && std::fabs(z) < 500)) continue;
-                    seen++; if (s_ckList.size() < 2000) { char b[64]; snprintf(b, sizeof b, " (%.1f %.1f %.1f)", x, y, z); s_ckList += b; }
-                    if (y < -3.0f || !NbashBlockCrowdForbidden(x, z, nullptr)) continue;   // (already lowered)
-                    // a person put on a court by the game's front-to-back mirror goes back to the seat he was made for (z and his
-                    // facing mirrored back: tested 6 Dec, the entry's +16 is his heading in radians, mirroring z turns it to -h);
-                    // anyone else in a no-crowd place is lowered 6 m under the ground (moving him km away hid his whole stand)
-                    bool back = false;
-                    { bool dummy; float mz = -z; if (!NbashBlockCrowdForbidden(x, mz, &dummy) && std::fabs(mz) > 0.5f)
-                      { extern bool NbashBlockCrowdKept(float, float); back = NbashBlockCrowdKept(x, mz); } }
-                    if (back) { float nz = -z, h; w = R32(e + 16); memcpy(&h, &w, 4); h = -h; memcpy(&w, &nz, 4); W32(e + 8, w); memcpy(&w, &h, 4); W32(e + 16, w); }
-                    else { float ny = y - 6.0f; memcpy(&w, &ny, 4); W32(e + 4, w); }
-                    moved++;
-                    if (logged < 60) { logged++; Log("[crowdkeep] person at %.2f %.2f %.2f (object %08X) was on a court - %s\n", x, y, z, o, back ? "put back on his bleacher (mirrored)" : "lowered out of sight"); }
-                }
-            }
-        a = re;
+        uint32_t n = R32(o + 848); if (n == 0 || n > 40) return;
+        for (uint32_t k = 0; k < n; k++)
+        {
+            uint32_t e = o + 860 + 28 * k; float x, y, z; uint32_t w;
+            w = R32(e); memcpy(&x, &w, 4); w = R32(e + 4); memcpy(&y, &w, 4); w = R32(e + 8); memcpy(&z, &w, 4);
+            if (!(std::fabs(x) < 500 && std::fabs(z) < 500)) continue;
+            seen++; if (s_ckList.size() < 2000) { char b[64]; snprintf(b, sizeof b, " (%.1f %.1f %.1f)", x, y, z); s_ckList += b; }
+            if (y < -3.0f || !NbashBlockCrowdForbidden(x, z, nullptr)) continue;   // (already lowered)
+            // a person put on a court by the game's front-to-back mirror goes back to the seat he was made for (z and his
+            // facing mirrored back: tested 6 Dec, the entry's +16 is his heading in radians, mirroring z turns it to -h);
+            // anyone else in a no-crowd place is lowered 6 m under the ground (moving him km away hid his whole stand)
+            bool back = false;
+            { bool dummy; float mz = -z; if (!NbashBlockCrowdForbidden(x, mz, &dummy) && std::fabs(mz) > 0.5f)
+              { extern bool NbashBlockCrowdKept(float, float); back = NbashBlockCrowdKept(x, mz); } }
+            if (back) { float nz = -z, h; w = R32(e + 16); memcpy(&h, &w, 4); h = -h; memcpy(&w, &nz, 4); W32(e + 8, w); memcpy(&w, &h, 4); W32(e + 16, w); }
+            else { float ny = y - 6.0f; memcpy(&w, &ny, 4); W32(e + 4, w); }
+            moved++;
+            if (logged < 60) { logged++; Log("[crowdkeep] person at %.2f %.2f %.2f (object %08X) was on a court - %s\n", x, y, z, o, back ? "put back on his bleacher (mirrored)" : "lowered out of sight"); }
+        }
+    };
+    static const uint64_t kFull[3] = { 4000, 9000, 20000 };
+    if (!cursor && fullScans < 3 && t - worldAt >= kFull[fullScans]) { fullScans++; cursor = 0xA0000000ull; found.clear(); }
+    if (cursor)
+    {   // a slice of the whole search: 4 MB a frame, copied out with ReadProcessMemory (it cannot fault on memory that is not there, and
+        // nothing is asked of Windows about the region - VirtualQuery on the game's big regions was MEASURED at 12-14 ms a call)
+        static std::vector<uint8_t> buf((4u << 20) + 0x1000); HANDLE self = GetCurrentProcess(); const uint64_t CH = 4u << 20;
+        auto scan = [&](uint64_t at, size_t len, size_t own) {     // candidates starting in the first "own" bytes, whole object inside len
+            for (size_t o = (16 - (at & 15)) & 15; o < own && o + 0x878 <= len; o += 16)
+            { if (*(const uint32_t*)(buf.data() + o) != 0xA8DA0A82u || o < 4) continue; uint32_t sz; memcpy(&sz, buf.data() + o - 4, 4); if (sz == __builtin_bswap32(0x878u)) found.push_back((uint32_t)(at + o)); } };
+        SIZE_T got = 0; uint64_t at = cursor >= 16 ? cursor - 16 : cursor;   // (16 bytes back: the size word of an object right at the start)
+        if (ReadProcessMemory(self, base + at, buf.data(), CH + 0x1000, &got) && got == CH + 0x1000) scan(at, got, CH + 16);
+        else for (uint64_t q = at; q < at + CH; q += 0x10000) { if (ReadProcessMemory(self, base + q, buf.data(), 0x11000, &got) && got == 0x11000) scan(q, got, 0x10000); else if (ReadProcessMemory(self, base + q, buf.data(), 0x10000, &got) && got == 0x10000) scan(q, got, got); }
+        cursor += CH;
+        if (cursor >= 0xC0000000ull) { cursor = 0; known = found; last = 0; }
+        else { void NbashProfNote(const char*, double); NbashProfNote("crowd search (a slice)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); return; }
     }
-    { void NbashProfNote(const char*, double); NbashProfNote(full ? "crowd search (whole memory)" : "crowd check", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); }
+    if (t - last < 4000) return; last = t;
+    HANDLE self = GetCurrentProcess();
+    for (uint32_t o : known)
+    {
+        uint32_t hd[2] = {}; SIZE_T got = 0;
+        if (!ReadProcessMemory(self, base + o - 4, hd, 8, &got) || got != 8 || hd[0] != __builtin_bswap32(0x878u) || hd[1] != 0xA8DA0A82u) continue;
+        uint8_t probe; if (!ReadProcessMemory(self, base + o + 0x877, &probe, 1, &got)) continue;
+        visit(o);
+    }
+    { void NbashProfNote(const char*, double); NbashProfNote("crowd check", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); }
     static int lastSeen = -1; if (seen != lastSeen || moved) { lastSeen = seen; Log("[crowdkeep] %d crowd people, %d moved off the courts:%s\n", seen, moved, s_ckList.c_str()); }
 }
 // 11 Dec 2026 (user: the game play in a match is not working) - found in the game: a baller you recruited who was not on the game's own

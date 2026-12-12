@@ -1766,6 +1766,7 @@ PPC_FUNC(sub_82102000)
 {
     uint32_t p = ctx.r4.u32; uint64_t until = g_msUntil.load();
     if (!(Baseline() && until && NbashMs() < until && Guest(p))) { __imp__sub_82102000(ctx, base); return; }
+    { bool NbashRoamPlayTest(); if (NbashRoamActive() && NbashRoamPlayTest()) { __imp__sub_82102000(ctx, base); static int n = 0; if (n++ < 6) Log("[demo] inbound spot left to the game for %08X: world %.2f %.2f\n", p, RF(p + 0x110E0), RF(p + 0x110E8)); return; } }
     uint32_t court = CourtOf(p);
     uint32_t o0 = R32(p + kPos), o1 = R32(p + kPos + 4), o2 = R32(p + kPos + 8);
     float x = RF(p + kPos), y = RF(p + kPos + 4), z = RF(p + kPos + 8), cz0 = 0;
@@ -1971,6 +1972,10 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     if (noCab) { NbashTableSignal(myTbl, "SigSIM_Idle", still ? 1.0f : 0.0f); NbashTableSignal(myTbl, "SigSIM_Relaxed", 1.0f); }
                 }
                 NbashTableSignal(myTbl, "SigSIM_CarryBall", 0.0f); NbashTableSignal(myTbl, "SigSIM_BallCarrier", 0.0f); NbashTableSignal(myTbl, "SigSIM_PracticeMode", 0.0f);
+                // v319 (12 Dec 2026 00:25, user: "he's still running with his hands out like he's waiting for a pass"): read from his own
+                // signal table while he ran on the home court - SigSIM_Pass_Run = 1 (the run of a player a pass is coming to: both hands
+                // out in front). Nobody passes to you in free roam: it is kept off, so he runs with his arms swinging.
+                NbashTableSignal(myTbl, "SigSIM_Pass_Run", 0.0f);
                 {   // recruit court (walked by hand, the game holds him as the inbounder): the walk / run cycle is asked for with the same
                     // signals the game sets when it walks him itself after recruiting (SigPAD_Locomotion, SigPAD_Walk, stick magnitude, speed)
                     bool NbashRecruitAlone(); extern std::atomic<int> g_stickX, g_stickY, g_stickRT;

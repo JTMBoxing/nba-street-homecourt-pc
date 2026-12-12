@@ -2,6 +2,7 @@
 bool NbashBlockLaunched();   // blockmode.cpp
 bool NbashPresentHold();     // blockmode.cpp: screen held black (story hub screens that must not show)
 bool NbashPresentFreeze();   // blockmode.cpp: a hold that shows the last picture (not black), then crossfades
+bool NbashPresentKeepBright(); // blockmode.cpp: a continued story is loading - a dark frame is not kept as "the last picture"
 bool NbashPresentFreezeArm(); // blockmode.cpp: keep a copy of each picture (a frozen hold may start)
 float NbashCraneCrop();       // blockmode.cpp: the crane's crop of the live picture (1 = none)
 #include <cmath>
@@ -2608,10 +2609,35 @@ float4 ps_main(V i) : SV_Target
             }
             const bool fading = frzFadeAt && nowMs - frzFadeAt < 900;
             const float crop = NbashCraneCrop();
-            if (frz && !holdNow && !fading && (NbashPresentFreezeArm() || crop < 0.999f)) { g_ctx->CopyResource(frz, bb); frzValid = true; }
+            // v319 (12 Dec 2026 00:25, user: "the shade of the court should not pop back up"): SEEN in a run of pictures of a continued
+            // story - loading screen, then 1.5 s of black, then the court coming up out of the dark. The hold that hides the hub was
+            // keeping "the last picture", and the last picture was the black frame the game ends its loading screen on. While a
+            // continued story is on its way to the court, a picture that is all dark is not taken as the last picture - the loading
+            // screen stays up and the court fades in over it.
+            bool darkSkip = false;
+            if (frz && !holdNow && !fading && NbashPresentKeepBright())
+            {
+                static ID3D11Texture2D* probe = nullptr; const UINT PW = 64, PH = 36;
+                if (!probe) { D3D11_TEXTURE2D_DESC td = bd; td.Width = PW; td.Height = PH; td.MipLevels = 1; td.ArraySize = 1; td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ; td.MiscFlags = 0; g_dev->CreateTexture2D(&td, nullptr, &probe); }
+                if (probe && bd.Width > 4 * PW && bd.Height > 4 * PH)
+                {
+                    uint64_t sum = 0; uint32_t cnt = 0;
+                    for (int q = 0; q < 3; q++)
+                    {   // three patches: middle, lower left, upper right
+                        UINT x0 = q == 0 ? bd.Width / 2 - PW / 2 : q == 1 ? bd.Width / 5 : bd.Width * 7 / 10, y0 = q == 0 ? bd.Height / 2 - PH / 2 : q == 1 ? bd.Height * 7 / 10 : bd.Height / 5;
+                        D3D11_BOX bx{ x0, y0, 0, x0 + PW, y0 + PH, 1 }; g_ctx->CopySubresourceRegion(probe, 0, 0, 0, 0, bb, 0, &bx);
+                        D3D11_MAPPED_SUBRESOURCE m;
+                        if (SUCCEEDED(g_ctx->Map(probe, 0, D3D11_MAP_READ, 0, &m)))
+                        { for (UINT y = 0; y < PH; y += 2) { const uint8_t* r = (const uint8_t*)m.pData + y * m.RowPitch; for (UINT x = 0; x < PW; x += 2) { sum += r[4 * x] + r[4 * x + 1] + r[4 * x + 2]; cnt += 3; } } g_ctx->Unmap(probe, 0); }
+                    }
+                    darkSkip = cnt && sum / cnt < 10;
+                }
+            }
+            if (frz && !holdNow && !fading && !darkSkip && (NbashPresentFreezeArm() || crop < 0.999f)) { g_ctx->CopyResource(frz, bb); frzValid = true; }
             bool cropLive = frz && !holdNow && !fading && crop < 0.999f;   // the crane's wider lens, cropped back to the normal view
             static uint64_t frzHoldAt = 0; static float frzScale = 1;
-            if (frzShowing && !frzHoldAt) frzHoldAt = nowMs;
+            static bool plainHold = false;   // (v319: a held loading screen stays exactly as it is - no push-in, no turn)
+            if (frzShowing && !frzHoldAt) { frzHoldAt = nowMs; plainHold = NbashPresentKeepBright(); }
             if (!frzShowing && !fading) frzHoldAt = 0;
             static float frzTurn = 0;
             if (frzShowing)
@@ -2619,6 +2645,7 @@ float4 ps_main(V i) : SV_Target
                 // frame (the camera still rising), turning a touch, eased so it never stops dead
                 float ht = std::min(1.0f, (nowMs - frzHoldAt) / 8000.0f), e = ht * (2 - ht);
                 frzScale = 0.80f + 0.20f * e; frzTurn = 0.06f * e;
+                if (plainHold) { frzScale = 1.0f; frzTurn = 0.0f; }
             }
             if (cropLive) { frzScale = crop; frzTurn = 0; }
             if (frz && frzSrv && frzValid && (frzShowing || fading || cropLive))
@@ -2664,7 +2691,7 @@ float4 ps_main(V i) : SV_Target
     //  over - for judging movement: how a run starts, where the head points)
     static int seqLeft = 0, seqEvery = 5, seqN = 0; static std::vector<std::vector<uint32_t>> seqPx; static uint32_t seqW = 0, seqH = 0; bool seqShot = false;
     if (!seqLeft && (g_frame % 6 == 1) && GetFileAttributesA("nbash_peekseq") != INVALID_FILE_ATTRIBUTES)
-    { int a = 16, b = 5; if (FILE* f = fopen("nbash_peekseq", "r")) { fscanf(f, "%d %d", &a, &b); fclose(f); } DeleteFileA("nbash_peekseq"); seqLeft = a < 1 ? 1 : a > 40 ? 40 : a; seqEvery = b < 1 ? 1 : b; seqN = 0; seqPx.clear(); }
+    { int a = 16, b = 5; if (FILE* f = fopen("nbash_peekseq", "r")) { fscanf(f, "%d %d", &a, &b); fclose(f); } DeleteFileA("nbash_peekseq"); seqLeft = a < 1 ? 1 : a > 160 ? 160 : a; seqEvery = b < 1 ? 1 : b; seqN = 0; seqPx.clear(); }
     if (seqLeft && !peekBack && (seqN++ % seqEvery) == 0) { seqShot = true; peekBack = true; }
     const bool dumpBack = dumpBackEnv || peekBack;
     if (dumpBack)   // test: save what the window shows

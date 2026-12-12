@@ -1475,6 +1475,7 @@ bool NbashBlockTakeLookRebuild()
     static uint64_t last = 0; if (NbashMs() - last < 200) return false;       // no faster than 5 a second while you scroll
     last = NbashMs(); g_lookRebuild = false; return true;
 }
+static uint64_t g_lookAppliedAt = 0;     // when your look last went through a build of your player (v319)
 void NbashBlockLookRetry() { std::lock_guard lk(g_mx); g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 250; }
 bool NbashBlockLookApply(uint32_t* w, bool mine)
 {
@@ -1532,6 +1533,7 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
         if (n - at > 1000) { at = n; wi = -1; if (FILE* f = fopen("nbash_wtest", "r")) { if (fscanf(f, "%d %x", &wi, &wh) != 2) wi = -1; fclose(f); } }
         if (wi >= 0 && wi < 17 && w[wi] != wh) { w[wi] = wh; changed = true; }
     }
+    g_lookAppliedAt = NbashMs();
     if (changed) { static int nl = 0; if (nl++ < 12) Log("[store] look put on: top %08X shorts %08X shoes %08X | accessories %08X %08X %08X %08X %08X %08X %08X %08X %08X\n", w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16]); }
     return changed;
 }
@@ -1636,7 +1638,7 @@ void NbashBlockTick(float ux, float uz)
             Close();
         }
         static bool roamWas = false; bool roamNow = NbashRoamActive();
-        if (roamNow && !roamWas) { LoadLook(); bool any = false; for (uint32_t o : S.pick) if (o) any = true; if (any) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 100; } }   // your look, as free roam comes up (v318: it used to wait 4 s - you ran your first steps in the story's stock outfit and then it changed on you)
+        if (roamNow && !roamWas) { LoadLook(); bool any = false; for (uint32_t o : S.pick) if (o) any = true; if (any && NbashMs() - g_lookAppliedAt > 20000) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 100; } }   /* (v319: only when the court's own build of you did not already come out dressed) */   // your look, as free roam comes up (v318: it used to wait 4 s - you ran your first steps in the story's stock outfit and then it changed on you)
         roamWas = roamNow;
     }
     // a new chapter starts on its own: its goal goes up on the info strip with a short notice (no story stop to walk to)
