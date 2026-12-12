@@ -6,12 +6,13 @@
 # equals the INSTALLED body picture of its tone (median), bright end eased so nothing clips.  The eye / mouth box in the corner is left.
 # in: skin/list.txt + skin/<head>.f1 (from charplatform.big), skinmod/torso-*.f1 (installed bodies)   out: out/<head>.f1 (-> mods textures)
 import numpy as np,os,sys
+OUT=os.environ.get('OUTDIR','out'); BODY=os.environ.get('BODYDIR','skinmod')
 from PIL import Image
 from tone import *
 sys.path.insert(0,'/tmp/claude-0/-home-claude/e4390e03-6ad9-5933-b34b-fc00196a0cac/scratchpad/ex'); from fixnrm import lit
 L=[l.split() for l in open('skin/list.txt')]
 med=lambda a: np.median(a.reshape(-1,3),0)
-T1={int(l[2]):med(img('skinmod/'+l[3])[0]) for l in L if l[1]=='3'}
+T1={int(l[2]):med(img(BODY+'/'+l[3])[0]) for l in L if l[1]=='3'}
 REF={}
 for l in L:
     if l[1]=='0' and l[3].startswith('cm--1885') and int(l[2]) not in REF:
@@ -26,7 +27,7 @@ for l in L:
     g=T1[i]/np.maximum(neck,1)
     x=im.astype(np.float32)*g; x=np.where(x>200,200+55*np.tanh((x-200)/55),x)
     out=np.clip(x,0,255).astype(np.uint8); out[int(h*.87):,:int(w*.13)]=im[int(h*.87):,:int(w*.13)]
-    raw=T.encode(Image.fromarray(out),d,w,h,m,fmt); open('out/'+l[3],'wb').write(lit(raw))
-    chk,_=img('out/'+l[3]); n2=med(chk[int(h*.86):int(h*.97),int(w*.35):])
+    raw=T.encode(Image.fromarray(out),d,w,h,m,fmt); open(OUT+'/'+l[3],'wb').write(lit(raw))
+    chk,_=img(OUT+'/'+l[3]); n2=med(chk[int(h*.86):int(h*.97),int(w*.35):])
     rep.append('%-22s tone %2d neck %s -> %s body %s gain %s'%(l[3],i,neck.astype(int),n2.astype(int),T1[i].astype(int),g.round(2)))
 open('out/report.txt','w').write('\n'.join(rep)); print(len(rep)); print('\n'.join(rep[:20]))

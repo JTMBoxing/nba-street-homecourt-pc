@@ -1526,6 +1526,12 @@ bool NbashBlockLookApply(uint32_t* w, bool mine)
         if (k < accWant.size()) { static int nw2 = 0; if (nw2++ < 5) Log("[store] %zu accessories do not fit (9 at most)\n", accWant.size() - k); }
         if (memcmp(nw, w, sizeof nw)) { memcpy(w, nw, sizeof nw); changed = true; }
     }
+    {   // research (11 Dec): file "nbash_wtest" = "<index> <hex part>" forces one entry of your player's part list (why do the pieces not draw on one preset?)
+        static uint64_t at = 0; static int wi = -1; static uint32_t wh = 0; uint64_t n = GetTickCount64();
+        if (n - at > 1000) { at = n; wi = -1; if (FILE* f = fopen("nbash_wtest", "r")) { if (fscanf(f, "%d %x", &wi, &wh) != 2) wi = -1; fclose(f); } }
+        if (wi >= 0 && wi < 17 && w[wi] != wh) { w[wi] = wh; changed = true; }
+    }
+    if (changed) { static int nl = 0; if (nl++ < 12) Log("[store] look put on: top %08X shorts %08X shoes %08X | accessories %08X %08X %08X %08X %08X %08X %08X %08X %08X\n", w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16]); }
     return changed;
 }
 // saved court choice for the autopilot (bus stop); -1 = no save yet

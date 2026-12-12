@@ -27,6 +27,7 @@ std::atomic<bool> g_storyTestLaunched{false};    // NBASH_BLOCK_STORYTEST: the o
 bool NbashBlockLaunched() { return g_blockLaunched.load(); }
 
 extern "C" PPC_FUNC(__imp__sub_821EFF40);
+static std::atomic<uint64_t> s_recPhaseAt{0}; static std::atomic<bool> s_contFast{false}; static std::atomic<bool> s_craneIntro{false}; static std::atomic<bool> s_freezeShow{false};
 static void BlackOn(uint64_t maxMs);
 PPC_FUNC(sub_821EFF40)
 {
@@ -56,7 +57,11 @@ PPC_FUNC(sub_821EFF40)
         // v315 (11 Dec 2026, user: "it shows the default menu and then switches over to the free roam - the default menu should not show at
         // all"): a continued story came up on the game's own playground screen for 2-3 s before its challenge list was asked for. The picture
         // is held black from here until the court is up (released where free roam switches on; capped).
-        if (mode == 0) BlackOn(45000); }
+        // (21:15, user: "code the seconds out instead of black it out"; it also blacked the intro movie of a NEW story, which launches
+        //  from the same place) - no black. Only for a story that is really being continued (its save slot holds a story): the wait
+        //  before the hub's challenge list is asked for is gone (s_contFast: asked the moment the hub is up, was 2.2 s), and until the
+        //  court is up the last picture stays (the same hold as between a match and free roam), so the hub screen is never drawn.
+        { int NbashSaveSlotState(); if (mode == 0 && NbashSaveSlotState() == 2) { s_contFast = true; BlackOn(40000); s_freezeShow = true; } } }
     if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
     // 5 Dec 2026: free roam launched straight through the game's own Practice (CmdGame.LaunchPractice, mode 4, lr 821A8EE0 path)
     // counts as The Block too; the user's slot gets the story baller (NbashFreeRoamLaunch sets it before the call)
@@ -305,9 +310,8 @@ static std::atomic<bool> s_blackHold{false};
 static std::atomic<uint64_t> s_blackUntil{0}, s_blackMax{0};
 static void BlackOn(uint64_t maxMs) { s_blackHold = true; s_blackMax = NbashMs() + maxMs; }
 static void BlackOff(uint64_t tailMs) { s_blackUntil = NbashMs() + tailMs; s_blackHold = false; }
-static std::atomic<bool> s_freezeShow{false};
 bool NbashPresentFreeze() { return s_freezeShow.load(); }
-bool NbashPresentFreezeArm() { return s_roamOn.load(); }   // any free roam (the crane into a match starts there too)
+bool NbashPresentFreezeArm() { return s_roamOn.load() || g_storySession.load(); }   // any free roam (the crane into a match starts there too)
 bool NbashPresentHold() { uint64_t n = NbashMs(); return (s_blackHold.load() && n < s_blackMax.load()) || n < s_blackUntil.load(); }
 // 5 Dec 2026: at the recruit step you are alone on your team, and the match then starts with YOU taking the ball out (held in place).
 // For the recruit court only, the career's two empty team slots (career +2004 / +2008; career = *(*(*(0x82721850)+28)+28), what
@@ -396,8 +400,11 @@ PPC_FUNC(sub_821AB8B0)
     }
     if (recruitRoam && s_recPhase.load() == 0 && !list.empty() && teamEmpty)
     {   // the story wants recruits: the court comes up with them on it
-        s_recPhase = 1; s_recruitRoam = true; s_roamPending = true; { std::lock_guard lk(s_recMx); s_candidates = list; }
-        BlackOn(30000);   // the recruit list never shows: black until the court is up
+        s_recPhase = 1; s_recPhaseAt = NbashMs(); s_recruitRoam = true; s_roamPending = true; { std::lock_guard lk(s_recMx); s_candidates = list; }
+        BlackOn(30000);   // the recruit list never shows: held until the court is up
+        // v315 (11 Dec 2026, user: "have it zoom down to the player after the name your homecourt screen instead of black"): the last
+        // picture (the view over your home court) stays while the court loads, and free roam opens with the crane coming down to you.
+        s_freezeShow = true; s_craneIntro = true;
         { static const bool mates = !(getenv("NBASH_RECRUIT_MATES") && *getenv("NBASH_RECRUIT_MATES") == '0');
           if (mates && list.size() >= 2) { std::lock_guard lk(s_recMx); s_placeholders = { list[0], list[1] }; s_signPlaceholders = true; } }
         Log("[recruit] loading the court - walk up to the recruits\n");
@@ -500,7 +507,8 @@ void NbashStoryRecruitPick(uint32_t id)
 void NbashRoamHudInit()
 {
     if (!g_storySession.load()) return;
-    if (s_roamPending.exchange(false)) { bool crane = s_craneUpAt.exchange(0) != 0; if (crane) s_craneDownAt = NbashMs() + 500; BlackOff(s_freezeShow.exchange(false) ? 700 : 150); if (s_recPhase.load() >= 7) s_recPhase = 0; g_roamWorld++; s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
+    s_contFast = false;
+    if (s_roamPending.exchange(false)) { bool crane = s_craneUpAt.exchange(0) != 0; if (s_craneIntro.exchange(false)) crane = true; if (crane) s_craneDownAt = NbashMs() + 500; BlackOff(s_freezeShow.exchange(false) ? 700 : 150); if (s_recPhase.load() >= 7) s_recPhase = 0; g_roamWorld++; s_roamOn = true; g_blockLaunched = true; void NbashBlockRoamBegin(); NbashBlockRoamBegin(); Log("[roam] match world up - free roam on\n"); }
     // at the recruit step you are alone on your team, so the match starts with YOU inbounding - holding the ball, locked in place. The
     // ball is let go once (the game's own shot) so you can walk; nobody plays it after that
     { static uint64_t once = 0; if (s_roamOn.load() && s_recruitRoam.load() && NbashMs() - once > 20000) { once = NbashMs(); Log("[recruit] court up (you are inbounding)\n"); } }
@@ -567,6 +575,15 @@ PPC_FUNC(sub_821AB450)
     // is closed and the story moves on
     if (s_recPhase.load() == 6 || s_recPhase.load() == 5) { Log("[roam] hub challenge list while Team Details is up - left alone%s\n", s_wantMatch.load() ? " (your challenge waits)" : ""); return; }
 
+    {   // v315 (11 Dec 2026, a story continued at its recruit step): the hub filled the team by itself (Team Details came up), the recruit
+        // court never loaded, and the recruit step stayed "on" for good - the game's own playground screen then sat there. With the two
+        // team places filled there is nothing left to recruit: the step is over and the story goes on to free roam.
+        uint32_t c = CareerPtr(); const bool teamFull = c && R32(c + 2004) && R32(c + 2008);
+        // (22:35: it also fired in a NEW story - the recruit court's two stand-in team mates fill the places while the court loads - and
+        //  skipped the recruiting. Only when the step has been on for 25 s with no court.)
+        if ((s_recPhase.load() == 1 || s_recPhase.load() == 2) && teamFull && !s_roamOn.load() && !NbashScriptBusy() && NbashMs() - s_recPhaseAt.load() > 25000)
+        { Log("[recruit] the team is full while the recruit step was still on - the step is closed, on to free roam\n"); s_recPhase = 0; s_recruitRoam = false; s_roamPending = false; BlackOn(30000); }
+    }
     if (s_recPhase.load() == 1 || s_recPhase.load() == 2 || NbashScriptBusy()) { Log("[roam] hub challenge list while recruiting - left alone\n"); return; }
     uint64_t now = NbashMs(); if (now - s_hubCallAt.load() < 2000) return; s_hubCallAt = now;   // (it lists twice in a row)
     { void NbashStoryPlayersReset(); NbashStoryPlayersReset(); }   // the next world brings its own players
@@ -1023,7 +1040,7 @@ void NbashRoamPump(PPCContext& ctx, uint8_t* base)
         //  recruit, so the same presses once opened the Team tab instead. The command itself does not care where the cursor is.)
         static int walks = 0; static uint64_t lastWalk = 0;
         uint64_t at = s_recTabAt.load(), t = NbashMs();
-        if (at && t > at + (s_wantMatch.load() ? 1500u : 2200u) && !NbashScriptBusy() && s_recPhase.load() == 0 && !s_roamOn.load() && !s_roamPending.load() && t - g_matchCamAt.load() > 1500)
+        if (at && t > at + (s_contFast.load() ? 0u : s_wantMatch.load() ? 1500u : 2200u) && !NbashScriptBusy() && s_recPhase.load() == 0 && !s_roamOn.load() && !s_roamPending.load() && t - g_matchCamAt.load() > 1500)
         {
             s_recTabAt = 0;
             if (t - lastWalk > 60000) walks = 0;
