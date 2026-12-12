@@ -1677,7 +1677,21 @@ PPC_FUNC(sub_82164D20)
             lx = ux + rx * side; lz = uz + rz * side; ly = g_roamGroundY + lookH;
         }
     }
-    cx += (nex - cx) * kc; cy += (ney - cy) * kc; cz += (nez - cz) * kc; clx += (lx - clx) * kc; cly += (ly - cly) * kc; clz += (lz - clz) * kc;
+    if (NbashRoamActive())
+    {   // v318 (user: run and move normally everywhere; seen in a run of pictures - sprinting across the court he slid a quarter of the
+        // screen off centre, because the eased camera trailed him by v / 9 = 0.85 m). The camera's place RELATIVE to you is what is
+        // eased now (turns, tilts, walls, the crane: as smooth as before); your own movement is followed almost at once (lag 0.2 m at
+        // a sprint, enough to take the animation's little jolts out).
+        static float ax = 0, az = 0, oex = 0, oez = 0, olx = 0, olz = 0; static uint64_t at = 0;
+        if (now - at > 500 || std::hypot(ux - ax, uz - az) > 3.0f) { ax = ux; az = uz; oex = cx - ux; oez = cz - uz; olx = clx - ux; olz = clz - uz; }
+        at = now;
+        float ka = 1.0f - std::exp(-36.0f * dt); ax += (ux - ax) * ka; az += (uz - az) * ka;
+        oex += (nex - ux - oex) * kc; oez += (nez - uz - oez) * kc; olx += (lx - ux - olx) * kc; olz += (lz - uz - olz) * kc;
+        cy += (ney - cy) * kc; cly += (ly - cly) * kc;
+        cx = ax + oex; cz = az + oez; clx = ax + olx; clz = az + olz;
+    }
+    else
+    { cx += (nex - cx) * kc; cy += (ney - cy) * kc; cz += (nez - cz) * kc; clx += (lx - clx) * kc; cly += (ly - cly) * kc; clz += (lz - clz) * kc; }
     nex = cx; ney = cy; nez = cz; lx = clx; ly = cly; lz = clz;
 
     // the game's second vector: a look-at point, or (look - eye) (possibly unit length)?
@@ -1785,6 +1799,18 @@ static void AimPut(uint32_t p)
 }
 extern "C" PPC_FUNC(__imp__sub_820EB388);
 PPC_FUNC(sub_820EB388) { AimPut(ctx.r4.u32); __imp__sub_820EB388(ctx, base); }
+// v318 (11 Dec 2026, user: "the head locks on to a target" while running): a hardware watch on his basket target while he ran showed
+// one more reader, twice every frame - sub_82185690 (through sub_82192410 and sub_821866F0), with the game's REAL basket back in the
+// target by then: his head and upper body turned to that basket wherever he ran. The free-roam target (60 m ahead of where he goes)
+// is put in for it as well, before and after (whatever it leaves behind is ours again).
+static void AimPutMe()
+{
+    uint32_t p = g_aimPl.load(); if (!p || !g_aimOn.load() || !NbashRoamActive() || !Guest(p)) return;
+    float x = g_aimX.load(), y = 3.05f, z = g_aimZ.load(); uint32_t a, b, c; memcpy(&a, &x, 4); memcpy(&b, &y, 4); memcpy(&c, &z, 4);
+    W32(p + 0x111D0, a); W32(p + 0x111D4, b); W32(p + 0x111D8, c);
+}
+extern "C" PPC_FUNC(__imp__sub_82185690);
+PPC_FUNC(sub_82185690) { AimPutMe(); __imp__sub_82185690(ctx, base); AimPutMe(); }
 extern "C" PPC_FUNC(__imp__sub_820FBE68);
 PPC_FUNC(sub_820FBE68) { AimPut(ctx.r4.u32); __imp__sub_820FBE68(ctx, base); }
 // sub_820EDBE8(player, player, f1 = x, f2 = z, ..): "walk / run to this spot" used by every cMoveTo* class
@@ -1967,8 +1993,15 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                             {
                                 float wx = fx * sy + (-fz) * sx, wz = fz * sy + fx * sx;
                                 float want = std::atan2(-wx, -wz) * 57.29578f;
+                                // v318 (11 Dec 2026 23:26, user: "the way he runs in the beginning is not right"): from a standstill the heading
+                                // was eased round from wherever he last faced (12 / s, 720 deg / s at most), so the first steps of a run went
+                                // sideways or backwards while his body came round. A start from standing takes the stick's direction at once;
+                                // changes while already moving are still eased (a little quicker: 16 / s, 1080 deg / s).
+                                static uint64_t lastMoveAt = 0; uint64_t tm = NbashMs();
+                                if (tm - lastMoveAt > 200) hdg = want;
+                                lastMoveAt = tm;
                                 float d = want - hdg; while (d > 180.0f) d -= 360.0f; while (d < -180.0f) d += 360.0f;
-                                float step = std::clamp(d * std::min(1.0f, 12.0f * dt), -720.0f * dt, 720.0f * dt);
+                                float step = std::clamp(d * std::min(1.0f, 16.0f * dt), -1080.0f * dt, 1080.0f * dt);
                                 hdg += step; while (hdg < 0) hdg += 360.0f; while (hdg >= 360.0f) hdg -= 360.0f;
                             }
                             {   // test: a file "nbash_sethdg" holding degrees sets the heading (he stands that way until he walks)

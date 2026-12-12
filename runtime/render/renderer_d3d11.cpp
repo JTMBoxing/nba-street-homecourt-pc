@@ -2660,6 +2660,12 @@ float4 ps_main(V i) : SV_Target
     if (peekBack) DeleteFileA("nbash_peekback");
     // (v314: "nbash_peekfull" = the same at FULL size, capture\\peekfull.bmp - for judging skin tones and how clothes sit)
     static bool peekFull = false; if (!peekBack && (g_frame % 30 == 7) && GetFileAttributesA("nbash_peekfull") != INVALID_FILE_ATTRIBUTES) { DeleteFileA("nbash_peekfull"); peekBack = true; peekFull = true; }
+    // (v318: "nbash_peekseq" holding "<frames> <every n-th>" = a run of half-size pictures, capture\\seq_NN.bmp, written when the run is
+    //  over - for judging movement: how a run starts, where the head points)
+    static int seqLeft = 0, seqEvery = 5, seqN = 0; static std::vector<std::vector<uint32_t>> seqPx; static uint32_t seqW = 0, seqH = 0; bool seqShot = false;
+    if (!seqLeft && (g_frame % 6 == 1) && GetFileAttributesA("nbash_peekseq") != INVALID_FILE_ATTRIBUTES)
+    { int a = 16, b = 5; if (FILE* f = fopen("nbash_peekseq", "r")) { fscanf(f, "%d %d", &a, &b); fclose(f); } DeleteFileA("nbash_peekseq"); seqLeft = a < 1 ? 1 : a > 40 ? 40 : a; seqEvery = b < 1 ? 1 : b; seqN = 0; seqPx.clear(); }
+    if (seqLeft && !peekBack && (seqN++ % seqEvery) == 0) { seqShot = true; peekBack = true; }
     const bool dumpBack = dumpBackEnv || peekBack;
     if (dumpBack)   // test: save what the window shows
     {
@@ -2681,7 +2687,13 @@ float4 ps_main(V i) : SV_Target
                     {
                         uint32_t hw = td.Width / 2, hh = td.Height / 2; std::vector<uint32_t> half(size_t(hw) * hh);
                         for (uint32_t y = 0; y < hh; y++) for (uint32_t x = 0; x < hw; x++) half[size_t(y) * hw + x] = px[size_t(y * 2) * td.Width + x * 2];
-                        CreateDirectoryA("capture", nullptr); if (peekFull) { peekFull = false; WriteBmp("capture\\peekfull.bmp", px, td.Width, td.Height); } else WriteBmp("capture\\peek.bmp", half, hw, hh); Logf("[render] peek (window) saved\n");
+                        CreateDirectoryA("capture", nullptr);
+                        if (seqShot)
+                        {
+                            seqW = hw; seqH = hh; seqPx.push_back(half);
+                            if (--seqLeft == 0) { for (size_t i = 0; i < seqPx.size(); i++) { char nm[64]; snprintf(nm, sizeof nm, "capture\\seq_%02d.bmp", (int)i); WriteBmp(nm, seqPx[i], seqW, seqH); } Logf("[render] peek run of %zu pictures saved\n", seqPx.size()); seqPx.clear(); }
+                        }
+                        else if (peekFull) { peekFull = false; WriteBmp("capture\\peekfull.bmp", px, td.Width, td.Height); } else WriteBmp("capture\\peek.bmp", half, hw, hh); Logf("[render] peek (window) saved\n");
                     }
                     else WriteBmp("backbuffer.bmp", px, td.Width, td.Height);
                 }

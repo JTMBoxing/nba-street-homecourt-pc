@@ -1,3 +1,5 @@
+#include <atomic>
+#include <string>
 // Xbox 360 kernel / XAM functions that NBA Street Homecourt needs, implemented on the host.
 // Anything not implemented here falls back to the logging stubs in stubs.cpp.
 #include "guest.h"
@@ -27,11 +29,20 @@ std::mutex g_allThreadsLock;
 std::vector<GuestThread*> g_allThreads;
 
 static std::mutex g_logLock;
+// v318 (11 Dec 2026, user: "the game is skipping a little ... make the game run a steady 60fps smoothly"): every log line was written and
+// flushed to nbash_log.txt on the thread that made it - the game's own thread, dozens of times a second in free roam, each a disk write
+// that can stall a frame. Lines are now put in a buffer and written by a helper thread five times a second (and at exit).
+// NBASH_SYNCLOG=1 = the old way (for hunting a crash: nothing is lost).
+static std::string g_logBuf; static std::atomic<bool> g_logThread{false};
+static void LogFlush() { std::string out; { std::lock_guard lock(g_logLock); out.swap(g_logBuf); } if (!out.empty()) { fwrite(out.data(), 1, out.size(), stdout); fflush(stdout); } }
 void Log(const char* fmt, ...)
 {
-    std::lock_guard lock(g_logLock);
-    va_list ap; va_start(ap, fmt); vfprintf(stdout, fmt, ap); va_end(ap);
-    fflush(stdout);
+    static const bool sync = getenv("NBASH_SYNCLOG") != nullptr;
+    char line[4096]; va_list ap; va_start(ap, fmt); int n = vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
+    if (n < 0) return; if (n >= (int)sizeof line) n = (int)sizeof line - 1;
+    if (sync) { std::lock_guard lock(g_logLock); fwrite(line, 1, (size_t)n, stdout); fflush(stdout); return; }
+    { std::lock_guard lock(g_logLock); g_logBuf.append(line, (size_t)n); }
+    if (!g_logThread.exchange(true)) { atexit(LogFlush); std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); LogFlush(); } }).detach(); }
 }
 
 struct ImportStats { std::atomic<uint64_t> calls{0}; bool unimplemented = false; };

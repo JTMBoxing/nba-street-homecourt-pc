@@ -8,6 +8,9 @@
 //                      original Homecourt Challenge match; the test launcher walks the menus there automatically (input.cpp).
 #include "guest.h"
 #include <atomic>
+#include <chrono>
+#include <thread>
+#include <array>
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
@@ -684,10 +687,13 @@ PPC_FUNC(sub_821DC080)
 static void StoreRebuild(PPCContext& ctx, uint8_t* base)
 {
     uint32_t o = R32(0x8272189C); uint32_t st = o ? R32(o + 5200) : 0; uint32_t mgr = st ? R32(st + 60) : 0;
-    if (!GuestOk(mgr) || !GuestOk(R32(st + 28)) || !GuestOk(R32(R32(st + 28) + 2000))) { Log("[store] no player to dress (manager %08X)\n", mgr); return; }
+    if (!GuestOk(mgr) || !GuestOk(R32(st + 28)) || !GuestOk(R32(R32(st + 28) + 2000)))
+    { static int tries = 0; Log("[store] no player to dress yet (manager %08X)\n", mgr); void NbashBlockLookRetry(); if (tries++ < 40) NbashBlockLookRetry(); return; }
+    auto t0 = std::chrono::steady_clock::now();
     static uint32_t flip = 0; flip ^= 1;
     PPCContext c = ctx; c.r1.u64 = (ctx.r1.u32 - 2048) & ~15u; c.r3.u64 = mgr; c.r4.u64 = 2; c.r5.u64 = 0x7000 + flip;
     g_storeBuild = true; __imp__sub_821DB798(c, base); g_storeBuild = false;
+    void NbashProfNote(const char*, double); NbashProfNote("dressing your player", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
 static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
@@ -738,36 +744,74 @@ static void SignFinalTeam(PPCContext& ctx, uint8_t* base)
 // (the body already turns into the walk); nodding and blinking are left alone. Every record is found by its fixed start (0.5 0.5 0.25
 // 0.25 0.5 0 0 0 0 30), once a few seconds into each free-roam world, and the old values go back when free roam ends (matches keep
 // the game's own head tracking - looking at the ball and the hoop).
-static void RoamHeadForward(uint8_t* base, bool roam)
+// v318 (11 Dec 2026 23:16, user: "some area where I run the head locks on to a target"): SEEN in the gym - running sideways his body was
+// side-on but his head was turned to one end of the court at 5 of 6 spots. The one scan 3 s into the world missed records (the game
+// builds more of them later, and some start with other factors than 0.5 / 0.5 / 0.25 / 0.25). Now: the scan runs on its OWN thread
+// (it reads the game's memory through ReadProcessMemory, so it cannot fault and no longer stalls a frame - the old scan on the game's
+// thread was a visible hitch), 3 s, 9 s, 20 s and 45 s into every free-roam world; a record is anything whose first five values are
+// factors 0..1 followed by 0 0 0 0 30; BOTH yaw and pitch factors of head and spine go to 0 (values 0..3). Old values go back when
+// free roam ends.
+static std::mutex s_headMx; static std::vector<std::pair<uint32_t, std::array<uint32_t, 4>>> s_headSaved;
+static std::atomic<bool> s_headBusy{false};
+static void RoamHeadScan(uint8_t* base, int pass)
 {
-    static std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> saved;   // record, (head yaw, spine yaw) as found
-    static int worldDone = -1; static uint64_t worldAt = 0; static int worldSeen = -1;
-    if (!roam)
-    {
-        if (!saved.empty()) { for (auto& r : saved) if (R32(r.first + 4) == 0 && R32(r.first + 12) == 0) { W32(r.first + 4, r.second.first); W32(r.first + 12, r.second.second); }
-            Log("[roam] head: %zu attitude records back to the game's head tracking\n", saved.size()); saved.clear(); }
-        worldDone = -1; return;
-    }
-    int w = g_roamWorld.load();
-    if (w != worldSeen) { worldSeen = w; worldAt = NbashMs(); }
-    if (worldDone == w || NbashMs() - worldAt < 3000) return;
-    worldDone = w;
-    static const uint32_t kStart[10] = { 0x3F000000, 0x3F000000, 0x3E800000, 0x3E800000, 0x3F000000, 0, 0, 0, 0, 0x41F00000 };
-    uint32_t be[10]; for (int k = 0; k < 10; k++) be[k] = __builtin_bswap32(kStart[k]);
-    int n = 0;
+    std::vector<uint8_t> buf(1 << 20); int n = 0, strict = 0; HANDLE me = GetCurrentProcess();
+    auto f = [](const uint8_t* q) { uint32_t v; memcpy(&v, q, 4); v = __builtin_bswap32(v); float x; memcpy(&x, &v, 4); return x; };
     for (uint64_t a = 0x40000000; a < 0xC0000000; )
     {
         MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
         uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
         if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY)))
-            for (uint64_t p = (std::max(rb, a) + 3) & ~3ull; p + 40 <= re; p += 4)
-                if (*(uint32_t*)(base + p) == be[0] && !memcmp(base + p, be, 40))
+            for (uint64_t c = std::max(rb, a); c < re; c += buf.size() - 64)
+            {
+                SIZE_T got = 0, want = (SIZE_T)std::min<uint64_t>(buf.size(), re - c);
+                if (!ReadProcessMemory(me, base + c, buf.data(), want, &got) || got < 44) continue;
+                for (size_t o = (4 - (c & 3)) & 3; o + 40 <= got; o += 4)
                 {
-                    uint32_t r = (uint32_t)p; saved.push_back({ r, { R32(r + 4), R32(r + 12) } }); W32(r + 4, 0); W32(r + 12, 0); n++;
+                    const uint8_t* q = buf.data() + o;
+                    if (q[36] != 0x41 || q[37] != 0xF0 || q[38] || q[39]) continue;                      // value 9 = 30.0
+                    static const uint8_t z16[16] = {}; if (memcmp(q + 20, z16, 16)) continue;           // values 5..8 = 0
+                    bool ok = true, any = false; for (int k = 0; k < 5 && ok; k++) { float x = f(q + 4 * k); ok = x == 0.0f || (x >= 0.01f && x <= 1.0f); if (k < 4 && x > 0.0f) any = true; }   /* (a plain small integer read as a float is ~1e-44: not a factor) */
+                    if (!ok || f(q + 16) <= 0.0f) continue;
+                    uint32_t r = (uint32_t)(c + o);
+                    std::lock_guard lk(s_headMx);
+                    bool have = false; for (auto& sv : s_headSaved) if (sv.first == r) { have = true; break; }
+                    if (!any && !have) continue;                                                        // all four already 0 and not ours: not a record we know
+                    if (!have) { std::array<uint32_t, 4> old; for (int k = 0; k < 4; k++) memcpy(&old[k], q + 4 * k, 4); s_headSaved.push_back({ r, old }); n++; if (f(q) == 0.5f && f(q + 4) == 0.5f) strict++; }
+                    if (any) { uint8_t z[16] = {}; SIZE_T w = 0; WriteProcessMemory(me, base + r, z, 16, &w); }
                 }
+            }
         a = re;
     }
-    Log("[roam] head: %d attitude records - head and spine turn off, he looks where he goes\n", n);
+    if (pass == 1) { std::lock_guard lk(s_headMx); std::string l; for (size_t i = 0; i < s_headSaved.size(); i++) { char t[16]; snprintf(t, sizeof t, " %08X", s_headSaved[i].first); l += t; } Log("[roam] head records:%s\n", l.c_str()); }
+    size_t tot; { std::lock_guard lk(s_headMx); tot = s_headSaved.size(); }
+    Log("[roam] head: scan %d - %d new attitude records (%d with the usual factors), %zu held: head and spine stay straight over the body\n", pass, n, strict, tot);
+    s_headBusy = false;
+}
+static void RoamHeadForward(uint8_t* base, bool roam)
+{
+    static int worldSeen = -1, passDone = 0; static uint64_t worldAt = 0;
+    if (!roam)
+    {
+        if (s_headBusy.load()) return;
+        std::lock_guard lk(s_headMx);
+        if (!s_headSaved.empty())
+        {
+            for (auto& r : s_headSaved) { bool zero = true; for (int k = 0; k < 4; k++) if (*(uint32_t*)(base + r.first + 4 * k)) zero = false;
+                if (zero && R32(r.first + 36) == 0x41F00000) for (int k = 0; k < 4; k++) memcpy(base + r.first + 4 * k, &r.second[k], 4); }
+            Log("[roam] head: %zu attitude records back to the game's head tracking\n", s_headSaved.size()); s_headSaved.clear();
+        }
+        worldSeen = -1; return;
+    }
+    int w = g_roamWorld.load();
+    if (w != worldSeen) { worldSeen = w; worldAt = NbashMs(); passDone = 0; }
+    static const uint64_t kAt[4] = { 3000, 9000, 20000, 45000 };
+    // v318 (12 Dec): TESTED with the scan off - a hardware watch on nine of these records showed the game never reads them while you
+    // stand, walk or run, and running up, down and across the gym from four spots the head sat the same with and without the scan
+    // (what turned it was the facing target, now set inside the game's facing code - drivecam.cpp, sub_82185690). Each scan also cost
+    // a 0.2-0.4 s stall. So it is off; NBASH_HEADSCAN=1 brings it back.
+    static const bool noScan = !(getenv("NBASH_HEADSCAN") && *getenv("NBASH_HEADSCAN") == '1');
+    if (!noScan && passDone < 4 && NbashMs() - worldAt >= kAt[passDone] && !s_headBusy.exchange(true)) { int pass = ++passDone; std::thread([base, pass] { RoamHeadScan(base, pass); }).detach(); }
 }
 // 6 Dec 2026 (user: people on the bleachers, never on the court - and the game sometimes lays the whole crowd out mirrored, so a seat
 // on the north bleacher can put its person in the air on the main court). Each crowd member is one object (vtable 820ADAA8, 0x878 bytes;
@@ -780,15 +824,29 @@ static void CrowdKeeper(uint8_t* base)
     static uint64_t last = 0; uint64_t t = NbashMs(); if (t - last < 4000) return; last = t;
     bool any = false; NbashBlockCrowdForbidden(0, 0, &any); if (!any) return;
     static int logged = 0; int seen = 0, moved = 0; std::string s_ckList;
-    for (uint64_t a = 0xA0000000; a < 0xC0000000; )
+    // v318 (steady 60 fps): this walked half a gigabyte of the game's memory on the game's thread EVERY 4 s - a skipped frame or two each
+    // time on the home court. The crowd objects are made when the court loads: they are looked for 4 s, 9 s and 20 s into each world and
+    // remembered; after that only the remembered ones are looked at (still every 4 s, a few microseconds).
+    static std::vector<uint32_t> known; static int worldSeen = -1, fullScans = 0; static uint64_t worldAt = 0;
+    { int w = g_roamWorld.load(); if (w != worldSeen) { worldSeen = w; worldAt = t; fullScans = 0; known.clear(); } }
+    static const uint64_t kFull[3] = { 4000, 9000, 20000 };
+    const bool full = fullScans < 3 && t - worldAt >= kFull[fullScans];
+    if (full) { fullScans++; known.clear(); }
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    if (full) spans.push_back({ 0xA0000000ull, 0xC0000000ull }); else for (uint32_t o : known) spans.push_back({ o, (uint64_t)o + 0x878 });
+    for (auto& sp : spans)
+    for (uint64_t a = sp.first; a < sp.second; )
     {
         MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
-        uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = rb + mi.RegionSize;
+        uint64_t rb = (uint64_t)((uint8_t*)mi.BaseAddress - base), re = std::min<uint64_t>(rb + mi.RegionSize, sp.second);
         if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-            for (uint64_t c = (std::max(rb, a) + 15) & ~15ull; c + 0x878 <= re; c += 16)
+            for (uint64_t c = (std::max(rb, a) + 15) & ~15ull; c < re; c += 16)
             {
+                if (c + 0x878 > rb + mi.RegionSize) break;
                 if (*(const uint32_t*)(base + c) != 0xA8DA0A82u) continue;           // 820ADAA8, big-endian in memory
                 const uint32_t o = (uint32_t)c; if (R32(o - 4) != 0x878) continue;   // the heap block's size word
+                if (full) known.push_back(o);
                 uint32_t n = R32(o + 848); if (n == 0 || n > 40) continue;
                 for (uint32_t k = 0; k < n; k++)
                 {
@@ -811,6 +869,7 @@ static void CrowdKeeper(uint8_t* base)
             }
         a = re;
     }
+    { void NbashProfNote(const char*, double); NbashProfNote(full ? "crowd search (whole memory)" : "crowd check", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); }
     static int lastSeen = -1; if (seen != lastSeen || moved) { lastSeen = seen; Log("[crowdkeep] %d crowd people, %d moved off the courts:%s\n", seen, moved, s_ckList.c_str()); }
 }
 // 11 Dec 2026 (user: the game play in a match is not working) - found in the game: a baller you recruited who was not on the game's own
@@ -824,11 +883,19 @@ static void FixCrewConflicts(uint8_t* base)
     // (v305, 11 Dec: the game died going back to the hub after a won match - the list is taken down and rebuilt there, and this walked
     //  it through memory that was no longer the game's. Every address is now checked to be readable game memory first, every entry
     //  has to look like a crew entry (a playground baller's key, players with playground ids), and nothing is written otherwise.)
+    // (v318: the check asked Windows about every single address - some 200 questions each time, every 0.4 s, and each pass cost the game
+    //  a frame or more. A region Windows has already vouched for in this pass is not asked about again.)
+    auto t0 = std::chrono::steady_clock::now();
+    struct ProfEnd { std::chrono::steady_clock::time_point t; ~ProfEnd() { void NbashProfNote(const char*, double); NbashProfNote("crew check", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count()); } } profEnd{t0};
+    std::vector<std::pair<uint8_t*, uint8_t*>> okRegions;
     auto readable = [&](uint32_t p, uint32_t len) {
         if (p < 0x40000000u || p >= 0xC0000000u || (p & 3)) return false;
-        MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(base + p, &mi, sizeof mi)) return false;
+        uint8_t* h = base + p;
+        for (auto& r : okRegions) if (h >= r.first && h + len <= r.second) return true;
+        MEMORY_BASIC_INFORMATION mi; if (!VirtualQuery(h, &mi, sizeof mi)) return false;
         if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY))) return false;
-        return (uint8_t*)mi.BaseAddress + mi.RegionSize >= base + p + len; };
+        if ((uint8_t*)mi.BaseAddress + mi.RegionSize < h + len) return false;
+        okRegions.push_back({ (uint8_t*)mi.BaseAddress, (uint8_t*)mi.BaseAddress + mi.RegionSize }); return true; };
     auto player = [&](uint32_t ch) { if (!readable(ch, 0x70)) return 0u; uint32_t id = R32(ch + 0x68); return (id >= 1000 && id <= 1017) ? id : 0u; };
     if (!readable(0x82721850, 4)) return;
     uint32_t g = R32(0x82721850); if (!readable(g, 32)) return; uint32_t a = R32(g + 28); if (!readable(a, 32)) return; uint32_t c = R32(a + 28); if (!readable(c, 2012)) return;
@@ -858,10 +925,19 @@ static void FixCrewConflicts(uint8_t* base)
         Log("[crew] your team mate %u was in the crew of key %u (place %d) - %u plays there instead\n", R32(ch + 0x68), R32(n + 20), k, R32(sub + 0x68));
     }
 }
+static void NbashRoamPumpBody(PPCContext& ctx, uint8_t* base);
 void NbashRoamPump(PPCContext& ctx, uint8_t* base)
 {
-    { static uint64_t at = 0; if (NbashMs() - at > 400 && !s_recruitRoam.load() && s_recPhase.load() == 0) { at = NbashMs(); FixCrewConflicts(base); } }   // (not on the recruit court: its two team mates are only on loan)
-    RoamHeadForward(base, s_roamOn.load());
+    auto t0 = std::chrono::steady_clock::now(); NbashRoamPumpBody(ctx, base);
+    void NbashProfNote(const char*, double); NbashProfNote("free-roam pump", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+static void NbashRoamPumpBody(PPCContext& ctx, uint8_t* base)
+{
+    {   // (v318: measured at 15-19 ms a time - a late frame 2.5 times a second all through free roam. The crews only change in the hub, so
+        //  on a court it is done three times as the court comes up and then left alone; in the hub it runs as before.)
+        static uint64_t at = 0; static int inRoam = 0; bool roam = s_roamOn.load(); if (!roam) inRoam = 0;
+        if (NbashMs() - at > 400 && !s_recruitRoam.load() && s_recPhase.load() == 0 && (!roam || inRoam < 3)) { at = NbashMs(); if (roam) inRoam++; FixCrewConflicts(base); } }   // (not on the recruit court: its two team mates are only on loan)
+    { auto t = std::chrono::steady_clock::now(); RoamHeadForward(base, s_roamOn.load()); void NbashProfNote(const char*, double); NbashProfNote("head pass", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count()); }
     if (s_roamOn.load()) CrowdKeeper(base);
     if (s_signPlaceholders.exchange(false))
     {   // the recruit court's two team mates (see NbashRecruitAlone)

@@ -1475,6 +1475,7 @@ bool NbashBlockTakeLookRebuild()
     static uint64_t last = 0; if (NbashMs() - last < 200) return false;       // no faster than 5 a second while you scroll
     last = NbashMs(); g_lookRebuild = false; return true;
 }
+void NbashBlockLookRetry() { std::lock_guard lk(g_mx); g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 250; }
 bool NbashBlockLookApply(uint32_t* w, bool mine)
 {
     std::lock_guard lk(g_mx); EnsureLoaded(); LoadLook(); LoadParts();
@@ -1635,7 +1636,7 @@ void NbashBlockTick(float ux, float uz)
             Close();
         }
         static bool roamWas = false; bool roamNow = NbashRoamActive();
-        if (roamNow && !roamWas) { LoadLook(); bool any = false; for (uint32_t o : S.pick) if (o) any = true; if (any) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 4000; } }   // your look, a moment after free roam is up
+        if (roamNow && !roamWas) { LoadLook(); bool any = false; for (uint32_t o : S.pick) if (o) any = true; if (any) { g_lookRebuild = true; g_lookRebuildAt = NbashMs() + 100; } }   // your look, as free roam comes up (v318: it used to wait 4 s - you ran your first steps in the story's stock outfit and then it changed on you)
         roamWas = roamNow;
     }
     // a new chapter starts on its own: its goal goes up on the info strip with a short notice (no story stop to walk to)
