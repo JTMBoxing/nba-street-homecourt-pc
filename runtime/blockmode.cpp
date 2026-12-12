@@ -61,7 +61,7 @@ PPC_FUNC(sub_821EFF40)
         //  from the same place) - no black. Only for a story that is really being continued (its save slot holds a story): the wait
         //  before the hub's challenge list is asked for is gone (s_contFast: asked the moment the hub is up, was 2.2 s), and until the
         //  court is up the last picture stays (the same hold as between a match and free roam), so the hub screen is never drawn.
-        { int NbashSaveSlotState(); if (mode == 0 && NbashSaveSlotState() == 2) { s_contFast = true; BlackOn(40000); s_freezeShow = true; } } }
+        { int NbashSaveSlotState(); if (mode == 0 && NbashSaveSlotState() == 2) s_contFast = true;   /* (22:55: the hold itself starts when the hub comes up - a story at its very start plays its intro movie first, and that was hidden behind the held picture) */ } }
     if (storyTest && mode == 1) { g_storyTestLaunched = true; Log("[block] STORY TEST: the original Homecourt Challenge match starts (no swap)\n"); }
     // 5 Dec 2026: free roam launched straight through the game's own Practice (CmdGame.LaunchPractice, mode 4, lr 821A8EE0 path)
     // counts as The Block too; the user's slot gets the story baller (NbashFreeRoamLaunch sets it before the call)
@@ -397,6 +397,7 @@ PPC_FUNC(sub_821AB8B0)
         //  hub does not list its challenges by itself in the next seconds, it is walked to Challenges for you (see the pad poll)
         // (also with a challenge accepted: in a continued story the hub came up on Recruit when the boss game was to start, and sat there)
         if (now - s_hubCallAt.load() > 20000) s_recTabAt = now;
+        if (s_contFast.load() && !s_wantMatch.load()) { BlackOn(40000); s_freezeShow = true; }   // continued story: the hub is never drawn - the last picture stays until the court is up
     }
     if (recruitRoam && s_recPhase.load() == 0 && !list.empty() && teamEmpty)
     {   // the story wants recruits: the court comes up with them on it
