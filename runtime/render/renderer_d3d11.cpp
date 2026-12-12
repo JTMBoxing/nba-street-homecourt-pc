@@ -2804,7 +2804,7 @@ void Present(uint32_t frontBuffer)
         {
             DeleteFileA("nbash_restart"); Logf("[render] remote restart\n");
             STARTUPINFOA si{}; si.cb = sizeof si; si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE; PROCESS_INFORMATION pi{};
-            char cmd[] = "cmd.exe /c \"Play The Block test.bat\"";
+            char cmd[] = "cmd.exe /c \".\\Play The Block test.bat\"";   // (12 Dec: with the plain name the restart did nothing when the game had been started from another program - cmd would not look in the current folder)
             if (CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
         }
     }

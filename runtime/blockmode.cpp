@@ -145,7 +145,12 @@ void BlockFlashCall(PPCContext& ctx, uint8_t* base)
     if (NbashRoamActive() && path != kHideHud)
     {   // story free roam: nothing of the match shows - no score bar, shot clock or call-outs (a "show" from the match HUD hides it)
         char s[96] = {}; if (path >= 0x82000000 && path < 0x83000000) for (int i = 0; i < 95 && base[path + i]; ++i) s[i] = (char)base[path + i];
-        if (strstr(s, "gHudScreen.screen.Show") || strstr(s, "gblShowHud")) { static int n = 0; if (n++ < 20) Log("[roam] match HUD '%s' kept off\n", s); ctx.r3.u64 = kHideHud; }
+        // v321 (demo game): SEEN - the demo game stopped for good at the first shot-clock violation. The game shows its violation banner
+        // and goes on when the banner is done; with the call turned into "hide" it waited for ever. While a demo game is on, the
+        // banner calls of the (hidden) match HUD go through; the HUD itself stays off.
+        bool NbashRoamPlayTest(); const bool banner = NbashRoamPlayTest() && strstr(s, "gHudScreen.screen.Show");
+        if (banner) { static int n = 0; if (n++ < 20) Log("[demo] match HUD '%s' let through (hidden HUD)\n", s); }
+        else if (strstr(s, "gHudScreen.screen.Show") || strstr(s, "gblShowHud")) { static int n = 0; if (n++ < 20) Log("[roam] match HUD '%s' kept off\n", s); ctx.r3.u64 = kHideHud; }
     }
 }
 
@@ -1101,6 +1106,20 @@ static void NbashRoamPumpBody(PPCContext& ctx, uint8_t* base)
                 uint32_t m = R32(e - 288), gm = GuestOk(m) ? R32(m + 11984) : 0, t = GuestOk(gm) ? R32(gm + 20) : 0;
                 if (GuestOk(t) && (R32(t + 4) || R32(t + 16))) { static int n = 0; if (n++ < 5) Log("[demo] score %d - %d back to 0 (the demo game never ends)\n", (int)R32(t + 4), (int)R32(t + 16)); W32(t + 4, 0); W32(t + 16, 0); }
                 if (R32(e + 76) || R32(e + 80)) { W32(e + 76, 0); W32(e + 80, 0); }
+                // v321: no shot-clock violation in the demo game (it stopped the game: dead ball, banner, a set play that never got
+                // going). Found by watching what counts down: m+12008 and m+12044 run from about 20 s to 0 - topped up before they get there.
+                for (uint32_t off : { 12008u, 12044u }) { uint32_t u = R32(m + off); float v; memcpy(&v, &u, 4); if (v > 0.05f && v < 7.0f) { v += 12.0f; memcpy(&u, &v, 4); W32(m + off, u); static int k = 0; if (k++ < 8) Log("[demo] clock at +%u topped up to %.1f s\n", off, v); } }
+                // research (v321): where is the shot clock? floats in the rules objects that count down about 0.5 per 0.5 s
+                {
+                    static std::vector<float> prev[3]; static int found = 0; const uint32_t objs[3] = { gm, t, m + 11900 }; const uint32_t len[3] = { 0x600, 0x200, 0x300 };
+                    for (int o = 0; o < 3 && found < 24; o++)
+                    {
+                        if (!GuestOk(objs[o]) || !GuestOk(objs[o] + len[o])) continue;
+                        std::vector<float> cur(len[o] / 4); for (uint32_t i = 0; i < len[o] / 4; i++) { uint32_t u = R32(objs[o] + 4 * i); memcpy(&cur[i], &u, 4); }
+                        if (prev[o].size() == cur.size()) for (uint32_t i = 0; i < cur.size(); i++) { float dlt = prev[o][i] - cur[i]; if (cur[i] > 0.2f && cur[i] < 40.0f && dlt > 0.3f && dlt < 0.75f && found < 24) { found++; Log("[demo] counts down: object %d (%08X) +%X = %.2f (was %.2f)\n", o, objs[o], 4 * i, cur[i], prev[o][i]); } }
+                        prev[o] = cur;
+                    }
+                }
             }
         }
     }

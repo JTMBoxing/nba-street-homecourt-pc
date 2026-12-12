@@ -27,7 +27,9 @@
 #include <string>
 bool NbashRoamPlayTest();   // (below) demo games under free roam
 static float g_myCourtX = 0, g_myCourtZ = 0;   // where you are in court metres (set with the camera)
-static bool DemoLead(uint32_t pl);   // (below) the crew lead who waits for you while the others play
+static uint32_t g_demoL2[256];   // last layer-2 class per player (key: low byte of the player address; value: address << 8 | class)
+static bool DemoLead(uint32_t pl);
+static bool g_sizesOpenNow = false;      // inside a call that is working on you (demo game)   // (below) the crew lead who waits for you while the others play
 bool NbashRoamActive();                   // blockmode.cpp: story free roam is on
 
 std::atomic<uint64_t> g_nbashFastUntil{0};   // while NbashMs() < this: game clock speed = g_nbashFastSpeed (actiontrace.cpp) and the main loop is not held to 60 Hz (loopstats.cpp)
@@ -444,10 +446,52 @@ namespace
         else if (r.phase == 2 && now - r.tPhase > 2200) RelayCancel(ctx, base, "the pass to the inbounder did not arrive in 2.2 s");
     }
 }
+// v321 demo game: the last inbound roles the game handed out (for the watchdog below)
+static struct { uint32_t strat = 0, team = 0, P = 0; uint64_t at = 0; int kicks = 0; } g_demoRoles;
+// Seen on the home court after a basket: the game named one player to fetch the ball (class 43) while a team mate already had it in his
+// hands - nobody moved again. When an inbound has not got anywhere for 4 s the game's own role hand-out is run again with the player
+// who really holds the ball (the same thing the relay code does when it gives up).
+static void DemoInboundWatch(PPCContext& ctx, uint8_t* base)
+{
+    auto& d = g_demoRoles; uint64_t now = NbashMs();
+    if (!d.at || !Guest(d.team) || !Guest(d.strat)) return;
+    // (second run: the fetcher - class 43 - HAD picked the ball up and then just stood with it; the game never made him the inbounder.
+    //  So: a player of that team who holds the ball while his class is still "go and pick up the ball" for 2.5 s gets the inbound roles.)
+    uint32_t h = Holder(ctx, base, d.team); static uint32_t hWas = 0; static uint64_t hSince = 0;
+    if (h != hWas) { hWas = h; hSince = now; }
+    static float bx0 = 0, bz0 = 0; static uint64_t still = 0;      // ... or whatever class he has, when he has not moved 1 m in 5 s
+    { float x = h ? RF(h + kPos) : 1e9f, z = h ? RF(h + kPos + 8) : 1e9f; if (!h || std::hypot(x - bx0, z - bz0) > 1.0f) { bx0 = x; bz0 = z; still = now; } }
+    bool fetch = h && g_demoL2[h & 0xFF] == ((h << 8) | 43) && now - hSince >= 2500, stuck = h && now - still >= 5000;
+    if (!h || !(fetch || stuck) || now - d.at < 2500) return;
+    still = now;
+    d.at = now;
+    if (d.kicks++ < 30) Log("[demo] %08X has the ball and stands with it (class %u) - the inbound roles are handed out (strategy now %u)\n", h, g_demoL2[h & 0xFF] & 0xFF, StrategyOf(d.team));
+    PPCContext saved = ctx; ctx.r3.u64 = d.strat; ctx.r4.u64 = d.team; ctx.r5.u64 = h; __imp__sub_82133240(ctx, base); ctx = saved; d.P = h;
+}
+// v321 (fourth run): what stopped the demo game each time was ONE role hand-out of the game, sub_82131FF0(.., team): one player of the
+// team gets class 41 and every other one 34 (defend) - he then tries a pass that never leaves his hands (seen: class 41 with action 67
+// over and over, for your team and for the other one). While a demo game is on that hand-out is replaced: the player with the ball
+// gets the computer's ball-handler class (61), his team mates the attack class (33) - you are left alone.
+extern "C" PPC_FUNC(__imp__sub_82131FF0);
+PPC_FUNC(sub_82131FF0)
+{
+    uint32_t team = ctx.r4.u32;
+    if (!(NbashRoamActive() && NbashRoamPlayTest() && Guest(team))) { __imp__sub_82131FF0(ctx, base); return; }
+    uint32_t h = Holder(ctx, base, team), me = g_user.load(); int n = (int)R32(team + 0x10F00);
+    { static int k = 0; if (k++ < 12) Log("[demo] set play for team %08X replaced (ball with %08X, %d players)\n", team, h, n); }
+    for (int i = 0; i < n && i < 5; i++)
+    {
+        uint32_t pl = R32(team + 0x10F04 + 4 * i); if (!Guest(pl) || pl == me) continue;
+        if (h && pl == h) { SetSlot(ctx, base, pl, 2, 61); SetSlot(ctx, base, pl, 7, 121); }
+        else if (h) { SetSlot(ctx, base, pl, 2, 33); SetSlot(ctx, base, pl, 7, 119); }
+        else { SetSlot(ctx, base, pl, 2, 34); SetSlot(ctx, base, pl, 7, 123); }
+    }
+}
 PPC_FUNC(sub_82133240)
 {
     uint32_t strat = ctx.r3.u32, team = ctx.r4.u32, P = ctx.r5.u32;
     __imp__sub_82133240(ctx, base);
+    if (NbashRoamActive() && NbashRoamPlayTest()) { g_demoRoles.strat = strat; g_demoRoles.team = team; g_demoRoles.P = P; g_demoRoles.at = NbashMs(); }
     if (!RelayOn() || !Guest(team) || !Guest(P)) return;
     if (R32(P + kTeam) != team) { static int n = 0; if (n++ < 3) Log("[relay] team object mismatch: roles for team %08X, player %08X belongs to %08X - relay not used\n", team, P, R32(P + kTeam)); return; }
     { static int n = 0; if (n++ < 40) Log("[relay] roles handed out: team %08X, first player %08X, holder %08X, strategy id %u\n", team, P, Holder(ctx, base, team), StrategyOf(team)); }
@@ -693,7 +737,8 @@ PPC_FUNC(sub_820F6F48)
                 if (NbashRoamActive() && Guest(ctx.r6.u32))
                 {   // research: what the story itself asks for in the free-roam world, before anything is changed
                     static int n = 0; uint32_t tm = R32(ctx.r6.u32 + kTeam); uint32_t ch = R32(ctx.r6.u32 + 0x119B0);
-                    if (n < 400) { n++; Log("[roamcls] t=%llu layer %u class %u player %08X id %d team %X%s\n", (unsigned long long)NbashMs(), ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, Guest(ch) ? (int)R32(ch + 0x68) : -1, tm, ctx.r6.u32 == roamUser.load() ? " (you)" : ""); }
+                    if (ctx.r4.u32 == 2 && Guest(ctx.r6.u32)) g_demoL2[ctx.r6.u32 & 0xFF] = (ctx.r6.u32 << 8) | (ctx.r5.u32 & 0xFF);
+                    if (n < (NbashRoamPlayTest() ? 6000 : 400)) { n++; Log("[roamcls] t=%llu layer %u class %u player %08X id %d team %X%s\n", (unsigned long long)NbashMs(), ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, Guest(ch) ? (int)R32(ch + 0x68) : -1, tm, ctx.r6.u32 == roamUser.load() ? " (you)" : ""); }
                 }
                 static const bool roamForce = !(getenv("NBASH_ROAM_FORCE") && *getenv("NBASH_ROAM_FORCE") == '0');
                 bool NbashRoamPlayTest(); 
@@ -730,6 +775,10 @@ PPC_FUNC(sub_820F6F48)
                         else if (ctx.r6.u32 != mine.load() && ctx.r5.u32 == 32)
                         {
                             static int n = 0; if (n++ < 40) Log("[match] player %08X (id %u) was to become you - stays AI (class 33) (called from %08X, table %08X)\n", ctx.r6.u32, cid, (uint32_t)ctx.lr, ctx.r3.u32); ctx.r5.u64 = 33;
+                            // v321 (12 Dec 2026): in the demo game under free roam he has the BALL when this happens, and with 33 (off the
+                            // ball) he walked to you and stood holding it - the game stopped. Read from the other team: their ball handler
+                            // gets class 61. So does yours here.
+                            if (NbashRoamActive() && NbashRoamPlayTest()) { ctx.r5.u64 = 61; static int m = 0; if (m++ < 6) Log("[demo] your team's ball handler %u plays on by himself (class 61)\n", cid); }
                             // (6 Dec 2026: the class alone left your stick driving nobody - the controller follows its own "controlled player"
                             //  pointer) - in his team's object and the player itself every field pointing at him is pointed at your baller
                             uint32_t tm = R32(ctx.r6.u32 + kTeam), me2 = mine.load();
@@ -1873,8 +1922,8 @@ static int WhoIs(PPCContext& ctx, const char* fn)
     { static std::map<std::string, int> seen; if (reg && seen[fn]++ < 2) Log("[demo] %s: you are in r%d\n", fn, reg); }
     return reg ? 1 : 0;
 }
-#define SIZEWRAP(fn) extern "C" PPC_FUNC(__imp__##fn); PPC_FUNC(fn) { if (!DemoSizes() || g_openLo == -2) { __imp__##fn(ctx, base); return; } static thread_local int depth = 0; (void)depth; bool mine = WhoIs(ctx, #fn) != 0; bool was = g_sizesOpenNow; if (mine && !was) { CourtSizes(true); g_sizesOpenNow = true; } __imp__##fn(ctx, base); if (mine && !was) { CourtSizes(false); g_sizesOpenNow = false; } }
-static bool g_sizesOpenNow = false;
+#define SIZEWRAP(fn) extern "C" PPC_FUNC(__imp__##fn); PPC_FUNC(fn) { if (!DemoSizes() || g_openLo == -2) { __imp__##fn(ctx, base); return; } static thread_local int depth = 0; (void)depth; bool mine = WhoIs(ctx, #fn) != 0; bool was = g_sizesOpenNow; if (mine && !was) { CourtSizes(true); g_sizesOpenNow = true; DemoPad(true); } __imp__##fn(ctx, base); if (mine && !was) { CourtSizes(false); g_sizesOpenNow = false; DemoPad(false); } }
+static void DemoPad(bool on) { uint32_t me = g_user.load(), ch = Guest(me) ? R32(me + 0x119B0) : 0; if (Guest(ch)) W32(ch + 684, on ? 0u : 0xFFFFFFFFu); }
 SIZEWRAP(sub_82192410) SIZEWRAP(sub_82192B88) SIZEWRAP(sub_822530F0) SIZEWRAP(sub_82186020) SIZEWRAP(sub_822704A8) SIZEWRAP(sub_82270778) SIZEWRAP(sub_82136440) SIZEWRAP(sub_82247760) SIZEWRAP(sub_82184710) SIZEWRAP(sub_8218C9C0) SIZEWRAP(sub_821866F0)
 extern "C" PPC_FUNC(__imp__sub_82185690);
 PPC_FUNC(sub_82185690) { AimPutMe(); __imp__sub_82185690(ctx, base); AimPutMe(); }
@@ -2043,6 +2092,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 // signal table while he ran on the home court - SigSIM_Pass_Run = 1 (the run of a player a pass is coming to: both hands
                 // out in front). Nobody passes to you in free roam: it is kept off, so he runs with his arms swinging.
                 NbashTableSignal(myTbl, "SigSIM_Pass_Run", 0.0f);
+                if (NbashRoamPlayTest()) DemoInboundWatch(ctx, base);
                 if (NbashRoamPlayTest()) for (const char* nm : { "SigSIM_OnDefense", "SigSIM_OnOffense", "SigSIM_Marking", "SigSIM_InteractFront", "SigSIM_InteractLeft", "SigSIM_InteractRight", "SigSIM_InteractBack", "SigSIM_PadToTarget" }) NbashTableSignal(myTbl, nm, 0.0f);   // (v320: a demo game is on - no defensive stance for you)
                 {   // recruit court (walked by hand, the game holds him as the inbounder): the walk / run cycle is asked for with the same
                     // signals the game sets when it walks him itself after recruiting (SigPAD_Locomotion, SigPAD_Walk, stick magnitude, speed)
@@ -2163,6 +2213,18 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     // The idle only picks its pose when it starts, so for the first passes after a person gets his pose the idles are off
                     // (tested 5 Dec: then the lean plays)
                     (void)id; int pose = 0, age = 99;
+                    if (NbashRoamPlayTest())
+                    {   // v321 (12 Dec 2026): who the game treats as "played by the pad" is one number in each character (+684: the pad's
+                        // number, -1 = the computer's - read in the game's own class choice, sub_821236A0). The game hands that number to
+                        // whichever of your team has the ball, and that team mate then waited for buttons: he stood holding the ball and
+                        // the demo game stopped. While a demo game is on the number stays with YOU and every other player is the computer's.
+                        uint32_t och = R32(pl + 0x119B0), mch = R32(me + 0x119B0);
+                        if (Guest(och) && R32(och + 684) != 0xFFFFFFFFu) { static int n = 0; if (n++ < 12) Log("[demo] player %u is the computer's again (pad number was %d)\n", R32(och + 0x68), (int)R32(och + 684)); W32(och + 684, 0xFFFFFFFFu); }
+                        // (third run: with the number on you, your team mate with the ball got class 41 and "pass" over and over - the
+                        //  game wants its human player to have the ball - and stood there. So for the game's thinking NOBODY is the
+                        //  pad's: your number is -1 too, and it is put on only inside the calls that work on you - see SIZEWRAP.)
+                        if (Guest(mch) && !g_sizesOpenNow && R32(mch + 684) != 0xFFFFFFFFu) W32(mch + 684, 0xFFFFFFFFu);
+                    }
                     if (NbashRoamPlayTest())
                     {   // v320 demo play: the standing idles hold a player where he is - the players of the demo game get none of them
                         // (the crew lead you walk up to keeps his)
