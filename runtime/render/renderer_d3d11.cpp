@@ -35,6 +35,7 @@ float NbashCraneCrop();       // blockmode.cpp: the crane's crop of the live pic
 #include <unordered_map>
 std::string NbashVenueName();   // theblock.cpp: the court folder that is loaded
 std::string NbashBlockJerseyName();   // theblock.cpp: the name for the back of your jersey ("" = not in a story)
+std::string NbashBlockJerseyKitCode();   // theblock.cpp: the kit picture you wear ("ae5-0"), the only one that gets your name
 static float g_venueLook[7] = { 1, 1, 0, 1, 1, 1, 1 }; static bool g_venueLookOn = false; static uint64_t g_venueLookVer = 0;   // look_<court>.txt (see the colour cube upload)
 
 std::string GameRoot();      // main: the folder that holds data\ and mods\
@@ -794,7 +795,7 @@ namespace
     // set on the back in the kit's own lettering colour. Outside a story (pick-up games) the players keep their jerseys.
     ID3D11ShaderResourceView* JerseyLookup(uint64_t hash, const std::vector<uint8_t>& blk, uint32_t bw, uint32_t bh)
     {
-        struct Ent { std::string file; int cx, cy, h; uint8_t rgb[3]; std::string madeFor; ID3D11ShaderResourceView* srv = nullptr; };
+        struct Ent { std::string file, code; int cx, cy, h; uint8_t rgb[3]; std::string madeFor; ID3D11ShaderResourceView* srv = nullptr; };
         static std::unordered_map<uint64_t, std::shared_ptr<Ent>> tab; static bool loaded = false;
         static std::vector<std::shared_ptr<Ent>> order; static std::vector<uint8_t> sigs;      // jerseys.sig: 3072 bytes per kit, in file order
         if (!loaded)
@@ -804,7 +805,7 @@ namespace
             {
                 char l[300], code[64]; unsigned long long h0, h1; int cx, cy, hh, r, g, b;
                 while (fgets(l, sizeof l, f)) if (l[0] != '#' && sscanf(l, "%llx %llx %63s %d %d %d %d %d %d", &h0, &h1, code, &cx, &cy, &hh, &r, &g, &b) == 9)
-                { auto e = std::make_shared<Ent>(); e->file = std::string("game/mods/theblock/jerseys/") + code + ".bc1"; e->cx = cx; e->cy = cy; e->h = hh; e->rgb[0] = uint8_t(r); e->rgb[1] = uint8_t(g); e->rgb[2] = uint8_t(b); tab[h0] = e; tab[h1] = e; order.push_back(e); }
+                { auto e = std::make_shared<Ent>(); e->code = code; e->file = std::string("game/mods/theblock/jerseys/") + code + ".bc1"; e->cx = cx; e->cy = cy; e->h = hh; e->rgb[0] = uint8_t(r); e->rgb[1] = uint8_t(g); e->rgb[2] = uint8_t(b); tab[h0] = e; tab[h1] = e; order.push_back(e); }
                 fclose(f);
             }
             if (FILE* f = fopen("game/mods/theblock/jerseys/jerseys.sig", "rb")) { sigs.resize(order.size() * 3072); if (fread(sigs.data(), 1, sigs.size(), f) != sigs.size()) sigs.clear(); fclose(f); }
@@ -830,6 +831,11 @@ namespace
         }
         if (!hit) return nullptr;
         std::string name = ::NbashBlockJerseyName(); if (name.empty()) return nullptr;
+        {   // (v326: the other ballers wear kits too - only the kit YOU wear carries your name; theirs keep the game's own picture)
+            static std::string mine; static uint64_t at = 0; uint64_t now = GetTickCount64();
+            if (now - at > 2000) { at = now; mine = ::NbashBlockJerseyKitCode(); }
+            if (mine.empty() || hit->code != mine) return nullptr;
+        }
         Ent& e = *hit;
         if (e.srv && e.madeFor == name) return e.srv;
         const int N = 1024; std::vector<uint8_t> bc(size_t(N) * N / 2);

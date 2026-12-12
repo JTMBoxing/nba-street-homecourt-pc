@@ -16,6 +16,7 @@ int NbashFps();
 #include <filesystem>
 #include <array>
 #include <set>
+int NbashPlayerTeamNear(float wx, float wz, float* dist);   // drivecam.cpp (background-game recorder)
 bool NbashRoamActive(); bool NbashRoamLoading(); std::string NbashVenueName(); void NbashBlockUserPos(float& x, float& z);   // blockmode.cpp, theblock.cpp (background game per court)
 #ifdef _WIN32
 #include <direct.h>
@@ -302,7 +303,7 @@ namespace
         std::vector<std::vector<uint32_t>> liveBlocks;            // this frame's full skeleton block per live group
         std::vector<int> ghostOfGroupRec;                          // (unused)
         // the ball (v324): its world matrix c4..c7 per recorded frame (empty = no ball that frame)
-        std::vector<std::vector<uint32_t>> ballFrames; std::vector<uint32_t> recBall;
+        std::vector<std::vector<uint32_t>> ballFrames; std::vector<uint32_t> recBall; std::vector<int8_t> recTeam;
     } g_gh;
     int g_ballLogFrames = 0;
     std::mutex g_ghSpotsMx; std::vector<std::array<float, 2>> g_ghSpots;   // ghosts' places this frame (court metres)
@@ -312,34 +313,103 @@ namespace
     float FBits(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
     std::string GhostFile() { return "game/mods/theblock/ghostgame.bin"; }
     std::string g_ghLoadedFile;
+    // v326: the recording is kept compact - each bone register as a 16-bit number (turns x 32000, places x 500 = 2 mm), played at its
+    // own rate (a tool-made file: 30 a second) with each shown frame blended between the two recorded ones around it.
+    struct GhFrame { std::vector<std::vector<int16_t>> tr; std::vector<float> ball; };
+    std::vector<GhFrame> g_ghf; int g_ghFps = 60; std::vector<int8_t> g_ghTeam;
+    inline float GhScale(int i) { return (i / 4) < (116 - kBoneLo) ? 32000.0f : 500.0f; }
+    std::vector<int16_t> GhPack(const float* b) { std::vector<int16_t> q(kBoneRegs * 4); for (int i = 0; i < kBoneRegs * 4; i++) q[i] = int16_t(std::clamp(std::lround(b[i] * GhScale(i)), -32767l, 32767l)); return q; }
     void GhostLoad(const std::string& file)
     {
-        g_gh.loaded = true; g_gh.frames.clear(); g_gh.tracks = 0; g_gh.ballFrames.clear(); g_ghLoadedFile = file;
+        g_gh.loaded = true; g_gh.frames.clear(); g_gh.tracks = 0; g_gh.ballFrames.clear(); g_ghLoadedFile = file; g_ghf.clear(); g_ghTeam.clear(); g_ghFps = 60;
         FILE* f = fopen(file.c_str(), "rb"); if (!f) { Log("[ghost] no recording %s\n", file.c_str()); return; }
         uint32_t magic = 0, n = 0; fread(&magic, 4, 1, f);
-        if (magic != 0x31534847u && magic != 0x32534847u) { fclose(f); return; }
-        const bool withBall = magic == 0x32534847u; g_gh.ballFrames.clear(); int balls = 0;
-        double sx = 0, sz = 0; int cnt = 0;
-        while (fread(&n, 4, 1, f) == 1 && n <= 16)
+        // GHS1 (players), GHS2 (+ ball), GHS4 (+ team per player, raw from the game), GHS3 (compact, made by tools/block/ghosttrim.py)
+        if (magic != 0x31534847u && magic != 0x32534847u && magic != 0x33534847u && magic != 0x34534847u) { fclose(f); return; }
+        int balls = 0; double sx = 0, sz = 0; int cnt = 0;
+        std::vector<int> teamVote(32, 0);
+        if (magic == 0x33534847u)
         {
-            std::vector<std::vector<uint32_t>> fr;
-            for (uint32_t k = 0; k < n; k++)
+            uint32_t fps = 30, tracks = 0, frames = 0; fread(&fps, 4, 1, f); fread(&tracks, 4, 1, f); fread(&frames, 4, 1, f);
+            g_ghFps = int(std::clamp<uint32_t>(fps, 1, 60)); tracks = std::min<uint32_t>(tracks, 16); g_gh.tracks = int(tracks);
+            g_ghTeam.resize(tracks); if (tracks) fread(g_ghTeam.data(), 1, tracks, f);
+            g_ghf.reserve(frames);
+            for (uint32_t fi = 0; fi < frames; fi++)
             {
-                uint8_t t = 0; if (fread(&t, 1, 1, f) != 1) break;
-                std::vector<uint32_t> b(kBoneRegs * 4); if (fread(b.data(), 4, b.size(), f) != b.size()) break;
-                if (fr.size() <= t) fr.resize(t + 1);
-                sx += FBits(b[(116 - kBoneLo) * 4]); sz += FBits(b[(116 - kBoneLo) * 4 + 2]); cnt++;
-                fr[t] = std::move(b); g_gh.tracks = std::max(g_gh.tracks, int(t) + 1);
+                GhFrame fr; fr.tr.resize(tracks); uint16_t mask = 0; if (fread(&mask, 2, 1, f) != 1) break;
+                bool ok = true;
+                for (uint32_t k = 0; k < tracks && ok; k++) if (mask & (1u << k)) { fr.tr[k].resize(kBoneRegs * 4); ok = fread(fr.tr[k].data(), 2, kBoneRegs * 4, f) == size_t(kBoneRegs * 4);
+                    if (ok) { sx += fr.tr[k][(116 - kBoneLo) * 4] / 500.0; sz += fr.tr[k][(116 - kBoneLo) * 4 + 2] / 500.0; cnt++; } }
+                uint8_t hb = 0; if (!ok || fread(&hb, 1, 1, f) != 1) break;
+                if (hb) { fr.ball.resize(16); if (fread(fr.ball.data(), 4, 16, f) != 16) break; balls++; }
+                g_ghf.push_back(std::move(fr));
             }
-            g_gh.frames.push_back(std::move(fr));
-            std::vector<uint32_t> ball; uint8_t hb = 0;
-            if (withBall && fread(&hb, 1, 1, f) == 1 && hb) { ball.resize(16); if (fread(ball.data(), 4, 16, f) != 16) ball.clear(); else balls++; }
-            g_gh.ballFrames.push_back(std::move(ball));
         }
+        else
+        {
+            const bool withBall = magic != 0x31534847u, withTeam = magic == 0x34534847u;
+            std::vector<float> b(kBoneRegs * 4);
+            while (fread(&n, 4, 1, f) == 1 && n <= 16)
+            {
+                GhFrame fr; bool ok = true;
+                for (uint32_t k = 0; k < n && ok; k++)
+                {
+                    uint8_t t = 0; int8_t tm = -1; ok = fread(&t, 1, 1, f) == 1 && (!withTeam || fread(&tm, 1, 1, f) == 1) && fread(b.data(), 4, b.size(), f) == b.size();
+                    if (!ok || t >= 16) break;
+                    if (fr.tr.size() <= t) fr.tr.resize(t + 1);
+                    fr.tr[t] = GhPack(b.data()); g_gh.tracks = std::max(g_gh.tracks, int(t) + 1);
+                    if (tm >= 0) teamVote[t * 2 + (tm & 1)]++;
+                    sx += b[(116 - kBoneLo) * 4]; sz += b[(116 - kBoneLo) * 4 + 2]; cnt++;
+                }
+                if (!ok) break;
+                uint8_t hb = 0;
+                if (withBall && fread(&hb, 1, 1, f) == 1 && hb) { fr.ball.resize(16); if (fread(fr.ball.data(), 4, 16, f) != 16) fr.ball.clear(); else balls++; }
+                g_ghf.push_back(std::move(fr));
+            }
+            g_ghTeam.assign(g_gh.tracks, -1);
+            for (int t = 0; t < g_gh.tracks && t < 16; t++) if (teamVote[t * 2] + teamVote[t * 2 + 1]) g_ghTeam[t] = teamVote[t * 2] >= teamVote[t * 2 + 1] ? 0 : 1;
+        }
+        for (auto& fr : g_ghf) fr.tr.resize(g_gh.tracks);
         fclose(f);
         if (cnt) { g_gh.pivotX = float(sx / cnt); g_gh.pivotZ = float(sz / cnt); }
-        Log("[ghost] ball seen in %d of the recorded frames\n", balls);
-        Log("[ghost] %s: %zu frames, %d ballers, middle of the recorded court at world %.1f %.1f\n", file.c_str(), g_gh.frames.size(), g_gh.tracks, g_gh.pivotX, g_gh.pivotZ);
+        std::string teams; for (int8_t t : g_ghTeam) teams += t < 0 ? '?' : char('A' + t);
+        Log("[ghost] %s: %zu frames at %d a second (%.0f s), %d ballers (teams %s), ball in %d frames, middle of the recorded court at world %.1f %.1f\n",
+            file.c_str(), g_ghf.size(), g_ghFps, g_ghf.size() / double(g_ghFps), g_gh.tracks, teams.c_str(), balls, g_gh.pivotX, g_gh.pivotZ);
+    }
+    // where in the recording this frame is (in recorded frames, with the fraction between two of them)
+    double GhPos(uint64_t sw) { if (g_ghf.empty()) return 0; double p = double(sw - g_gh.playStart) * g_ghFps / 60.0; return std::fmod(p, double(g_ghf.size())); }
+    // one ghost's skeleton at that place, blended between the two recorded frames (turns: normalised blend, the shorter way round)
+    bool GhBlock(int k, double pos, uint32_t* out)
+    {
+        size_t n = g_ghf.size(); if (!n) return false;
+        size_t i0 = size_t(pos) % n, i1 = (i0 + 1) % n; float t = float(pos - std::floor(pos));
+        const auto* A = size_t(k) < g_ghf[i0].tr.size() && !g_ghf[i0].tr[k].empty() ? &g_ghf[i0].tr[k] : nullptr;
+        const auto* B = size_t(k) < g_ghf[i1].tr.size() && !g_ghf[i1].tr[k].empty() ? &g_ghf[i1].tr[k] : nullptr;
+        if (!A && !B) return false; if (!A) { A = B; t = 0; } if (!B) { B = A; t = 0; }
+        for (int r = 0; r < kBoneRegs; r++)
+        {
+            const int16_t* a = A->data() + r * 4; const int16_t* b = B->data() + r * 4; float v[4];
+            if (r < 116 - kBoneLo)
+            {
+                float dot = 0; for (int c = 0; c < 4; c++) dot += float(a[c]) * float(b[c]);
+                float sg = dot < 0 ? -1.0f : 1.0f, l = 0;
+                for (int c = 0; c < 4; c++) { v[c] = (a[c] + (sg * b[c] - a[c]) * t) / 32000.0f; l += v[c] * v[c]; }
+                l = l > 1e-8f ? 1.0f / std::sqrt(l) : 1.0f; for (float& x : v) x *= l;
+            }
+            else for (int c = 0; c < 4; c++) v[c] = (a[c] + (b[c] - a[c]) * t) / 500.0f;
+            memcpy(out + r * 4, v, 16);
+        }
+        return true;
+    }
+    bool GhBall(double pos, uint32_t* out16)
+    {
+        size_t n = g_ghf.size(); if (!n) return false;
+        size_t i0 = size_t(pos) % n, i1 = (i0 + 1) % n; float t = float(pos - std::floor(pos));
+        const auto& A = g_ghf[i0].ball; const auto& B = g_ghf[i1].ball;
+        if (A.size() != 16 && B.size() != 16) return false;
+        const auto& a = A.size() == 16 ? A : B; const auto& b = B.size() == 16 ? B : A;
+        for (int i = 0; i < 16; i++) { float v = a[i] + (b[i] - a[i]) * t; memcpy(out16 + i, &v, 4); }
+        return true;
     }
     // nearest-place tracking: which of last frame's players is this one (-1 = new)
     int GhostMatch(std::vector<GhostTrack>& prev, std::vector<bool>& used, float x, float z)
@@ -362,7 +432,7 @@ namespace
                 float secs = 30; if (FILE* f = fopen("nbash_ghostrec", "r")) { fscanf(f, "%f", &secs); fclose(f); }
                 std::filesystem::create_directories("game/mods/theblock");
                 g_gh.recFile = fopen(GhostFile().c_str(), "wb");
-                if (g_gh.recFile) { uint32_t m = 0x32534847u; fwrite(&m, 4, 1, g_gh.recFile); g_gh.rec = true; g_gh.recFrames = 0; g_gh.recPrev.clear(); g_gh.recUntil = sw + uint64_t(secs * 60); Log("[ghost] recording the players for %.0f s into %s\n", secs, GhostFile().c_str()); }
+                if (g_gh.recFile) { uint32_t m = 0x34534847u; fwrite(&m, 4, 1, g_gh.recFile); g_gh.rec = true; g_gh.recFrames = 0; g_gh.recPrev.clear(); g_gh.recUntil = sw + uint64_t(secs * 60); Log("[ghost] recording the players for %.0f s into %s\n", secs, GhostFile().c_str()); }
             }
             recWas = rec;
             float t[3] = {}; bool test = false, piv = false; float pv[2] = {}; std::string file = GhostFile();
@@ -396,7 +466,7 @@ namespace
             }
             bool want = test && !g_gh.rec;
             if (want && (!g_gh.loaded || g_ghLoadedFile != file)) GhostLoad(file);
-            if (want && g_gh.frames.empty()) want = false;
+            if (want && g_ghf.empty()) want = false;
             if (want)
             {   // spot: world x z where the middle of the recorded court goes, turned t[2] degrees
                 float px = piv ? pv[0] : g_gh.pivotX, pz = piv ? pv[1] : g_gh.pivotZ;
@@ -412,11 +482,11 @@ namespace
         if (g_gh.rec && g_gh.recFile)
         {
             uint32_t n = 0; for (auto& b : g_gh.recThis) if (!b.empty()) n++;
-            if (n) { fwrite(&n, 4, 1, g_gh.recFile); for (size_t t = 0; t < g_gh.recThis.size(); t++) if (!g_gh.recThis[t].empty()) { uint8_t tt = uint8_t(t); fwrite(&tt, 1, 1, g_gh.recFile); fwrite(g_gh.recThis[t].data(), 4, g_gh.recThis[t].size(), g_gh.recFile); }
+            if (n) { fwrite(&n, 4, 1, g_gh.recFile); for (size_t t = 0; t < g_gh.recThis.size(); t++) if (!g_gh.recThis[t].empty()) { uint8_t tt = uint8_t(t); int8_t tm = t < g_gh.recTeam.size() ? g_gh.recTeam[t] : -1; fwrite(&tt, 1, 1, g_gh.recFile); fwrite(&tm, 1, 1, g_gh.recFile); fwrite(g_gh.recThis[t].data(), 4, g_gh.recThis[t].size(), g_gh.recFile); }
                 uint8_t hb = g_gh.recBall.size() == 16; fwrite(&hb, 1, 1, g_gh.recFile); if (hb) fwrite(g_gh.recBall.data(), 4, 16, g_gh.recFile); g_gh.recFrames++; }
             if (sw >= g_gh.recUntil) { fclose(g_gh.recFile); g_gh.recFile = nullptr; g_gh.rec = false; g_gh.loaded = false; Log("[ghost] recording done: %d frames\n", g_gh.recFrames); }
         }
-        g_gh.recThis.clear(); g_gh.recBall.clear();
+        g_gh.recThis.clear(); g_gh.recBall.clear(); g_gh.recTeam.clear();
         g_gh.livePrev = g_gh.live; g_gh.live.clear(); g_gh.groupOfBlock.clear(); g_gh.groupsThisFrame = 0; g_gh.liveOrder.clear();
         g_gh.scratchPeak = std::max(g_gh.scratchPeak, g_gh.scratchUsed);
         if (g_gh.play && sw % 600 == 0) { Log("[ghost] scratch use peak %.1f MB of %u MB, %u player parts skipped (no room)\n", g_gh.scratchPeak / 1048576.0, GhostState::kScratch >> 20, g_gh.scratchMiss); g_gh.scratchPeak = 0; g_gh.scratchMiss = 0; }
@@ -436,6 +506,10 @@ namespace
     std::map<int, int> g_grpDonor;                              // this frame: live group -> donor
     std::vector<std::vector<uint32_t>> g_ghostPart;             // this frame: [ghost][part] -> scratch base of its exported points
     std::vector<int> g_ghostDonor;                              // this frame: ghost -> donor
+    constexpr uint64_t kPlayerVs = 4029038485926556765ull;   // the players' body shader (reads their skinned points)
+    std::set<uint64_t> g_passLivePrev, g_passLive;      // passes with a live player draw: last frame / this frame
+    int g_vpCheck = 0, g_vpSame = 0, g_ballTriggers = 0;
+    std::map<uint64_t, std::array<uint32_t, 16>> g_ballVP;   // this frame: pass -> the ball's camera
     std::set<uint64_t> g_passDone;                              // this frame: (pass, shader) already drawn for the ghosts
     int g_ghostDraws = 0, g_ghostDrawsMissed = 0;
     uint64_t PassKey(const uint32_t* r) { uint64_t k = 1469598103934665603ull; for (uint32_t i : { 0x2000u, 0x2001u, 0x2002u, 0x2003u }) { k ^= r[i]; k *= 1099511628211ull; } return k; }
@@ -488,10 +562,11 @@ namespace
         }
         for (size_t k = 0; k < g_ghostDonor.size(); k++) if (g_ghostDonor[k] >= 0 && size_t(g_ghostDonor[k]) < g_donors.size())
             for (auto& G : g_donors[g_ghostDonor[k]].draws) if (!g_passDone.count(G.pass ^ (G.vsH * 0x9E3779B97F4A7C15ull))) g_ghostDrawsMissed++;
-        g_liveBase.clear(); g_grpDonor.clear(); g_passDone.clear();
+        g_liveBase.clear(); g_grpDonor.clear(); g_passDone.clear(); g_passLivePrev.swap(g_passLive); g_passLive.clear(); g_ballVP.clear();
+        if (sw % 600 == 0 && g_gh.play) { Log("[ghost] camera check: ball camera = player camera in %d of %d passes; %d ghost draws made from the ball's camera (no live player in view)\n", g_vpSame, g_vpCheck, g_ballTriggers); g_vpSame = g_vpCheck = g_ballTriggers = 0; }
         if (sw % 600 == 0 && g_gh.play) { int n = 0; for (auto& D : g_donors) if (!D.draws.empty()) n++; Log("[ghost] %d live players copied for the ghosts; last 10 s: %d ghost draws, %d copied draws with no live draw of their shader in their pass\n", n, g_ghostDraws, g_ghostDrawsMissed); g_ghostDraws = g_ghostDrawsMissed = 0; }
         g_ghostPart.assign(g_gh.tracks, {}); g_ghostDonor.assign(g_gh.tracks, -1);
-        if (!g_gh.play || g_gh.frames.empty()) return;
+        if (!g_gh.play || g_ghf.empty()) return;
         // whose looks the ghosts wear: the live players copied - never YOU (court file line "court <dx> <dz>": world = court + d)
         float ux = 0, uz = 0; NbashBlockUserPos(ux, uz); ux += g_ghCourtD[0]; uz += g_ghCourtD[1];
         if (sw % 600 == 300) { std::string t; char b[64]; for (auto& D : g_donors) { snprintf(b, sizeof b, " (%.1f %.1f%s)", D.x, D.z, D.you ? " you" : D.draws.empty() ? " -" : ""); t += b; } Log("[ghost] you at world %.1f %.1f (court set %d); live players copied:%s\n", ux, uz, int(g_ghCourtSet), t.c_str()); }
@@ -504,8 +579,9 @@ namespace
         }
         if (ready.empty()) return;
         if (!g_gh.scratch) g_gh.scratch = AllocPhysical(GhostState::kScratch);
-        size_t fi = size_t((sw - g_gh.playStart) % g_gh.frames.size());
-        const auto& fr = g_gh.frames[fi];
+        // this frame's skeletons (blended between recorded frames)
+        static std::vector<std::vector<uint32_t>> fr; fr.assign(g_gh.tracks, {});
+        { double pos = GhPos(sw); for (int k = 0; k < g_gh.tracks; k++) { fr[k].resize(kBoneRegs * 4); if (!GhBlock(k, pos, fr[k].data())) fr[k].clear(); } }
         {   // where the ghosts stand this frame, court metres (drivecam.cpp keeps you from walking through them)
             std::vector<std::array<float, 2>> at; const float* g = g_gh.spot;
             if (g_ghCourtSet) for (int k = 0; k < g_gh.tracks; k++) if (size_t(k) < fr.size() && !fr[k].empty())
@@ -518,7 +594,11 @@ namespace
         for (int k = 0; k < g_gh.tracks; k++)
         {
             if (size_t(k) >= fr.size() || fr[k].empty()) continue;
-            int d = ready[size_t(k) % ready.size()]; g_ghostDonor[k] = d;
+            // (v326: the n-th player of each team gets the n-th look - with fewer looks than ballers, the same look is on the OTHER team,
+            //  never twice on one side; ballers with no team known just go in turn)
+            int slot = k;
+            if (size_t(k) < g_ghTeam.size() && g_ghTeam[k] >= 0) { int nth = 0; for (int j = 0; j < k; j++) if (size_t(j) < g_ghTeam.size() && g_ghTeam[j] == g_ghTeam[k]) nth++; slot = nth + (g_ghTeam[k] ? int(ready.size() + 1) / 2 : 0); }
+            int d = ready[size_t(slot) % ready.size()]; g_ghostDonor[k] = d;
             auto& parts = g_ghostPart[k];
             for (auto& E : g_donors[d].exports)
             {
@@ -555,7 +635,13 @@ namespace
             if (t < 0) { t = int(g_gh.recPrev.size()); g_gh.recPrev.push_back({ rx, rz, true }); }
             g_gh.recPrev[t] = { rx, rz, true };
             if (g_gh.recThis.size() <= size_t(t)) g_gh.recThis.resize(t + 1);
-            if (g_gh.recThis[t].empty() && t < 12) g_gh.recThis[t].assign(C + kBoneLo * 4, C + kBoneHi * 4);
+            if (g_gh.recThis[t].empty() && t < 12)
+            {
+                g_gh.recThis[t].assign(C + kBoneLo * 4, C + kBoneHi * 4);
+                if (g_gh.recTeam.size() <= size_t(t)) g_gh.recTeam.resize(t + 1, -1);
+                float d = 0; g_gh.recTeam[t] = int8_t(NbashPlayerTeamNear(rx, rz, &d));
+                { static int nl = 0; if (nl++ < 12) Log("[ghost] recording: player at world %.2f %.2f is on team %d (game's player %.2f m away)\n", rx, rz, (int)g_gh.recTeam[t], d); }
+            }
         }
         GhostCacheExport(live, grp, it == g_gh.groupOfBlock.end());
     }
@@ -638,6 +724,8 @@ namespace
         }
         // first live draw of this shader in this pass: the ghosts' copies of it, with this draw's camera and pass state
         uint64_t pass = PassKey(g_regs.data()), key = pass ^ (live.vsHash * 0x9E3779B97F4A7C15ull);
+        g_passLive.insert(pass);
+        if (live.vsHash == kPlayerVs) { auto bv = g_ballVP.find(pass); if (bv != g_ballVP.end()) { g_vpCheck++; if (!memcmp(bv->second.data(), &g_regs[0x4000 + 16], 64)) g_vpSame++; } }
         if (!g_passDone.insert(key).second || g_ghostPart.empty()) return;
         static const uint32_t kPassRegs[] = { 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x200E, 0x200F, 0x2080, 0x2081, 0x2082,
                                               0x210F, 0x2110, 0x2111, 0x2112, 0x2113, 0x2114, 0x2206 };
@@ -662,17 +750,46 @@ namespace
     }
     // ---- the ball (v324): drawn by vertex shader kBallVs with its world place in c4..c7 (c4..c6 turn/size, c7 place; world = x*c4 + y*c5 + z*c6 + c7)
     const uint64_t kBallVs = 5114267766574435460ull;
+    // v326: the ball is drawn in every pass every frame (hidden: NaN matrix) wherever the camera looks, and its c0..c3 are that pass's
+    // camera (clip = world x c0 + y c1 + z c2 + c3 - the same as the players' c4..c7). When no live player was drawn in a pass last frame
+    // (the camera turned away from everyone), the ghosts' copies of the body shader are drawn here with the ball's camera instead.
+    void GhostBallPass()
+    {
+        uint64_t pass = PassKey(g_regs.data());
+        std::array<uint32_t, 16> vp; memcpy(vp.data(), &g_regs[0x4000], 64); g_ballVP[pass] = vp;
+        if (!g_gh.play || g_ghostPart.empty() || g_passLivePrev.count(pass)) return;
+        uint64_t key = pass ^ (kPlayerVs * 0x9E3779B97F4A7C15ull);
+        if (!g_passDone.insert(key).second) return;
+        static const uint32_t kPassRegs[] = { 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x200E, 0x200F, 0x2080, 0x2081, 0x2082,
+                                              0x210F, 0x2110, 0x2111, 0x2112, 0x2113, 0x2114, 0x2206 };
+        for (int k = 0; k < int(g_ghostPart.size()); k++)
+        {
+            int d = g_ghostDonor[k]; if (d < 0) continue;
+            for (auto& G : g_donors[d].draws)
+            {
+                if (G.pass != pass || G.vsH != kPlayerVs) continue;
+                if (size_t(G.part) >= g_ghostPart[k].size() || !g_ghostPart[k][G.part]) continue;
+                auto& R = G.regs;
+                for (uint32_t r : kPassRegs) R[r] = g_regs[r];
+                memcpy(&R[0x4000 + 4 * 4], vp.data(), 64);                           // camera: the ball's c0..c3 into c4..c7
+                R[0x4800 + G.slot * 2] = (R[0x4800 + G.slot * 2] & 0xE0000003u) | (g_ghostPart[k][G.part] & 0x1FFFFFFC);
+                float g[8]; memcpy(g, g_gh.spot, sizeof g); g[3] = float(G.slot + 1);
+                render::SetGhost(g); render::Draw(GhCall(G, R)); render::SetGhost(nullptr);
+                g_ghostDraws++; g_ballTriggers++;
+            }
+        }
+    }
     constexpr uint32_t kBallIndices = 4884;     // the ball's mesh (the same shader also draws a few other props)
     // a draw of the ball (colour, reflection, shadow passes - all with the same world matrix): record it; draw the ghost game's ball
     void GhostBall(const render::DrawCall& dc)
     {
         if ((dc.initiator >> 16) != kBallIndices || (!g_gh.rec && !g_gh.play)) return;
+        GhostBallPass();
         uint32_t* C = &g_regs[0x4000 + 16];
         if (g_gh.rec && g_gh.recBall.empty() && std::isfinite(FBits(C[0])) && std::isfinite(FBits(C[12]))) g_gh.recBall.assign(C, C + 16);
-        if (!g_gh.play || g_gh.ballFrames.empty() || g_gh.frames.empty()) return;
-        size_t fi = size_t((g_gh.lastSwap - g_gh.playStart) % g_gh.frames.size());
-        if (fi >= g_gh.ballFrames.size() || g_gh.ballFrames[fi].size() != 16) return;
-        const uint32_t* R = g_gh.ballFrames[fi].data(); const float* g = g_gh.spot;   // offset xyz, marker, pivot x z, cos, sin
+        if (!g_gh.play || g_ghf.empty()) return;
+        double fi = GhPos(g_gh.lastSwap); uint32_t RB[16]; if (!GhBall(fi, RB)) return;
+        const uint32_t* R = RB; const float* g = g_gh.spot;   // offset xyz, marker, pivot x z, cos, sin
         uint32_t saved[16]; memcpy(saved, C, sizeof saved);
         auto put = [&](int i, float v) { memcpy(&C[i], &v, 4); };
         for (int r = 0; r < 3; r++)
@@ -684,7 +801,7 @@ namespace
         put(12, x * g[6] - z * g[7] + g[4] + g[0]); put(13, y + g[1]); put(14, x * g[7] + z * g[6] + g[5] + g[2]); C[15] = R[15];
         render::SetGhost(nullptr); render::Draw(dc);
         memcpy(C, saved, sizeof saved);
-        { static int n = 0; if (n++ < 2) Log("[ghost] ball drawn for the background game (recorded frame %zu)\n", fi); }
+        { static int n = 0; if (n++ < 2) Log("[ghost] ball drawn for the background game (recorded frame %.1f)\n", fi); }
     }
     void GhostBallLog(const render::DrawCall& dc)
     {

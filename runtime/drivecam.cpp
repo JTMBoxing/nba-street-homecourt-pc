@@ -2773,3 +2773,20 @@ bool NbashRoamPlayTest()
     //  Until that is solved the demo game only runs with the file "nbash_roamplay" in the game folder.)
     bool NbashRoamDemoOk(); return on.load() && !off.load() && NbashRoamDemoOk();
 }
+// gpu.cpp (v326, background-game recorder): which team the player standing at this world place is on (0 / 1, -1 = nobody within
+// 1.0 m - the game's place is the feet, the skeleton's root the hips: 0.3-0.6 m apart while running). Teams are numbered in the order they are first seen in the player list, so the numbers stay the same through a match.
+int NbashPlayerTeamNear(float wx, float wz, float* dist)
+{
+    static uint32_t teamObj[2] = {};
+    int best = -1; float bd = 1.0f;
+    for (auto& a : g_players)
+    {
+        uint32_t pl = a.load(); if (!Guest(pl)) continue;
+        float d = std::hypot(RF(pl + kPos) - wx, RF(pl + kPos + 8) - wz); if (d >= bd) continue;
+        uint32_t t = R32(pl + kTeam); int ti = -1;
+        for (int i = 0; i < 2 && ti < 0; i++) { if (!teamObj[i]) teamObj[i] = t; if (teamObj[i] == t) ti = i; }
+        if (ti >= 0) { bd = d; best = ti; }
+    }
+    if (dist) *dist = bd;
+    return best;
+}

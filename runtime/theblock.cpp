@@ -1483,6 +1483,7 @@ void NbashBlockLookRetry() { std::lock_guard lk(g_mx); g_lookRebuild = true; g_l
 // (crews, recruits, the extra players) comes with the same bare-chest top, B734BEEF. Anyone but you who wears it gets an outfit from
 // the stores - a top and shorts, mostly of one team, home or away - picked from his own head part, so he wears the same clothes every
 // time he is built. (Called with g_mx held, parts loaded.)
+static std::string KitCodeOfPart(uint32_t h); static std::string MyKitCodeLocked();
 static bool DressBaller(uint32_t* w)
 {
     constexpr uint32_t kBareTop = 0xB734BEEFu;
@@ -1494,7 +1495,13 @@ static bool DressBaller(uint32_t* w)
     {
         lists = true;
         auto kit = [](const StoreItem& it, const char* what) { return it.name.size() > strlen(what) && it.name.compare(it.name.size() - strlen(what), strlen(what), what) == 0 && (it.parts[0].second >> 20) == 0x1EB; };
-        for (auto& it : g_cats[kJerseys].items) if (kit(it, " jersey")) J.push_back(&it);
+        for (auto& it : g_cats[kJerseys].items)       // (only kits with their jersey piece: the Sixers classic top alone shows as a bare chest)
+        {
+            if (!kit(it, " jersey")) continue;
+            bool piece = false; for (auto& pr : it.parts) if (pr.first == 8) piece = true;
+            for (auto& [k, alt] : it.alts) { bool p2 = false; for (auto& pr : alt) if (pr.first == 8) p2 = true; if (!p2) piece = false; }
+            if (piece) J.push_back(&it);
+        }
         for (auto& it : g_cats[kShorts].items) if (kit(it, " shorts")) H.push_back(&it);
         Log("[look] outfits for the ballers: %zu team jerseys, %zu team shorts\n", J.size(), H.size());
     }
@@ -1503,10 +1510,17 @@ static bool DressBaller(uint32_t* w)
     auto next = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return r; };
     // the jersey: any store top but the bare one
     const StoreItem* top = J[next() % J.size()];
+    const std::string mine = MyKitCodeLocked();
     auto partsOf = [&](const StoreItem& it, int colour) -> std::vector<std::pair<int, uint32_t>> {
         if (!it.alts.empty() && !it.colours.empty()) { auto a = it.alts.find(it.colours[size_t(colour) % it.colours.size()]); if (a != it.alts.end()) return a->second; }
         auto p = it.parts; if (!it.colours.empty()) p[0].second = it.colours[size_t(colour) % it.colours.size()]; return p; };
     int colour = int(next() % 8);
+    for (int tries = 0; tries < 12 && !mine.empty(); tries++)
+    {   // never the kit you wear (same team, same colour)
+        auto p = partsOf(*top, colour); std::string c; for (auto& pr : p) if (pr.first == 5) c = KitCodeOfPart(pr.second);
+        if (c != mine) break;
+        if (tries & 1) top = J[next() % J.size()]; else colour++;
+    }
     // shorts: the same team's (3 in 4 times) when it has them, else any
     const StoreItem* shorts = nullptr;
     std::string team = top->name; size_t sp = team.rfind(" jersey"); if (sp != std::string::npos) team = team.substr(0, sp); else team.clear();
@@ -1780,6 +1794,23 @@ static std::string VenueNow() { std::string e; { std::lock_guard lk(g_envMx); e 
 // (v313, 11 Dec, user: "jersey back = your name, no number") - the name on the back of your jersey in the story: your created player's
 // last name as the game saved it. The Profiles save holds 3 profiles x 3 ballers, 24-byte names at 9930 + profile * 91603 +
 // baller * 25364; the career's player id is 900 + profile * 3 + baller (checked on the test save: 903 = "Junior Santos").
+// v326: the kit picture code ("ae5-0" = Edwards home) of a part, from its picture name (characterModelDB: "<code>-<v>-tcloth-cm")
+static std::string KitCodeOfPart(uint32_t h)
+{
+    auto it = g_partName.find(h); if (it == g_partName.end()) return {};
+    size_t sl = it->second.find(" / "); if (sl == std::string::npos) return {};
+    std::string tex = it->second.substr(sl + 3); size_t d1 = tex.find('-'); if (d1 == std::string::npos) return {}; size_t d2 = tex.find('-', d1 + 1);
+    return d2 == std::string::npos ? std::string() : tex.substr(0, d2);
+}
+static std::string MyKitCodeLocked()
+{
+    uint32_t key = S.pick[kJerseys]; const StoreItem* it = ItemOf(kJerseys, key); if (!it) return {};
+    auto alt = it->alts.find(key); const auto& parts = alt != it->alts.end() ? alt->second : it->parts;
+    for (auto& pr : parts) if (pr.first == 5) { std::string c = KitCodeOfPart(alt == it->alts.end() && &pr == &parts[0] ? key : pr.second); if (!c.empty()) return c; }
+    return {};
+}
+// renderer (v326, the other ballers wear kits now): only the picture of the kit YOU wear gets your name on the back
+std::string NbashBlockJerseyKitCode() { std::lock_guard lk(g_mx); EnsureLoaded(); LoadLook(); LoadParts(); return MyKitCodeLocked(); }
 std::string NbashBlockJerseyName()
 {
     extern std::atomic<bool> g_storySession; if (!g_storySession.load()) return {};
