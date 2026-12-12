@@ -1991,8 +1991,20 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                                 if (aim)
                                 {
                                     extern std::atomic<uint32_t> g_aimPl; extern std::atomic<float> g_aimX, g_aimZ; extern std::atomic<bool> g_aimOn;
-                                    { float r0 = hdg / 57.29578f; float px0 = RF(me + kPos), pz0 = RF(me + kPos + 8); g_aimX = px0 - std::sin(r0) * 60.0f; g_aimZ = pz0 - std::cos(r0) * 60.0f; g_aimPl = me; g_aimOn = true; }
-                                    float r = hdg / 57.29578f, vx = -std::sin(r), vz = -std::cos(r);
+                                    // v317 (11 Dec 2026 23:06, user: "the walking is messed up on the gym court free roam" - he walked BACKWARDS there):
+                                    // the heading comes from the camera in COURT metres, his basket target is in WORLD metres. On the home court
+                                    // the two frames agree; the Franklin gym's world is turned half round (court = -(x + 0.134), 7.355 - z), so
+                                    // the target sat 60 m BEHIND him and he back-pedalled. The direction is turned into world with the court's
+                                    // own convert (measured: one metre along world x -> which way in court x).
+                                    static float wsign = 1.0f; static uint64_t wsAt = 0;
+                                    if (NbashMs() - wsAt > 2000)
+                                    {
+                                        wsAt = NbashMs(); uint32_t crt = CourtOf(me); float ax = RF(me + kPos), ay = 0, az = RF(me + kPos + 8), bx = ax + 1.0f, by = 0, bz = az;
+                                        if (Convert(ctx, base, crt, true, ax, ay, az) && Convert(ctx, base, crt, true, bx, by, bz))
+                                        { float ns = (bx - ax) < 0 ? -1.0f : 1.0f; if (ns != wsign) Log("[walk] court frame is %s the world here - facing target turned to match\n", ns < 0 ? "turned half round against" : "the same way as"); wsign = ns; }
+                                    }
+                                    { float r0 = hdg / 57.29578f; float px0 = RF(me + kPos), pz0 = RF(me + kPos + 8); g_aimX = px0 - wsign * std::sin(r0) * 60.0f; g_aimZ = pz0 - wsign * std::cos(r0) * 60.0f; g_aimPl = me; g_aimOn = true; }
+                                    float r = hdg / 57.29578f, vx = -wsign * std::sin(r), vz = -wsign * std::cos(r);
                                     float px = RF(me + kPos), py = RF(me + kPos + 4), pz = RF(me + kPos + 8);   // world
                                     float tx = px + vx * 60.0f, ty = 3.05f, tz = pz + vz * 60.0f; uint32_t a, b, c2; memcpy(&a, &tx, 4); memcpy(&b, &ty, 4); memcpy(&c2, &tz, 4);
                                     W32(me + 0x111D0, a); W32(me + 0x111D4, b); W32(me + 0x111D8, c2);
