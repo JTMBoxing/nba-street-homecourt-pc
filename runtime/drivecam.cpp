@@ -25,6 +25,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <string>
+bool NbashRoamPlayTest();   // (below) demo games under free roam
+static float g_myCourtX = 0, g_myCourtZ = 0;   // where you are in court metres (set with the camera)
+static bool DemoLead(uint32_t pl);   // (below) the crew lead who waits for you while the others play
 bool NbashRoamActive();                   // blockmode.cpp: story free roam is on
 
 std::atomic<uint64_t> g_nbashFastUntil{0};   // while NbashMs() < this: game clock speed = g_nbashFastSpeed (actiontrace.cpp) and the main loop is not held to 60 Hz (loopstats.cpp)
@@ -694,7 +697,7 @@ PPC_FUNC(sub_820F6F48)
                 }
                 static const bool roamForce = !(getenv("NBASH_ROAM_FORCE") && *getenv("NBASH_ROAM_FORCE") == '0');
                 bool NbashRoamPlayTest(); 
-                if (roamForce && !NbashRoamPlayTest() && NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load())
+                if (roamForce && (!NbashRoamPlayTest() || DemoLead(ctx.r6.u32)) && NbashRoamActive() && Guest(ctx.r6.u32) && ctx.r6.u32 != roamUser.load())
                 {   // everybody but you: no assignment, action, movement, navigation or gameplay (nobody walks back onto the court, nobody plays
                     // the ball); layer 6 (the performance animation) is left to the game
                     static const uint32_t idle[8] = { 0, 0, 31, 66, 88, 112, 0, 118 };
@@ -713,7 +716,7 @@ PPC_FUNC(sub_820F6F48)
                 if (NbashMs() - opChk > 1000) { opChk = NbashMs(); opOff = GetFileAttributesA("nbash_oneplayer_off") != INVALID_FILE_ATTRIBUTES; }
                 const bool onePlayer = onePlayerEnv && !opOff;
                 auto& mine = g_myBaller;
-                if (onePlayer && ctx.r4.u32 == 2 && NbashStoryMatchActive() && Guest(ctx.r6.u32))
+                if (onePlayer && ctx.r4.u32 == 2 && (NbashStoryMatchActive() || (NbashRoamActive() && NbashRoamPlayTest())) && Guest(ctx.r6.u32))   /* (v320: in the demo game under free roam too - the ball handler of your team must not become "you") */
                 {
                     uint32_t ch = R32(ctx.r6.u32 + 0x119B0); uint32_t cid = Guest(ch) ? R32(ch + 0x68) : 0;
                     if (cid >= 900 && cid < 1000) { mine = ctx.r6.u32; static uint32_t told = 0; static uint64_t toldAt = 0; if (cid != told || NbashMs() - toldAt > 2000) { told = cid; toldAt = NbashMs(); void NbashBlockCareer(uint32_t); NbashBlockCareer(cid); } }
@@ -1677,6 +1680,7 @@ PPC_FUNC(sub_82164D20)
             lx = ux + rx * side; lz = uz + rz * side; ly = g_roamGroundY + lookH;
         }
     }
+    g_myCourtX = ux; g_myCourtZ = uz;
     if (NbashRoamActive())
     {   // v318 (user: run and move normally everywhere; seen in a run of pictures - sprinting across the court he slid a quarter of the
         // screen off centre, because the eased camera trailed him by v / 9 = 0.85 m). The camera's place RELATIVE to you is what is
@@ -1762,11 +1766,19 @@ PPC_FUNC(sub_820F6FF0)
 // match-start window his AI position is, for the length of this call only, replaced by one beside the basket: the spot
 // then comes out 1.5 m from the basket support.  The spot is left in player+0x110E0 by the function.
 extern "C" PPC_FUNC(__imp__sub_82102000);
+static bool DemoSizes(); static void CourtSizes(bool open);
 PPC_FUNC(sub_82102000)
 {
     uint32_t p = ctx.r4.u32; uint64_t until = g_msUntil.load();
+    if (NbashRoamActive() && NbashRoamPlayTest())
+    {   // v320 demo game under free roam: the inbound spot is worked out on the REAL court (the sizes are opened to 200 m for you)
+        const bool sw = !DemoSizes() && !g_courtOpened.empty(); if (sw) CourtSizes(false);
+        __imp__sub_82102000(ctx, base);
+        if (sw) CourtSizes(true);
+        static int n = 0; if (n++ < 6 && Guest(p)) Log("[demo] inbound spot for %08X: world %.2f %.2f\n", p, RF(p + 0x110E0), RF(p + 0x110E8));
+        return;
+    }
     if (!(Baseline() && until && NbashMs() < until && Guest(p))) { __imp__sub_82102000(ctx, base); return; }
-    { bool NbashRoamPlayTest(); if (NbashRoamActive() && NbashRoamPlayTest()) { __imp__sub_82102000(ctx, base); static int n = 0; if (n++ < 6) Log("[demo] inbound spot left to the game for %08X: world %.2f %.2f\n", p, RF(p + 0x110E0), RF(p + 0x110E8)); return; } }
     uint32_t court = CourtOf(p);
     uint32_t o0 = R32(p + kPos), o1 = R32(p + kPos + 4), o2 = R32(p + kPos + 8);
     float x = RF(p + kPos), y = RF(p + kPos + 4), z = RF(p + kPos + 8), cz0 = 0;
@@ -1810,6 +1822,60 @@ static void AimPutMe()
     float x = g_aimX.load(), y = 3.05f, z = g_aimZ.load(); uint32_t a, b, c; memcpy(&a, &x, 4); memcpy(&b, &y, 4); memcpy(&c, &z, 4);
     W32(p + 0x111D0, a); W32(p + 0x111D4, b); W32(p + 0x111D8, c);
 }
+// v320 (12 Dec 2026, user: demo games on the courts while you walk up to other ballers). Free roam opens the court's size values to
+// 200 m so you can walk anywhere - and the game's own play then puts its inbound spot 200 m away and stops (tested with the old
+// nbash_roamplay switch). With demo play on, the sizes are the REAL ones for everything the game does, and are opened only for the
+// length of each per-player call that is working on YOU (found with a hardware watch on a size value: these are the calls that read it).
+bool NbashRoamPlayTest();
+// The crew lead - the baller you walk up to for the challenge - stays out of the demo game: he waits at the side like before.
+static bool DemoLead(uint32_t pl)
+{
+    // (tested on the home court: with the leads stood aside the three left on the court stopped playing - one dribbled on the spot. So
+    //  everybody plays, and you walk up to the lead where he is; a file "nbash_demolead" stands the leads aside again.)
+    static const bool aside = GetFileAttributesA("nbash_demolead") != INVALID_FILE_ATTRIBUTES; if (!aside) return false;
+    static uint32_t cPl[8], cAns[8]; static int cN = 0; static uint64_t cAt = 0;
+    if (NbashMs() - cAt > 3000) { cAt = NbashMs(); cN = 0; }
+    for (int k = 0; k < cN; k++) if (cPl[k] == pl) return cAns[k] != 0;
+    uint32_t ch = Guest(pl) ? R32(pl + 0x119B0) : 0, id = Guest(ch) ? R32(ch + 0x68) : 0; bool NbashBlockIsCrewLead(uint32_t); bool a = id && NbashBlockIsCrewLead(id);
+    if (cN < 8) { cPl[cN] = pl; cAns[cN++] = a; }
+    return a;
+}
+// (v320, later the same night: the per-call opening found most of the readers but not the one that keeps YOU on the court - you stopped
+//  at the lines on the home court. Turned round: the sizes stay opened as free roam always had them, and the REAL ones are put in only
+//  for the game's inbound-spot call, the one thing the demo game could not do without them. A file "nbash_demowrap" = the first way.)
+static bool DemoSizes() { return NbashRoamActive() && NbashRoamPlayTest() && !g_courtOpened.empty(); }   // (v320l: with the court's own point test wrapped too, you walk off the court freely while the game keeps the real sizes)
+
+static int g_openLo = -1, g_openHi = -1;   // research: entries always left open (file "nbash_openmask" = "<first> <last>")
+static void CourtSizes(bool open) { int i = 0; for (auto& c : g_courtOpened) { bool o = open || (i >= g_openLo && i <= g_openHi); i++; float v = o ? 200.0f * (c.orig > 12.5f ? 2.0f : 1.0f) : c.orig; if (c.now != v) { c.now = v; uint32_t u; memcpy(&u, &v, 4); W32(c.addr, u); } } }
+static int WhoIs(PPCContext& ctx, const char* fn)
+{   // 1 = this call is about you, 0 = about another player / nobody
+    uint32_t me = g_user.load(); int reg = 0;
+    // (read from the calls themselves: they are handed your character (player +0x119B0) or a part of it - +0x24, +0x2C - or player +0xC)
+    uint32_t ch = Guest(me) ? R32(me + 0x119B0) : 0, v = ctx.r3.u32;
+    if (Guest(me) && v && ((v >= me && v < me + 0x20) || (Guest(ch) && v >= ch && v < ch + 0x40))) reg = 3;
+    // (the team-wide calls read the sizes themselves for each of the team's players: your team's object, 0xB4 before the team pointer)
+    if (!reg && Guest(me) && (!strcmp(fn, "sub_82192410") || !strcmp(fn, "sub_82192B88"))) { uint32_t tm = R32(me + kTeam); if (Guest(tm) && v + 0x200 > tm && v < tm + 0x100) reg = 3; }
+    // (the court's own "keep this point inside" - sub_8226EF58(court, point, ..): yours when the point is where you stand)
+    // (the court's own point tests - sub_822704A8 / sub_82270778 / sub_82136440: yours when a point they are handed is where you stand,
+    //  in world or in court metres)
+    if (!reg && Guest(me) && (!strcmp(fn, "sub_822704A8") || !strcmp(fn, "sub_82270778") || !strcmp(fn, "sub_82136440")))
+    {
+        float mx = RF(me + kPos), mz = RF(me + kPos + 8), cx = g_myCourtX, cz = g_myCourtZ;
+        for (int k = 3; k <= 6 && !reg; k++)
+        {
+            uint32_t a = k == 3 ? ctx.r3.u32 : k == 4 ? ctx.r4.u32 : k == 5 ? ctx.r5.u32 : ctx.r6.u32; if (a < 0x40000000u || a >= 0xC0000000u || (a & 3)) continue;
+            if (a >= me && a < me + 0x14000) { reg = k; break; }
+            float a0 = RF(a), a2 = RF(a + 8);
+            if (std::hypot(a0 - mx, a2 - mz) < 0.7f || std::hypot(a0 - cx, a2 - cz) < 0.7f) reg = k;
+        }
+        static std::map<std::string, int> raw; if (raw[fn]++ < 10) Log("[demo] %s args %08X %08X %08X %08X%s\n", fn, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, reg ? " (yours)" : "");
+    }
+    { static std::map<std::string, int> seen; if (reg && seen[fn]++ < 2) Log("[demo] %s: you are in r%d\n", fn, reg); }
+    return reg ? 1 : 0;
+}
+#define SIZEWRAP(fn) extern "C" PPC_FUNC(__imp__##fn); PPC_FUNC(fn) { if (!DemoSizes() || g_openLo == -2) { __imp__##fn(ctx, base); return; } static thread_local int depth = 0; (void)depth; bool mine = WhoIs(ctx, #fn) != 0; bool was = g_sizesOpenNow; if (mine && !was) { CourtSizes(true); g_sizesOpenNow = true; } __imp__##fn(ctx, base); if (mine && !was) { CourtSizes(false); g_sizesOpenNow = false; } }
+static bool g_sizesOpenNow = false;
+SIZEWRAP(sub_82192410) SIZEWRAP(sub_82192B88) SIZEWRAP(sub_822530F0) SIZEWRAP(sub_82186020) SIZEWRAP(sub_822704A8) SIZEWRAP(sub_82270778) SIZEWRAP(sub_82136440) SIZEWRAP(sub_82247760) SIZEWRAP(sub_82184710) SIZEWRAP(sub_8218C9C0) SIZEWRAP(sub_821866F0)
 extern "C" PPC_FUNC(__imp__sub_82185690);
 PPC_FUNC(sub_82185690) { AimPutMe(); __imp__sub_82185690(ctx, base); AimPutMe(); }
 extern "C" PPC_FUNC(__imp__sub_820FBE68);
@@ -1831,6 +1897,7 @@ PPC_FUNC(sub_820EDBE8)
             for (auto& a : g_players) { uint32_t pl = a.load(); if (!Guest(pl) || pl == me) continue; if (pl == p) { slot = i; break; } i++; }
             float x, y = 0, z; uint32_t cid = CachedChallengerId(p);
             bool spot = cid ? NbashBlockSpotOfPlayer(cid, x, z) : false;       // a challenger walks to (and stays at) his crew's spot
+            if (NbashRoamActive() && NbashRoamPlayTest() && !DemoLead(p)) spot = false;   // (v320: not while he plays in the demo game)
             if (spot) slot = slot < 0 ? 0 : slot;
             if (slot >= 0 && spot && Convert(ctx, base, CourtOf(p), false, x, y, z))
             {
@@ -1976,6 +2043,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 // signal table while he ran on the home court - SigSIM_Pass_Run = 1 (the run of a player a pass is coming to: both hands
                 // out in front). Nobody passes to you in free roam: it is kept off, so he runs with his arms swinging.
                 NbashTableSignal(myTbl, "SigSIM_Pass_Run", 0.0f);
+                if (NbashRoamPlayTest()) for (const char* nm : { "SigSIM_OnDefense", "SigSIM_OnOffense", "SigSIM_Marking", "SigSIM_InteractFront", "SigSIM_InteractLeft", "SigSIM_InteractRight", "SigSIM_InteractBack", "SigSIM_PadToTarget" }) NbashTableSignal(myTbl, nm, 0.0f);   // (v320: a demo game is on - no defensive stance for you)
                 {   // recruit court (walked by hand, the game holds him as the inbounder): the walk / run cycle is asked for with the same
                     // signals the game sets when it walks him itself after recruiting (SigPAD_Locomotion, SigPAD_Walk, stick magnitude, speed)
                     bool NbashRecruitAlone(); extern std::atomic<int> g_stickX, g_stickY, g_stickRT;
@@ -2095,6 +2163,12 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                     // The idle only picks its pose when it starts, so for the first passes after a person gets his pose the idles are off
                     // (tested 5 Dec: then the lean plays)
                     (void)id; int pose = 0, age = 99;
+                    if (NbashRoamPlayTest())
+                    {   // v320 demo play: the standing idles hold a player where he is - the players of the demo game get none of them
+                        // (the crew lead you walk up to keeps his)
+                        static std::map<uint32_t, bool> cleared; bool lead = DemoLead(pl);
+                        if (!lead) { if (!cleared[pl]) { cleared[pl] = true; for (const char* nm : { "SigSIM_CreateBaller_Idle", "SigSIM_Crowd_Sitting", "SigSIM_Crowd_LeanBack", "SigSIM_Crowd_LeanLeft", "SigSIM_Challenge", "SigSIM_Celebrate_Dejected", "SigSIM_Idle", "SigSIM_Relaxed" }) NbashTableSignal(t, nm, 0.0f); } continue; }
+                    }
                     { std::lock_guard lk(g_roamPoseMx); auto it = g_roamPose.find(pl); if (it != g_roamPose.end()) { pose = it->second; age = g_roamPoseAge[pl]++; } }
                     const float on = age < 12 ? 0.0f : 1.0f;
                     // pose 0 standing easy, 1 leaning back (fence), 2 slumped stand (Celebrate_Dejected), 3 arms folded (SigSIM_Challenge)
@@ -2296,7 +2370,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
             }
         }
         bool NbashRoamPlayTest();
-        if (NbashRoamActive() && !NbashRoamPlayTest())
+        if (NbashRoamActive())
         {   // 5 Dec 2026 (user: nobody standing around ON the court): in free roam everybody but you stands along the court's edge, at the
             // courtside spots of the court's own crowd data (just outside the lines, 2.5 m apart), facing the court. Placed by writing every
             // copy of his position (the practice-era placement, see below), again whenever he drifts more than 1.5 m off his spot.
@@ -2309,6 +2383,7 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
                 uint32_t pl = q.pl; if (!Guest(pl) || pl == me) continue;
                 uint32_t ch = R32(pl + 0x119B0); if (!Guest(ch)) continue;
                 { bool NbashRecruitStandIn(uint32_t); if (NbashRecruitStandIn(R32(ch + 0x68))) continue; }
+                if (NbashRoamPlayTest() && !DemoLead(pl)) continue;   // (v320: the players of the demo game are not stood at the side)
                 float hx, hz, ftx = 0, ftz = 0; int pose = 0; if (!NbashBlockSideSpot(slot++, hx, hz, pose, ftx, ftz)) break;
                 // (5 Dec, user: different poses like the game does them) - the fence spots lean back; everyone else gets one of the story's
                 // idles from his id, so he keeps it: standing easy, leaning back, leaning to the side, arms folded (no sitting - nothing to sit on)
@@ -2510,6 +2585,8 @@ void NbashBlockWalkPeople(PPCContext& ctx, uint8_t* base, uint32_t me)
     {
         uint32_t court = CourtOf(me);
         static const bool open = !(getenv("NBASH_BLOCK_OPEN") && *getenv("NBASH_BLOCK_OPEN") == '0');
+        { static uint64_t chk = 0; if (NbashMs() - chk > 500) { chk = NbashMs(); if (FILE* f = fopen("nbash_openmask", "r")) { int a = -1, b2 = -1; if (fscanf(f, "%d %d", &a, &b2) == 2) { g_openLo = a; g_openHi = b2; } fclose(f); DeleteFileA("nbash_openmask"); std::string l; for (int i = a; i <= b2 && i >= 0 && i < (int)g_courtOpened.size(); i++) { char t[40]; snprintf(t, sizeof t, " +%X=%.2f", g_courtOpened[i].addr - opened, g_courtOpened[i].orig); l += t; } Log("[demo] left open: entries %d..%d:%s\n", a, b2, l.c_str()); if (DemoSizes()) CourtSizes(false); } } }
+        { static bool demoWas = false; bool d = DemoSizes(); if (d != demoWas) { demoWas = d; CourtSizes(!d); g_sizesOpenNow = false; Log("[demo] court sizes: %s\n", d ? "the real ones for the game, opened only for you" : "opened for everyone (no demo play)"); } }
         if (open && Guest(court) && opened != court)
         {
             opened = court; int n = 0;
@@ -2592,9 +2669,14 @@ PPC_FUNC(sub_82232730)
 
 // 6 Dec 2026 research (user: the ballers can have a game on the main court during free roam): a file "nbash_roamplay" = the other
 // players keep the behaviours the game gives them and are not moved to the sidelines (checked once a second)
+// v320 (12 Dec 2026, user: "we need some demo games playing on the courts while going up to other ballers"): ON in story free roam
+// (not on the recruit court, whose team mates are stand-ins); a file "nbash_nodemo" turns it off, "nbash_roamplay" forces it on.
 bool NbashRoamPlayTest()
 {
-    static std::atomic<uint64_t> chk{0}; static std::atomic<bool> on{false}; uint64_t t = NbashMs();
-    if (t - chk.load() > 1000) { chk = t; on = GetFileAttributesA("nbash_roamplay") != INVALID_FILE_ATTRIBUTES; }
-    return on.load();
+    static std::atomic<uint64_t> chk{0}; static std::atomic<bool> on{false}, off{false}; uint64_t t = NbashMs();
+    if (t - chk.load() > 1000) { chk = t; on = GetFileAttributesA("nbash_roamplay") != INVALID_FILE_ATTRIBUTES; off = GetFileAttributesA("nbash_nodemo") != INVALID_FILE_ATTRIBUTES; }
+    // (12 Dec 2026 02:40: NOT on by itself yet. Tested: in the Franklin gym the five others played a running game around you; on the home
+    //  court the game stopped after the first inbound - two players sent after the ball stood in a corner, one dribbled on the spot.
+    //  Until that is solved the demo game only runs with the file "nbash_roamplay" in the game folder.)
+    bool NbashRoamDemoOk(); return on.load() && !off.load() && NbashRoamDemoOk();
 }

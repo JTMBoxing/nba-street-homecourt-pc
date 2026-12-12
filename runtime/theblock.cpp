@@ -1920,6 +1920,12 @@ int NbashBlockLaunchLeads(uint32_t* out, int max)
     return n;
 }
 // where the baller with this player id stands (his crew's spot); false = not a challenger this round
+bool NbashBlockIsCrewLead(uint32_t id)
+{
+    std::lock_guard lk(g_mx);
+    for (auto& oc : g_onCourt) { const Crew& c = g_crews[oc.first]; if (c.kind == "joined" || c.kind == "recruit") continue; if ((c.speaker && c.speaker == id) || (!c.ids.empty() && c.ids[0] == id)) return true; }
+    return false;
+}
 bool NbashBlockSpotOfPlayer(uint32_t id, float& x, float& z)
 {
     std::lock_guard lk(g_mx);

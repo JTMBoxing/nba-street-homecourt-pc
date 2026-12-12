@@ -346,6 +346,7 @@ bool NbashRecruitRoam() { return s_recruitRoam.load(); }
 // you have picked your two, whoever you did not pick is taken off the team again (CmdPlayground.RemoveTeammate) and your picks signed.
 // NBASH_RECRUIT_MATES=0: the old way (alone, walked by hand).
 static std::vector<uint32_t> s_placeholders; static std::atomic<bool> s_signPlaceholders{false}, s_teamMates{false};
+bool NbashRoamDemoOk() { return g_storySession.load() && s_roamOn.load() && !s_recruitRoam.load() && s_recPhase.load() == 0; }
 bool NbashRecruitAlone() { return s_recruitRoam.load() && !s_teamMates.load(); }
 // 6 Dec 2026 (user: the left stick must walk him smoothly in ANY direction; he kept facing the ball, strafing and backpedalling): the
 // game's own off-ball driver keeps every controlled player facing the play (traced: heading stuck, back-pedal / defensive slide when
@@ -1090,6 +1091,19 @@ static void NbashRoamPumpBody(PPCContext& ctx, uint8_t* base)
         } }
     }
     if (NbashRoamActive() && NbashBlockTakeLookRebuild()) StoreRebuild(ctx, base);
+    {   // v320 demo games: the game under free roam never ends - both teams' points go back to 0 (twice a second)
+        bool NbashRoamPlayTest(); static uint64_t at = 0;
+        if (s_roamOn.load() && NbashRoamPlayTest() && NbashMs() - at > 500)
+        {
+            at = NbashMs(); uint32_t hud = s_hudObj.load(), e = GuestOk(hud) ? R32(hud + 44) : 0;
+            if (GuestOk(e) && e != hud + 44)
+            {
+                uint32_t m = R32(e - 288), gm = GuestOk(m) ? R32(m + 11984) : 0, t = GuestOk(gm) ? R32(gm + 20) : 0;
+                if (GuestOk(t) && (R32(t + 4) || R32(t + 16))) { static int n = 0; if (n++ < 5) Log("[demo] score %d - %d back to 0 (the demo game never ends)\n", (int)R32(t + 4), (int)R32(t + 16)); W32(t + 4, 0); W32(t + 16, 0); }
+                if (R32(e + 76) || R32(e + 80)) { W32(e + 76, 0); W32(e + 80, 0); }
+            }
+        }
+    }
     {   // Start menu -> Settings: the game's own option setters (CmdOptions.Set...Volume)
         std::vector<std::string> NbashBlockTakeOptCalls();
         for (auto& x : NbashBlockTakeOptCalls()) { size_t bb = x.find('|'); FlashCall(ctx, base, x.substr(0, bb), x.substr(bb + 1).c_str()); }
