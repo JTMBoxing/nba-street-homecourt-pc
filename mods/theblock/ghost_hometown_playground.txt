@@ -1,0 +1,10 @@
+# Background game on the home court (v324): extra ballers - never the story's recruits or challengers - play on the red side court
+# while you are in free roam. Read by the game at every court load (runtime/gpu.cpp, "BACKGROUND GAME").
+#   spot  <x> <z> <degrees>  world place the middle of the recorded court goes to, and how far it is turned
+#   pivot <x> <z>            the middle of the recorded court (here: the main court, poles at world x -7.35 and 15.35, z 19.95)
+#   court <dx> <dz>          world = court frame + d (where you stand is kept in court metres; your own looks are never copied)
+#   file  <name>             the recording, in this folder (made from a computer-vs-computer story match with tools/block/ghosttrim.py)
+spot 0.05 0 90
+pivot 4.0 19.95
+file ghost_hometown.bin
+court 4.1 20.1

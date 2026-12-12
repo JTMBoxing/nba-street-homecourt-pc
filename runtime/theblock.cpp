@@ -2212,6 +2212,9 @@ void NbashBlockCamera(float ex, float ey, float ez, float lx, float ly, float lz
     if (moved) Bump();      // the markers move with the camera
 }
 
+// gpu.cpp (background game): where you stand, court metres (read without the lock - two floats, a stale pair is harmless)
+void NbashBlockUserPos(float& x, float& z) { x = g_ux; z = g_uz; }
+
 // kernel.cpp: every file the game opens; data\environment\<court>\environment.big names the court
 void NbashNoteEnvironment(const std::string& name)
 {

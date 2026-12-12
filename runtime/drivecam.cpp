@@ -71,6 +71,7 @@ std::atomic<uint32_t> g_myBaller{0};
 static std::atomic<int> g_roamAutoOrbit{0};   // free roam off Hometown: the camera is swinging round you to a side with room (+1 / -1)     // your created baller (id 900-999) in a story match
 namespace render { extern std::atomic<int> g_shotBurstFrames; }
 bool NbashStoryMatchActive();   // blockmode.cpp
+bool CpuMatchOn();             // below (v324: nbash_cpumatch)
 void NbashTrickMark(const char* name)
 {
     g_trickName = name; g_trickMs = NbashMs();
@@ -759,7 +760,7 @@ PPC_FUNC(sub_820F6F48)
                 static const bool onePlayerEnv = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
                 static uint64_t opChk = 0; static bool opOff = false;   // research: a file "nbash_oneplayer_off" turns it off live
                 if (NbashMs() - opChk > 1000) { opChk = NbashMs(); opOff = GetFileAttributesA("nbash_oneplayer_off") != INVALID_FILE_ATTRIBUTES; }
-                const bool onePlayer = onePlayerEnv && !opOff;
+                const bool onePlayer = onePlayerEnv && !opOff && !CpuMatchOn();
                 auto& mine = g_myBaller;
                 if (onePlayer && ctx.r4.u32 == 2 && (NbashStoryMatchActive() || (NbashRoamActive() && NbashRoamPlayTest())) && Guest(ctx.r6.u32))   /* (v320: in the demo game under free roam too - the ball handler of your team must not become "you") */
                 {
@@ -909,12 +910,31 @@ PPC_FUNC(sub_820F6F48)
 // nbash_oneplayer_off / NBASH_ONEPLAYER=0 turn it off.
 bool NbashStoryMatchActive();
 static std::atomic<uint32_t> g_ctrlObj{0};
+// v324 (12 Dec 2026, for recording a background game): file "nbash_cpumatch" - in a story match EVERY player is the computer's (no pad
+// number on anybody, control switches skipped), so a whole match plays itself; the ghost recorder takes it down for the background game.
+bool CpuMatchOn()
+{
+    static uint64_t chk = 0; static bool on = false;
+    if (NbashMs() - chk > 1000) { chk = NbashMs(); on = GetFileAttributesA("nbash_cpumatch") != INVALID_FILE_ATTRIBUTES; }
+    return on && NbashStoryMatchActive();
+}
+static void CpuMatchSweep()
+{
+    if (!CpuMatchOn()) return;
+    for (auto& a : g_players)
+    {
+        uint32_t pl = a.load(); if (!Guest(pl)) continue;
+        uint32_t ch = R32(pl + kBrain); if (!Guest(ch) || R32(ch + 684) == 0xFFFFFFFFu) continue;
+        static int n = 0; if (n++ < 20) Log("[cpumatch] player %u handed to the computer (pad number was %d)\n", R32(ch + 0x68), (int)R32(ch + 684));
+        W32(ch + 680, 0); W32(ch + 684, 0xFFFFFFFFu);
+    }
+}
 static bool OnePlayerOn()
 {
     static const bool onePlayerEnv = !(getenv("NBASH_ONEPLAYER") && *getenv("NBASH_ONEPLAYER") == '0');
     static uint64_t chk = 0; static bool off = false;
     if (NbashMs() - chk > 1000) { chk = NbashMs(); off = GetFileAttributesA("nbash_oneplayer_off") != INVALID_FILE_ATTRIBUTES; }
-    return onePlayerEnv && !off && NbashStoryMatchActive() && !NbashRoamActive();
+    return onePlayerEnv && !off && !CpuMatchOn() && NbashStoryMatchActive() && !NbashRoamActive();
 }
 extern "C" PPC_FUNC(__imp__sub_82272348);
 PPC_FUNC(sub_82272348)
@@ -922,6 +942,7 @@ PPC_FUNC(sub_82272348)
     uint32_t ctl = ctx.r3.u32, want = ctx.r4.u32;
     if (Guest(ctl)) g_ctrlObj = ctl;
     uint32_t mine = g_myBaller.load(), myCh = Guest(mine) ? R32(mine + kBrain) : 0;
+    if (CpuMatchOn()) { static int n = 0; if (n++ < 10) Log("[cpumatch] control switch skipped\n"); return; }
     if (OnePlayerOn() && Guest(want) && Guest(myCh) && want != myCh)
     {
         static int n = 0; if (n++ < 40) Log("[match] control switch to character %08X (lr %08X) -> your baller's %08X\n", want, (uint32_t)ctx.lr, myCh);
@@ -1341,7 +1362,7 @@ PPC_FUNC(sub_82164D20)
         // looks toward still comes from the play (offense / defense). The inbound / made-basket wide views are not used.
         bool NbashStoryMatchActive();
         uint32_t mb = g_myBaller.load(); float mx2, my2, mz2;
-        (void)0;
+        CpuMatchSweep();
         if (NbashStoryMatchActive() && !NbashRoamActive() && Guest(mb) && CourtPos(ctx, base, mb, mx2, my2, mz2))
         {
             follow = mb; loose = false; inbView = false; ballUp = 0; lookUp = 0; target = playTarget;
