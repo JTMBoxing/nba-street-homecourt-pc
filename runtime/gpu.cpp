@@ -498,14 +498,15 @@ namespace
     // Every ~2 s, each live player's draws (export draws + the colour / shadow / depth draws that read his points) are copied whole:
     // register file + shader code. Each frame the ghosts are drawn from those copies: the export draws run with a recorded skeleton at
     // frame start; the others run when a live draw of the same shader in the same pass comes by, taking that draw's camera and pass state.
-    struct GhDraw { std::vector<uint32_t> regs, vs, ps; uint64_t vsH = 0, psH = 0; uint32_t init = 0, dmaB = 0, dmaS = 0; int part = 0, slot = 0; uint64_t pass = 0; };
-    struct GhDonor { std::vector<GhDraw> exports, draws, nexp, ndraws; uint64_t built = 0, buildSwap = ~0ull, seen = 0; bool building = false, you = false; float x = 0, z = 0; };
+    struct GhDraw { std::vector<uint32_t> regs, vs, ps; uint64_t vsH = 0, psH = 0; uint32_t init = 0, dmaB = 0, dmaS = 0; int part = 0, slot = 0; uint64_t pass = 0; float hy = -9; };
+    struct GhDonor { int head = -1, nhead = -1; std::vector<int> heads; std::vector<GhDraw> exports, draws, nexp, ndraws; uint64_t built = 0, buildSwap = ~0ull, seen = 0; bool building = false, you = false; float x = 0, z = 0; };
     std::vector<GhDonor> g_donors;
     std::map<uint32_t, int> g_donorOfBase;                      // live export base -> donor (kept across frames)
     std::map<uint32_t, std::pair<int, int>> g_liveBase;         // this frame: live export base -> (donor, part in the copy being built)
     std::map<int, int> g_grpDonor;                              // this frame: live group -> donor
     std::vector<std::vector<uint32_t>> g_ghostPart;             // this frame: [ghost][part] -> scratch base of its exported points
     std::vector<int> g_ghostDonor;                              // this frame: ghost -> donor
+    std::vector<std::vector<std::array<uint32_t, 3>>> g_ghostSrc;  // this frame: ghost -> (donor, part, scratch) of every part he is drawn with
     constexpr uint64_t kPlayerVs = 4029038485926556765ull;   // the players' body shader (reads their skinned points)
     std::set<uint64_t> g_passLivePrev, g_passLive;      // passes with a live player draw: last frame / this frame
     int g_vpCheck = 0, g_vpSame = 0, g_ballTriggers = 0;
@@ -519,7 +520,7 @@ namespace
         d.init = dc.initiator; d.dmaB = dc.dmaBase; d.dmaS = dc.dmaSize; d.pass = PassKey(g_regs.data()); return d;
     }
     render::DrawCall GhCall(const GhDraw& d, const std::vector<uint32_t>& regs) { return render::DrawCall{ regs.data(), &d.vs, &d.ps, d.vsH, d.psH, d.init, d.dmaB, d.dmaS }; }
-    void GhostForgetDonors() { { std::lock_guard lk(g_ghSpotsMx); g_ghSpots.clear(); } g_donors.clear(); g_donorOfBase.clear(); g_liveBase.clear(); g_grpDonor.clear(); g_ghostPart.clear(); g_ghostDonor.clear(); }
+    void GhostForgetDonors() { { std::lock_guard lk(g_ghSpotsMx); g_ghSpots.clear(); } g_ghostSrc.clear(); g_donors.clear(); g_donorOfBase.clear(); g_liveBase.clear(); g_grpDonor.clear(); g_ghostPart.clear(); g_ghostDonor.clear(); }
     // a live export draw: which donor, and (every ~2 s) copy it
     void GhostCacheExport(const render::DrawCall& live, int grp, bool firstOfGroup)
     {
@@ -550,6 +551,18 @@ namespace
         (void)firstOfGroup;
         g_liveBase[base] = { d, int(D.nexp.size()) };
         D.nexp.push_back(GhCopy(live)); D.nexp.back().part = int(D.nexp.size()) - 1;
+        {   // v327: how high this part's points sit above his hips (read back once per copy) - the highest part is his head
+            uint32_t cnt = C[3] & 0x7FFFFF; std::vector<uint32_t> pts;
+            if (cnt >= 15 && render::ReadExported(base, cnt * 4, pts) && pts.size() >= 15)
+            {
+                float ry = FBits(C[116 * 4 + 1]), rx = FBits(C[116 * 4]); double sy[2] = {}, dx[2] = {}; int n = 0;
+                for (size_t i = 0; i + 4 < pts.size(); i += 5, n++)
+                    for (int e = 0; e < 2; e++) { uint32_t vx = e ? __builtin_bswap32(pts[i]) : pts[i], vy = e ? __builtin_bswap32(pts[i + 1]) : pts[i + 1]; float x = FBits(vx), y = FBits(vy);
+                        if (std::isfinite(x) && std::isfinite(y)) { sy[e] += y; dx[e] += std::fabs(x - rx); } else dx[e] += 1e6; }
+                int e = dx[1] < dx[0] ? 1 : 0;     // (the byte order that puts the points round his hips)
+                if (n) D.nexp.back().hy = float(sy[e] / n) - ry;
+            }
+        }
     }
     // start of a frame: finish last frame's copies; pick a donor for each ghost; run the ghosts' export draws (recorded skeletons)
     void GhostNewFrame(uint64_t sw)
@@ -557,7 +570,13 @@ namespace
         for (auto& D : g_donors) if (D.building && D.buildSwap != sw)
         {
             D.building = false;
-            if (!D.nexp.empty() && !D.ndraws.empty() && D.ndraws.size() * 5 >= D.draws.size() * 4) { D.exports.swap(D.nexp); D.draws.swap(D.ndraws); D.built = D.buildSwap; }
+            if (!D.nexp.empty() && !D.ndraws.empty() && D.ndraws.size() * 5 >= D.draws.size() * 4)
+            {
+                D.exports.swap(D.nexp); D.draws.swap(D.ndraws); D.built = D.buildSwap;
+                D.head = -1; float best = 0.45f; for (auto& E : D.exports) if (E.hy > best) { best = E.hy; D.head = E.part; }
+                D.heads.clear(); if (D.head >= 0) for (auto& E : D.exports) if (E.hy >= best - 0.12f) D.heads.push_back(E.part);   // head, hair, eyes ...: all within 12 cm of the top
+                { static int n = 0; if (n++ < 12) { std::string t; char b[32]; for (auto& E : D.exports) { snprintf(b, sizeof b, " %.2f", E.hy); t += b; } Log("[ghost] copied a live player: %zu parts, heights above his hips%s - head = part %d\n", D.exports.size(), t.c_str(), D.head); } }
+            }
             D.nexp.clear(); D.ndraws.clear();
         }
         for (size_t k = 0; k < g_ghostDonor.size(); k++) if (g_ghostDonor[k] >= 0 && size_t(g_ghostDonor[k]) < g_donors.size())
@@ -565,7 +584,7 @@ namespace
         g_liveBase.clear(); g_grpDonor.clear(); g_passDone.clear(); g_passLivePrev.swap(g_passLive); g_passLive.clear(); g_ballVP.clear();
         if (sw % 600 == 0 && g_gh.play) { Log("[ghost] camera check: ball camera = player camera in %d of %d passes; %d ghost draws made from the ball's camera (no live player in view)\n", g_vpSame, g_vpCheck, g_ballTriggers); g_vpSame = g_vpCheck = g_ballTriggers = 0; }
         if (sw % 600 == 0 && g_gh.play) { int n = 0; for (auto& D : g_donors) if (!D.draws.empty()) n++; Log("[ghost] %d live players copied for the ghosts; last 10 s: %d ghost draws, %d copied draws with no live draw of their shader in their pass\n", n, g_ghostDraws, g_ghostDrawsMissed); g_ghostDraws = g_ghostDrawsMissed = 0; }
-        g_ghostPart.assign(g_gh.tracks, {}); g_ghostDonor.assign(g_gh.tracks, -1);
+        g_ghostPart.assign(g_gh.tracks, {}); g_ghostDonor.assign(g_gh.tracks, -1); g_ghostSrc.assign(g_gh.tracks, {});
         if (!g_gh.play || g_ghf.empty()) return;
         // whose looks the ghosts wear: the live players copied - never YOU (court file line "court <dx> <dz>": world = court + d)
         float ux = 0, uz = 0; NbashBlockUserPos(ux, uz); ux += g_ghCourtD[0]; uz += g_ghCourtD[1];
@@ -599,21 +618,31 @@ namespace
             int slot = k;
             if (size_t(k) < g_ghTeam.size() && g_ghTeam[k] >= 0) { int nth = 0; for (int j = 0; j < k; j++) if (size_t(j) < g_ghTeam.size() && g_ghTeam[j] == g_ghTeam[k]) nth++; slot = nth + (g_ghTeam[k] ? int(ready.size() + 1) / 2 : 0); }
             int d = ready[size_t(slot) % ready.size()]; g_ghostDonor[k] = d;
+            // v327 (user: varied faces on the court players): his head comes from another live player than his body and clothes -
+            // with three looks that is six different ballers
+            int hd = -1;
+            if (ready.size() >= 2 && g_donors[d].head >= 0)
+                for (size_t o = 1 + size_t(k % 2); o < ready.size() + 2 && hd < 0; o++) { int c = ready[(size_t(slot) + o) % ready.size()]; if (c != d && g_donors[c].head >= 0) hd = c; }
             auto& parts = g_ghostPart[k];
-            for (auto& E : g_donors[d].exports)
+            auto skin = [&](GhDraw& E) -> uint32_t
             {
                 const uint32_t* C = &E.regs[0x4000];
                 uint32_t cnt = C[3] & 0x7FFFFF, fmt = (C[2] >> 8) & 63;
                 uint32_t es = (fmt == 37 || fmt == 26 || fmt == 32) ? 8 : fmt == 38 ? 16 : fmt == 2 ? 1 : (fmt == 10 || fmt == 24 || fmt == 30) ? 2 : 4;
                 uint32_t need = (cnt * es + 255) & ~255u;
-                if (g_gh.scratchUsed + need > GhostState::kScratch) { g_gh.scratchMiss++; parts.push_back(0); continue; }
+                if (g_gh.scratchUsed + need > GhostState::kScratch) { g_gh.scratchMiss++; return 0; }
                 uint32_t sc = (g_gh.scratch & 0x1FFFFFFF) + g_gh.scratchUsed; g_gh.scratchUsed += need;
-                // (the copy itself is patched - every ghost overwrites the same registers, so nothing needs putting back)
                 memcpy(&E.regs[0x4000 + kBoneLo * 4], fr[k].data(), size_t(kBoneRegs) * 16);
                 E.regs[0x4000 + 0] = (E.regs[0x4000 + 0] & 0xC0000000u) | (sc >> 2); E.regs[0x4000 + 4] = (E.regs[0x4000 + 4] & 0xC0000000u) | (sc >> 2);
                 render::SetGhost(nullptr); render::Draw(GhCall(E, E.regs));
-                parts.push_back(sc);
+                return sc;
+            };
+            for (auto& E : g_donors[d].exports)
+            {
+                if (hd >= 0 && std::find(g_donors[d].heads.begin(), g_donors[d].heads.end(), E.part) != g_donors[d].heads.end()) { parts.push_back(0); continue; }
+                uint32_t sc = skin(E); parts.push_back(sc); if (sc) g_ghostSrc[k].push_back({ uint32_t(d), uint32_t(E.part), sc });
             }
+            if (hd >= 0) { auto& H = g_donors[hd]; for (auto& E : H.exports) if (std::find(H.heads.begin(), H.heads.end(), E.part) != H.heads.end()) { uint32_t sc = skin(E); if (sc) g_ghostSrc[k].push_back({ uint32_t(hd), uint32_t(E.part), sc }); } }
         }
         { static int n = 0; if (n++ < 2) Log("[ghost] frame start: ghosts skinned from %zu copied live players\n", ready.size()); }
     }
@@ -729,24 +758,21 @@ namespace
         if (!g_passDone.insert(key).second || g_ghostPart.empty()) return;
         static const uint32_t kPassRegs[] = { 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x200E, 0x200F, 0x2080, 0x2081, 0x2082,
                                               0x210F, 0x2110, 0x2111, 0x2112, 0x2113, 0x2114, 0x2206 };
-        for (int k = 0; k < int(g_ghostPart.size()); k++)
-        {
-            int d = g_ghostDonor[k]; if (d < 0) continue;
-            for (auto& G : g_donors[d].draws)
+        for (int k = 0; k < int(g_ghostSrc.size()); k++)
+          for (auto& src : g_ghostSrc[k])
+            for (auto& G : g_donors[src[0]].draws)
             {
-                if (G.pass != pass || G.vsH != live.vsHash) continue;
-                if (size_t(G.part) >= g_ghostPart[k].size() || !g_ghostPart[k][G.part]) continue;
+                if (G.pass != pass || G.vsH != live.vsHash || uint32_t(G.part) != src[1]) continue;
                 // (patched in place: the same registers are overwritten for every ghost)
                 auto& R = G.regs;
                 for (uint32_t r : kPassRegs) R[r] = g_regs[r];
                 memcpy(&R[0x4000], &g_regs[0x4000], 8 * 16);                          // camera: c0..c7
                 memcpy(&R[0x4000 + 236 * 4], &g_regs[0x4000 + 236 * 4], 20 * 16);    // and c236..c255
-                R[0x4800 + G.slot * 2] = (R[0x4800 + G.slot * 2] & 0xE0000003u) | (g_ghostPart[k][G.part] & 0x1FFFFFFC);
+                R[0x4800 + G.slot * 2] = (R[0x4800 + G.slot * 2] & 0xE0000003u) | (src[2] & 0x1FFFFFFC);
                 float g[8]; memcpy(g, g_gh.spot, sizeof g); g[3] = float(G.slot + 1);
                 render::SetGhost(g); render::Draw(GhCall(G, R)); render::SetGhost(nullptr);
                 g_ghostDraws++;
             }
-        }
     }
     // ---- the ball (v324): drawn by vertex shader kBallVs with its world place in c4..c7 (c4..c6 turn/size, c7 place; world = x*c4 + y*c5 + z*c6 + c7)
     const uint64_t kBallVs = 5114267766574435460ull;
@@ -762,22 +788,19 @@ namespace
         if (!g_passDone.insert(key).second) return;
         static const uint32_t kPassRegs[] = { 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x200E, 0x200F, 0x2080, 0x2081, 0x2082,
                                               0x210F, 0x2110, 0x2111, 0x2112, 0x2113, 0x2114, 0x2206 };
-        for (int k = 0; k < int(g_ghostPart.size()); k++)
-        {
-            int d = g_ghostDonor[k]; if (d < 0) continue;
-            for (auto& G : g_donors[d].draws)
+        for (int k = 0; k < int(g_ghostSrc.size()); k++)
+          for (auto& src : g_ghostSrc[k])
+            for (auto& G : g_donors[src[0]].draws)
             {
-                if (G.pass != pass || G.vsH != kPlayerVs) continue;
-                if (size_t(G.part) >= g_ghostPart[k].size() || !g_ghostPart[k][G.part]) continue;
+                if (G.pass != pass || G.vsH != kPlayerVs || uint32_t(G.part) != src[1]) continue;
                 auto& R = G.regs;
                 for (uint32_t r : kPassRegs) R[r] = g_regs[r];
                 memcpy(&R[0x4000 + 4 * 4], vp.data(), 64);                           // camera: the ball's c0..c3 into c4..c7
-                R[0x4800 + G.slot * 2] = (R[0x4800 + G.slot * 2] & 0xE0000003u) | (g_ghostPart[k][G.part] & 0x1FFFFFFC);
+                R[0x4800 + G.slot * 2] = (R[0x4800 + G.slot * 2] & 0xE0000003u) | (src[2] & 0x1FFFFFFC);
                 float g[8]; memcpy(g, g_gh.spot, sizeof g); g[3] = float(G.slot + 1);
                 render::SetGhost(g); render::Draw(GhCall(G, R)); render::SetGhost(nullptr);
                 g_ghostDraws++; g_ballTriggers++;
             }
-        }
     }
     constexpr uint32_t kBallIndices = 4884;     // the ball's mesh (the same shader also draws a few other props)
     // a draw of the ball (colour, reflection, shadow passes - all with the same world matrix): record it; draw the ghost game's ball

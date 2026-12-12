@@ -1,16 +1,17 @@
-# The Block (v325): which video plays before a game on each court (read by runtime/blockmode.cpp).
-#   <court folder> <video> [<video> ...]    several = taken in turn, one per visit; "none" = no video
-# The game itself picked one of 13 pros' hometown pieces at random before every game, whatever the court. Only these courts have
-# a video of their own (seen frame by frame, 12 Dec 2026):
-#   ash_park     Coatesville - Rip Hamilton's park (ash_park; rip01..rip04 are more of his)
-#   cloverdale   Baltimore - Carmelo Anthony's Cloverdale courts (cloverdale, cloverdale_shrt; melo01..melo03 are more of his)
-#   rupert_bell  Winston-Salem - Chris Paul's Rupert Bell rec center (rupert)
-#   hometown_gym the H gym (spj_intro)
-# The rest are other pros' home parks that are not courts in this game (bibby, diana, perkins, hillcrest, bolden_mack, lonnie)
-# and marm07 is an ad - they can be put on a court here if you like one for it. A court not listed plays no video.
-ash_park ash_park rip01 rip02 rip03 rip04
-cloverdale cloverdale melo01 melo02 melo03
-cloverdale_tourney cloverdale_shrt
+# The Block (v327): each court's own story intro video - played the first time you play on that court in a career (kept in the
+# save folder, theblock_intros.txt), never a random one. Read by runtime/blockmode.cpp.
+#   <court folder> <video>          "none" = no video
+# The game's own table (0x825605E8): 0-12 are general pieces it played at random before any match (melo01-03, rip01-04,
+# bolden_mack, hillcrest, lonnie, perkins, bibby, diana); 13-16 are the courts' story videos, tied by the game to:
+#   13 ash_park         Ash Park (Coatesville, Rip Hamilton)       - the court's story opponent (id 1014)
+#   14 cloverdale_shrt  Cloverdale (Baltimore, Carmelo Anthony)    - the court's story opponent (id 1013)
+#   15 rupert           Rupert Bell (Winston-Salem, Chris Paul)    - the court's story opponent (id 1015)
+#   16 cloverdale       the Cloverdale tournament (cloverdale_tourney)
+#   spj_intro is the H gym's (Hometown Gym) story opening.
+# Hometown Park, The GOAT, Venice, Franklin, Dirt Bowl, Rucker and the Nike gym have no story video of their own in the game.
+ash_park ash_park
+cloverdale cloverdale_shrt
+cloverdale_tourney cloverdale
 rupert_bell rupert
 hometown_gym spj_intro
 hometown_playground none

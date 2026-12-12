@@ -46,6 +46,8 @@ std::string GameRoot();   // kernel.cpp
 bool NbashBlockMode();
 void NbashScriptPress(const char* keys, int ms, int gap);   // input.cpp
 
+// v327 outfits (defined after the namespace below)
+static std::vector<std::pair<int, uint32_t>> NewOutfit(const std::string& notKit, std::string* what); static uint32_t Rnd(); extern uint32_t g_rng;
 namespace
 {
     std::mutex g_mx;
@@ -623,6 +625,7 @@ namespace
     // player came with. The new categories sit before kCuts; look files written before this (tag v2) had the cut at index 8.
     enum { kJerseys, kShorts, kShoes, kSocks, kArms, kHeadbands, kLegs, kMoreAcc, kArmsR, kLegsR, kOwnAcc, kCuts, kNumCats };
     const uint32_t kOwnOffKey = 0x0000B10C;   // the "take them off" item of kOwnAcc (not a real part)
+    const uint32_t kShuffleKey = 0x0000B10D;  // v327: the "random outfit" item at the top of the jerseys (not a real part)
     std::vector<StoreCat> g_cats; std::map<uint32_t, int> g_partSlot; bool g_partsLoaded = false;
     std::map<uint32_t, std::string> g_partName;     // part hash -> mesh / file name (logs)
     std::string PersonLabel(const std::string& code)
@@ -703,6 +706,7 @@ namespace
             if (m.slot == 6 && !has(m.mesh, "hidden") && has(m.tex, "-bcloth-cm") && code(m.mesh) == "AllenIverson")
                 teamItem(kShorts, "Sixers classic", ver(m.tex), { { 6, m.h } }, " shorts");
         for (int c : { kJerseys, kShorts }) for (auto& it : g_cats[c].items) if (it.colours.size() == 1) { it.colours.clear(); it.colourNames.clear(); }
+        { StoreItem sh; sh.name = "Random outfit"; sh.parts.push_back({ -1, kShuffleKey }); g_cats[kJerseys].items.insert(g_cats[kJerseys].items.begin(), sh); }
         seen.clear();
         for (auto& m : mods)
         {
@@ -978,6 +982,22 @@ namespace
             case StoreItems:
             {
                 uint32_t key = KeyOf(g_storeCat, g_sel); { const StoreItem* cur = ItemOf(g_storeCat, key); if (cur && g_prevCat == g_storeCat && IsKeyOf(*cur, g_prevKey)) key = g_prevKey; }
+                if (g_storeCat == kJerseys && key == kShuffleKey)
+                {   // v327 (user: our own player's outfits should have random variations, through the wardrobe): a random jersey, shorts
+                    // and shoes, put in your picks like anything you choose yourself - kept, and changed only when you choose again
+                    g_rng ^= uint32_t(NbashMs()) * 2654435761u; std::string what; auto want = NewOutfit("", &what);
+                    if (!want.empty())
+                    {
+                        for (auto& [sl, h] : want) if (sl == 5) { S.pick[kJerseys] = h; break; }
+                        for (auto& [sl, h] : want) if (sl == 6) { S.pick[kShorts] = h; break; }
+                        auto& Sh = g_cats[kShoes].items; if (!Sh.empty() && Rnd() % 3) S.pick[kShoes] = Sh[Rnd() % Sh.size()].parts[0].second;
+                        // (a street top / shorts is its own item; a kit's top is the key of its colour)
+                        g_prevCat = -1; g_prevKey = 0; SaveLook(); RequestRebuild();
+                        const StoreItem* sh = ItemOf(kShoes, S.pick[kShoes]);
+                        Toast("Shuffled: " + what + (sh ? " + " + sh->name : std::string()));
+                    }
+                    int c = g_storeCat; Open(StoreCats, -1); g_sel = c; return;
+                }
                 S.pick[g_storeCat] = key;
                 g_prevCat = -1; g_prevKey = 0; SaveLook(); RequestRebuild();
                 const StoreItem* it = ItemOf(g_storeCat, key);
@@ -1484,50 +1504,92 @@ void NbashBlockLookRetry() { std::lock_guard lk(g_mx); g_lookRebuild = true; g_l
 // the stores - a top and shorts, mostly of one team, home or away - picked from his own head part, so he wears the same clothes every
 // time he is built. (Called with g_mx held, parts loaded.)
 static std::string KitCodeOfPart(uint32_t h); static std::string MyKitCodeLocked();
-static bool DressBaller(uint32_t* w)
+// the outfit pools: team kits (with their jersey piece) and, where they load, the game's own create-a-player tops and shorts
+static std::vector<const StoreItem*> g_poolTop, g_poolShorts, g_poolStreetTop, g_poolStreetShorts; static bool g_poolsMade = false;
+static void MakePools()
 {
-    constexpr uint32_t kBareTop = 0xB734BEEFu;
-    int topAt = -1; for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it != g_partSlot.end() && it->second == 5) { topAt = i; break; } }
-    if (topAt < 0 || w[topAt] != kBareTop) return false;
-    // (only the team kits: with the game's own create-a-player tops / shorts the court never finished loading - tested 12 Dec)
-    static std::vector<const StoreItem*> J, H; static bool lists = false;
-    if (!lists)
+    if (g_poolsMade) return; g_poolsMade = true;
+    auto kit = [](const StoreItem& it, const char* what) { return it.name.size() > strlen(what) && it.name.compare(it.name.size() - strlen(what), strlen(what), what) == 0 && (it.parts[0].second >> 20) == 0x1EB; };
+    for (auto& it : g_cats[kJerseys].items)       // (only kits with their jersey piece: the Sixers classic top alone shows as a bare chest)
     {
-        lists = true;
-        auto kit = [](const StoreItem& it, const char* what) { return it.name.size() > strlen(what) && it.name.compare(it.name.size() - strlen(what), strlen(what), what) == 0 && (it.parts[0].second >> 20) == 0x1EB; };
-        for (auto& it : g_cats[kJerseys].items)       // (only kits with their jersey piece: the Sixers classic top alone shows as a bare chest)
+        if (kit(it, " jersey"))
         {
-            if (!kit(it, " jersey")) continue;
             bool piece = false; for (auto& pr : it.parts) if (pr.first == 8) piece = true;
             for (auto& [k, alt] : it.alts) { bool p2 = false; for (auto& pr : alt) if (pr.first == 8) p2 = true; if (!p2) piece = false; }
-            if (piece) J.push_back(&it);
+            if (piece) g_poolTop.push_back(&it);
         }
-        for (auto& it : g_cats[kShorts].items) if (kit(it, " shorts")) H.push_back(&it);
-        Log("[look] outfits for the ballers: %zu team jerseys, %zu team shorts\n", J.size(), H.size());
+        else if (it.parts.size() == 1 && it.parts[0].first == 5 && (it.parts[0].second >> 20) != 0x1EB && it.parts[0].second != 0xB734BEEFu) g_poolStreetTop.push_back(&it);
     }
-    if (J.empty() || H.empty()) return false;
-    uint32_t r = w[3] * 2654435761u ^ 0x5bd1e995u;
-    auto next = [&]() { r ^= r << 13; r ^= r >> 17; r ^= r << 5; return r; };
-    // the jersey: any store top but the bare one
-    const StoreItem* top = J[next() % J.size()];
-    const std::string mine = MyKitCodeLocked();
-    auto partsOf = [&](const StoreItem& it, int colour) -> std::vector<std::pair<int, uint32_t>> {
-        if (!it.alts.empty() && !it.colours.empty()) { auto a = it.alts.find(it.colours[size_t(colour) % it.colours.size()]); if (a != it.alts.end()) return a->second; }
-        auto p = it.parts; if (!it.colours.empty()) p[0].second = it.colours[size_t(colour) % it.colours.size()]; return p; };
-    int colour = int(next() % 8);
-    for (int tries = 0; tries < 12 && !mine.empty(); tries++)
+    for (auto& it : g_cats[kShorts].items)
+    {
+        if (kit(it, " shorts")) g_poolShorts.push_back(&it);
+        else if (it.parts.size() == 1 && it.parts[0].first == 6 && (it.parts[0].second >> 20) != 0x1EB) g_poolStreetShorts.push_back(&it);
+    }
+    Log("[look] outfit pools: %zu team jerseys, %zu team shorts, %zu of the game's own tops, %zu of its own shorts\n", g_poolTop.size(), g_poolShorts.size(), g_poolStreetTop.size(), g_poolStreetShorts.size());
+}
+static std::vector<std::pair<int, uint32_t>> PartsOf(const StoreItem& it, int colour)
+{
+    if (!it.alts.empty() && !it.colours.empty()) { auto a = it.alts.find(it.colours[size_t(colour) % it.colours.size()]); if (a != it.alts.end()) return a->second; }
+    auto p = it.parts; if (!it.colours.empty() && (it.parts[0].second >> 20) == 0x1EB) p[0].second = it.colours[size_t(colour) % it.colours.size()]; return p;   // (the game's own items: their base colour only)
+}
+// v327 (user: "store the selections so characters do not change outfits"): every baller's outfit is kept in the save folder,
+// theblock_outfits.txt - "<head part> <slot>:<part> ..." - made once, the first time he is built, and put on him every time after
+static std::map<uint32_t, std::vector<std::pair<int, uint32_t>>> g_outfits; static std::string g_outfitsFor;
+static std::string OutfitPath() { return SaveDir() + "/theblock_outfits.txt"; }
+static void LoadOutfits()
+{
+    std::string p = OutfitPath(); if (p == g_outfitsFor) return; g_outfitsFor = p; g_outfits.clear();
+    if (FILE* f = fopen(p.c_str(), "r"))
+    {
+        char ln[512];
+        while (fgets(ln, sizeof ln, f))
+        {
+            if (ln[0] == '#') continue; char* t = strtok(ln, " \t\r\n"); if (!t) continue; uint32_t head = uint32_t(strtoul(t, nullptr, 16));
+            std::vector<std::pair<int, uint32_t>> parts; while ((t = strtok(nullptr, " \t\r\n"))) { int sl = 0; unsigned h = 0; if (sscanf(t, "%d:%x", &sl, &h) == 2) parts.push_back({ sl, h }); }
+            if (head && !parts.empty()) g_outfits[head] = parts;
+        }
+        fclose(f);
+    }
+    Log("[look] %zu ballers' outfits kept in %s\n", g_outfits.size(), p.c_str());
+}
+static void SaveOutfit(uint32_t head, const std::vector<std::pair<int, uint32_t>>& parts)
+{
+    g_outfits[head] = parts;
+    if (FILE* f = fopen(OutfitPath().c_str(), "a")) { fprintf(f, "%08x", head); for (auto& [sl, h] : parts) fprintf(f, " %d:%08x", sl, h); fprintf(f, "\n"); fclose(f); }
+}
+static bool StreetClothesOn() { static uint64_t at = 0; static bool on = true; if (NbashMs() - at > 2000) { at = NbashMs(); on = GetFileAttributesA("nbash_nostreetclothes") == INVALID_FILE_ATTRIBUTES; } return on; }
+uint32_t g_rng = 0x9E3779B9u;
+static uint32_t Rnd() { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5; return g_rng; }
+// a new outfit: a team kit (jersey + its shorts, mostly), or the game's own top and shorts
+static std::vector<std::pair<int, uint32_t>> NewOutfit(const std::string& notKit, std::string* what)
+{
+    MakePools(); std::vector<std::pair<int, uint32_t>> want;
+    bool street = StreetClothesOn() && !g_poolStreetTop.empty() && !g_poolStreetShorts.empty() && (g_poolTop.empty() || Rnd() % 2 == 0);
+    if (street)
+    {
+        const StoreItem* t = g_poolStreetTop[Rnd() % g_poolStreetTop.size()]; const StoreItem* h = g_poolStreetShorts[Rnd() % g_poolStreetShorts.size()];
+        want = PartsOf(*t, 0); auto ws = PartsOf(*h, 0); want.insert(want.end(), ws.begin(), ws.end());
+        if (what) *what = t->name + " + " + h->name;
+        return want;
+    }
+    if (g_poolTop.empty() || g_poolShorts.empty()) return want;
+    const StoreItem* top = g_poolTop[Rnd() % g_poolTop.size()]; int colour = int(Rnd() % 8);
+    for (int tries = 0; tries < 12 && !notKit.empty(); tries++)
     {   // never the kit you wear (same team, same colour)
-        auto p = partsOf(*top, colour); std::string c; for (auto& pr : p) if (pr.first == 5) c = KitCodeOfPart(pr.second);
-        if (c != mine) break;
-        if (tries & 1) top = J[next() % J.size()]; else colour++;
+        auto p = PartsOf(*top, colour); std::string c; for (auto& pr : p) if (pr.first == 5) c = KitCodeOfPart(pr.second);
+        if (c != notKit) break;
+        if (tries & 1) top = g_poolTop[Rnd() % g_poolTop.size()]; else colour++;
     }
-    // shorts: the same team's (3 in 4 times) when it has them, else any
     const StoreItem* shorts = nullptr;
     std::string team = top->name; size_t sp = team.rfind(" jersey"); if (sp != std::string::npos) team = team.substr(0, sp); else team.clear();
-    if (!team.empty() && next() % 4 != 0) for (auto* h : H) if (h->name == team + " shorts") shorts = h;
-    if (!shorts) shorts = H[next() % H.size()];
-    std::vector<std::pair<int, uint32_t>> want = partsOf(*top, colour), ws = partsOf(*shorts, colour);
-    want.insert(want.end(), ws.begin(), ws.end());
+    if (!team.empty() && Rnd() % 4 != 0) for (auto* h : g_poolShorts) if (h->name == team + " shorts") shorts = h;
+    if (!shorts) shorts = g_poolShorts[Rnd() % g_poolShorts.size()];
+    want = PartsOf(*top, colour); auto ws = PartsOf(*shorts, colour); want.insert(want.end(), ws.begin(), ws.end());
+    if (what) *what = top->name + " + " + shorts->name + " (" + (colour % 2 ? "away" : "home") + ")";
+    return want;
+}
+static void PutOn(uint32_t* w, const std::vector<std::pair<int, uint32_t>>& want)
+{
     std::vector<uint32_t> acc;
     for (auto& [sl, h] : want)
     {
@@ -1538,7 +1600,27 @@ static bool DressBaller(uint32_t* w)
     std::vector<uint32_t> own; for (int i = 8; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (w[i] && it != g_partSlot.end() && it->second == 8) { own.push_back(w[i]); w[i] = 0; } }
     for (uint32_t a : own) if (std::find(acc.begin(), acc.end(), a) == acc.end()) acc.push_back(a);
     size_t k = 0; for (int i = 8; i < 17 && k < acc.size(); i++) if (!w[i]) w[i] = acc[k++];
-    static int n = 0; if (n++ < 30) Log("[look] baller with head %08X dressed: %s + %s (colour %d)\n", w[3], top->name.c_str(), shorts->name.c_str(), colour);
+}
+static bool DressBaller(uint32_t* w)
+{
+    constexpr uint32_t kBareTop = 0xB734BEEFu;
+    int topAt = -1; for (int i = 0; i < 17; i++) { auto it = g_partSlot.find(w[i]); if (it != g_partSlot.end() && it->second == 5) { topAt = i; break; } }
+    if (topAt < 0 || w[topAt] != kBareTop) return false;
+    LoadOutfits();
+    uint32_t head = w[3]; auto have = g_outfits.find(head);
+    if (have != g_outfits.end()) { PutOn(w, have->second); return true; }
+    g_rng ^= head * 2654435761u ^ uint32_t(NbashMs());
+    // (user: "avoid identical outfits") - a top nobody else wears yet, as long as there are any left
+    std::set<uint32_t> used; for (auto& [h, ps] : g_outfits) for (auto& [sl, p] : ps) if (sl == 5) used.insert(p);
+    std::string what; std::vector<std::pair<int, uint32_t>> want;
+    for (int tries = 0; tries < 30; tries++)
+    {
+        want = NewOutfit(MyKitCodeLocked(), &what); if (want.empty()) return false;
+        uint32_t top = 0; for (auto& [sl, p] : want) if (sl == 5) top = p;
+        if (!used.count(top)) break;
+    }
+    SaveOutfit(head, want); PutOn(w, want);
+    Log("[look] baller with head %08X gets his outfit for good: %s\n", head, what.c_str());
     return true;
 }
 bool NbashBlockLookApply(uint32_t* w, bool mine)
@@ -1781,6 +1863,16 @@ bool NbashBlockNpcSpot(int i, float& x, float& z)
 // 5 Dec 2026: the ballers on the court are real players - at launch the leaders of the challengers this round (first 5) are put into
 // the game's own selected-player slots (blockmode.cpp), so the practice set-up loads THEM; out = player ids in on-court order
 static const char* CourtFolder(int venue) { switch (venue) { case 1: return "hometown_playground"; case 2: return "goat"; case 3: return "venice"; case 4: return "franklin"; case 5: return "dirt_bowl"; default: return ""; } }
+// blockmode.cpp (v327): a court's story intro plays once per career - which courts have had theirs (save folder, theblock_intros.txt)
+bool NbashBlockIntroSeen(const std::string& court, bool mark)
+{
+    std::lock_guard lk(g_mx); EnsureLoaded();
+    std::string p = SaveDir() + "/theblock_intros.txt"; std::set<std::string> seen;
+    if (FILE* f = fopen(p.c_str(), "r")) { char l[128]; while (fgets(l, sizeof l, f)) { std::string t = l; while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back(); if (!t.empty()) seen.insert(t); } fclose(f); }
+    bool was = seen.count(court) != 0;
+    if (mark && !was) if (FILE* f = fopen(p.c_str(), "a")) { fprintf(f, "%s\n", court.c_str()); fclose(f); }
+    return was;
+}
 // blockmode.cpp (v325, court intro videos): the court about to be played - the story's court (bus stop), else the one loaded last
 std::string NbashBlockCourtForIntro() { std::lock_guard lk(g_mx); EnsureLoaded(); const char* f = CourtFolder(S.court); if (*f) return f; std::lock_guard lk2(g_envMx); return g_env; }
 // (v310, 11 Dec, user: the next story courts must work like the first) - the fence, solid boxes, ground heights and crowd zones belong

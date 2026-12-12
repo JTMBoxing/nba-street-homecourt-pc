@@ -1449,7 +1449,16 @@ std::string NbashBlockCourtForIntro();
 extern "C" PPC_FUNC(__imp__sub_821EA848);
 PPC_FUNC(sub_821EA848)
 {
-    uint32_t out = ctx.r4.u32;
+    uint32_t out = ctx.r4.u32, self = ctx.r3.u32;
+    {   // v327 research: the game's own video table (17 names at 0x825605E8) and what the story hands this call
+        static bool told = false;
+        if (!told) { told = true; std::string t; for (int i = 0; i < 17; i++) { uint32_t p = R32(0x825605E8 + 4 * i); char nm[48] = {}; if (GuestOk(p)) for (int c = 0; c < 47; c++) { nm[c] = char(R8(p + c)); if (!nm[c]) break; } t += " " + std::to_string(i) + "=" + nm; } Log("[intro] the game's video table:%s\n", t.c_str()); }
+        uint32_t st = GuestOk(self) ? R32(self + 4) : 0, m = GuestOk(self) ? R32(self + 12) : 0, r9 = GuestOk(m) ? R32(m + 32) : 0;
+        uint32_t a = R32(0x82721898), b = GuestOk(a) ? R32(a + 12) : 0, v1 = GuestOk(b) ? R32(b + 2744) : 0, v2 = GuestOk(b) ? R32(b + 2752) : 0;
+        Log("[intro] venue slots: +2744 -> %d, +2752 -> %d\n", GuestOk(v1) ? (int)R32(v1 + 8) : -1, GuestOk(v2) ? (int)R32(v2 + 8) : -1);
+        Log("[intro] video asked: state %u, match flags %u/%u, setup %08X: flag %u type %u opponent id %u\n", st, GuestOk(m) ? R8(m + 88) : 0, GuestOk(m) ? R8(m + 90) : 0, r9,
+            GuestOk(r9) ? R8(r9 + 24) : 0, GuestOk(r9) ? R32(r9 + 32) : 0, GuestOk(r9) ? R32(r9 + 36) : 0);
+    }
     __imp__sub_821EA848(ctx, base);
     if (!GuestOk(out)) return;
     char orig[64] = {}; for (int i = 0; i < 63; i++) { orig[i] = char(R8(out + i)); if (!orig[i]) break; }
@@ -1471,9 +1480,18 @@ PPC_FUNC(sub_821EA848)
         }
         Log("[intro] court videos set for %zu courts\n", table.size());
     }
+    // v327 (user: each court plays its correct original story intro, never random ones): the game's table holds 13 general pieces
+    // (0-12, picked at random before any match) and the courts' own story videos (13 ash_park, 14 cloverdale_shrt, 15 rupert,
+    // 16 cloverdale - the game ties them to the court's story opponents and the Cloverdale tournament). Now: a court's own video
+    // (court_intros.txt) plays the first time you play there in this career (kept in the save), and never a random piece.
     std::string court = NbashBlockCourtForIntro(), pick;
     auto it = table.find(court);
-    if (it != table.end() && !it->second.empty()) { pick = it->second[turn[court]++ % it->second.size()]; if (pick == "none") pick.clear(); }
+    bool NbashBlockIntroSeen(const std::string&, bool);
+    if (it != table.end() && !it->second.empty() && it->second[0] != "none")
+    {
+        if (!NbashBlockIntroSeen(court, false)) { pick = it->second[turn[court]++ % it->second.size()]; NbashBlockIntroSeen(court, true); }
+        else Log("[intro] court %s: its story intro has played already in this career\n", court.c_str());
+    }
     // keep the game's own form of the name: the table entry may carry a path / suffix around the bare name
     std::string o = orig, name = pick;
     if (!pick.empty())
